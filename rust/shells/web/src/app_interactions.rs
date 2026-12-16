@@ -1260,6 +1260,10 @@ struct QueuedItem {
 /// Round 20: a tap's routed queue-row action.
 enum QueueHit {
     Edit(usize),
+    /// The open editor's Save (React's Check → handleSave).
+    Save,
+    /// The open editor's Cancel (React's X → exitEditMode).
+    CancelEdit,
     Remove(usize),
     Send(usize),
 }
@@ -3742,6 +3746,13 @@ impl AppInteractions {
                         let id = self.queue[index].id.clone();
                         self.last_action = format!("queue-cancel:{id}");
                     }
+                    QueueHit::Save => {
+                        // Enter's save path (React's handleSave).
+                        return self.submit();
+                    }
+                    QueueHit::CancelEdit => {
+                        return self.cancel_queue_edit();
+                    }
                     QueueHit::Edit(index) => {
                         let item = self.queue[index].clone();
                         self.queue_edit = Some(QueueEdit {
@@ -5292,6 +5303,18 @@ impl AppInteractions {
     /// Cancel the open rename (Escape / blur / an empty commit). The row
     /// keeps its title; the commit observable stays null. A no-op when
     /// nothing renames.
+    /// Cancel the open queue-row edit (React's exitEditMode: the X
+    /// button or Escape) — the row keeps its text, nothing commits. A
+    /// no-op when no row is editing.
+    pub fn cancel_queue_edit(&mut self) -> TapOutcome {
+        let Some(edit) = self.queue_edit.take() else {
+            return self.outcome(0);
+        };
+        self.focus = false;
+        self.last_action = format!("queue-edit-cancel:{}", edit.item_id);
+        self.outcome(1)
+    }
+
     pub fn cancel_rename(&mut self) -> TapOutcome {
         if self.rename.take().is_none() {
             return self.outcome(0);
@@ -6923,6 +6946,16 @@ impl AppInteractions {
                     let (ex, ey, ew, eh) = edit;
                     let (mx, my, mw, mh) = remove;
                     let (sx, sy, sw, sh) = send;
+                    let editing = self
+                        .queue_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.item_id == row.id);
+                    let (save, cancel) = self.queue_edit_rects((x, y, w, h));
+                    let rect_json = |(rx, ry, rw, rh): Rect| {
+                        json!({"x": rx, "y": ry, "width": rw, "height": rh})
+                    };
+                    let save_json = if editing { rect_json(save) } else { Value::Null };
+                    let cancel_json = if editing { rect_json(cancel) } else { Value::Null };
                     json!({
                         "id": row.id,
                         "text": row.text,
@@ -6934,6 +6967,8 @@ impl AppInteractions {
                         "height": h,
                         "actions": {
                             "edit": {"x": ex, "y": ey, "width": ew, "height": eh},
+                            "save": save_json,
+                            "cancel": cancel_json,
                             "remove": {"x": mx, "y": my, "width": mw, "height": mh},
                             "send": {"x": sx, "y": sy, "width": sw, "height": sh},
                         },
@@ -12067,6 +12102,24 @@ impl AppInteractions {
         (edit, remove, send)
     }
 
+    /// The open editor's Save and Cancel slots: React's rail swaps the
+    /// Edit button for the pair, so Save takes the slot left of Cancel
+    /// and Cancel sits just before Remove.
+    fn queue_edit_rects(&self, row: Rect) -> (Rect, Rect) {
+        let (_, remove, _) = self.queue_action_rects(row);
+        let (_, my, mw, mh) = remove;
+        let cancel = (remove.0 - 4.0 - mw, my, mw, mh);
+        let save = (cancel.0 - 4.0 - mw, my, mw, mh);
+        (save, cancel)
+    }
+
+    fn queue_row_editing(&self, index: usize) -> bool {
+        match (self.queue.get(index), &self.queue_edit) {
+            (Some(item), Some(edit)) => edit.item_id == item.id,
+            _ => false,
+        }
+    }
+
     /// The queue row (and action) under a point, when the panel paints
     /// and the row is visible (the collapsed panel shows the header
     /// only).
@@ -12086,7 +12139,15 @@ impl AppInteractions {
             if Self::rect_contains(remove, x, y) {
                 return Some(QueueHit::Remove(index));
             }
-            if Self::rect_contains(edit, x, y) {
+            if self.queue_row_editing(index) {
+                let (save, cancel) = self.queue_edit_rects(row);
+                if Self::rect_contains(save, x, y) {
+                    return Some(QueueHit::Save);
+                }
+                if Self::rect_contains(cancel, x, y) {
+                    return Some(QueueHit::CancelEdit);
+                }
+            } else if Self::rect_contains(edit, x, y) {
                 return Some(QueueHit::Edit(index));
             }
         }
@@ -24388,39 +24449,20 @@ impl AppInteractions {
                     }
                     let (edit_rect, remove_rect, send_rect) =
                         self.queue_action_rects((rx, ry, rw, rh));
-                    let (ex, ey, ew, eh) = edit_rect;
-                    nodes.push(rounded(
-                        ex,
-                        ey,
-                        ew,
-                        eh,
-                        4.0,
-                        COLOR_WHITE,
-                        COLOR_BORDER,
-                        1.0,
-                        Z_OVERLAY + 32,
-                    ));
-                    nodes.push(text_node(
-                        if editing { "Save" } else { "Edit" },
-                        ex + 8.0,
-                        ey + 3.0,
-                        11.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 33,
-                        Some(ew - 16.0),
-                    ));
-                    if editing {
-                        let (cx2, cy2, cw2, ch2) = (
-                            remove_rect.0 - 4.0 - 56.0,
-                            remove_rect.1,
-                            56.0,
-                            remove_rect.3,
-                        );
+                    // React's rail: Edit, or (while editing) Save then
+                    // Cancel in its place, ahead of Remove and Send now.
+                    let (save_rect, cancel_rect) = self.queue_edit_rects((rx, ry, rw, rh));
+                    let buttons: Vec<(&str, Rect)> = if editing {
+                        vec![("Save", save_rect), ("Cancel", cancel_rect)]
+                    } else {
+                        vec![("Edit", edit_rect)]
+                    };
+                    for (label, (bx, by, bw, bh)) in buttons {
                         nodes.push(rounded(
-                            cx2,
-                            cy2,
-                            cw2,
-                            ch2,
+                            bx,
+                            by,
+                            bw,
+                            bh,
                             4.0,
                             COLOR_WHITE,
                             COLOR_BORDER,
@@ -24428,13 +24470,13 @@ impl AppInteractions {
                             Z_OVERLAY + 32,
                         ));
                         nodes.push(text_node(
-                            "Cancel",
-                            cx2 + 8.0,
-                            cy2 + 3.0,
+                            label,
+                            bx + 8.0,
+                            by + 3.0,
                             11.0,
                             COLOR_TEXT,
                             Z_OVERLAY + 33,
-                            Some(cw2 - 16.0),
+                            Some(bw - 16.0),
                         ));
                     }
                     let (mx, my, mw, mh) = remove_rect;

@@ -732,7 +732,9 @@ export function attachAppInteractions(env) {
           ? interactions.cancel_pdf_edit()
           : state?.focus === "parse-edit"
             ? interactions.close_parse_edit()
-            : interactions.cancel_rename();
+            : state?.focus === "queue-edit"
+              ? interactions.cancel_queue_edit()
+              : interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {
         input.blur();
