@@ -16,6 +16,15 @@ webgl = ["luvatrix-runtime/webgl"]
 [dependencies]
 luvatrix-runtime = { path = "../../luvatrix-runtime" }
 luvatrix-scene = { path = "../../luvatrix-scene" }
+# The 2D viewer's DXF lane (Alec's Dec 16 direction: one 2D viewer for PDF
+# and DXF): the MIT-licensed DXF reader parses the drawing's own geometry
+# on the wasm side (there is no server raster route for CAD mimes and the
+# DXF format carries no embedded preview — the empty-viewport wound the
+# CAD lane reported). `uuid` rides only to unify its `js` feature into the
+# graph: `dxf`'s `v4` feature needs a wasm32 randomness source and the
+# browser shell's crypto is the right one.
+dxf = "0.6"
+uuid = { version = "1", features = ["js"] }
 # Same pin as the runtime crate (RUST-03 stage B): renderer upgrades must
 # be deliberate. The shell creates the D6-lane instance and (for WebGL2)
 # the canvas-backed surface the adapter enumerates against.

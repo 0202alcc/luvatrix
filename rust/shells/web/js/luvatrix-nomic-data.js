@@ -706,6 +706,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     pdfRequest: null,
     pdfEnsure: null,
     cadRequest: null,
+    modelRequest: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -1409,6 +1410,24 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
           interactions,
           presentComposed,
           insertImageAsset,
+        );
+      }
+    }
+    // 3D viewer parity: the Drive row's model request — the cadRequest
+    // lane's shape exactly, including the fileId:seq dedup (a re-tap of
+    // the same model bumps the seq, so a reopen re-fetches after Close).
+    // A failed fetch leaves the request published (the pdf rule), and the
+    // pane opens when the document's data lands.
+    const modelRequest = state.modelRequest;
+    if (modelRequest?.fileId) {
+      const modelKey = `${modelRequest.fileId}:${modelRequest.seq}`;
+      if (modelKey !== seen.modelRequest) {
+        seen.modelRequest = modelKey;
+        void fetchModelDrawing(
+          modelRequest.fileId,
+          interactions,
+          presentComposed,
+          insertRgbaAsset,
         );
       }
     }
@@ -3193,18 +3212,29 @@ async function renderPdfWindow(
   presentComposed,
   insertImageAsset,
   dials,
+  apiBase = "",
 ) {
   const adopt = dials?.adopt
     ?? ((id, json) => interactions.apply_render_pages(id, json));
   const bind = dials?.bind
     ?? ((id, page, synthetic, width, height, rasterDpi) =>
       interactions.bind_page_raster(id, page, synthetic, width, height, rasterDpi));
-  const renderResponse = await fetch("/api/files/render-pages", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
-  });
+  // apiBase is "" in the app (same-origin); the standalone 2D viewer
+  // names a backend origin when it serves split-origin. The default
+  // call keeps the app's plain same-origin POST shape.
+  const renderResponse = apiBase === ""
+    ? await fetch("/api/files/render-pages", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
+      })
+    : await fetch(`${apiBase}/api/files/render-pages`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
+      });
   if (renderResponse.status === 401) {
     reAuth();
     return;
@@ -3284,6 +3314,7 @@ async function fetchComparisonPage(
   interactions,
   presentComposed,
   insertImageAsset,
+  apiBase = "",
 ) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
@@ -3292,7 +3323,7 @@ async function fetchComparisonPage(
       return;
     }
     interactions.set_pdf_comparison_status("loading");
-    const response = await fetch("/api/files/render-pages", {
+    const response = await fetch(`${apiBase}/api/files/render-pages`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
@@ -3358,6 +3389,7 @@ export async function fetchPdfPages(
   interactions,
   presentComposed,
   insertImageAsset,
+  apiBase = "",
 ) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
@@ -3373,7 +3405,7 @@ export async function fetchPdfPages(
     // 1. The document: the version id the render route keys on, the page
     // count the viewer paginates over, the permission view.
     const infoResponse = await fetch(
-      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      `${apiBase}/api/file-info?fileId=${encodeURIComponent(id)}`,
       { credentials: "same-origin" },
     );
     if (infoResponse.status === 401) {
@@ -3386,6 +3418,17 @@ export async function fetchPdfPages(
     }
     const info = await infoResponse.json();
     const versionId = String(info?.fileVersion?.id ?? "").trim();
+    // The 2D viewer's DXF lane (Alec's Dec 16 direction: one 2D viewer
+    // for PDF and DXF): the mime branches here, before the versionless
+    // and render-pages paths (a DXF file's request rides the same
+    // pdfRequest, but its drawing never enters the raster route).
+    const mime = String(info?.file?.mimeType ?? "")
+      .trim()
+      .toLowerCase();
+    if (mime === "image/vnd.dxf") {
+      await openDxfDrawing(id, versionId, info, interactions, presentComposed);
+      return;
+    }
     if (!versionId) {
       stats().errors += 1;
       interactions.set_pdf_load_state("failed");
@@ -3405,11 +3448,98 @@ export async function fetchPdfPages(
       ? Math.min(Math.trunc(pageCount), PDF_PAGE_WINDOW)
       : PDF_PAGE_WINDOW;
     const pages = Array.from({ length: windowEnd }, (_, index) => index + 1);
-    await renderPdfWindow(versionId, pages, 72, interactions, presentComposed, insertImageAsset);
+    await renderPdfWindow(versionId, pages, 72, interactions, presentComposed, insertImageAsset, null, apiBase);
   } catch (error) {
     console.warn(`pdf render-pages failed: ${error}`);
     stats().errors += 1;
   }
+}
+
+// The 2D viewer's DXF lane (the branch fetchPdfPages routes to): the
+// document adopt opens the viewer pane, the presigned source url's RAW
+// bytes fetch (the same lane the drawing pane's preview rides — CAD
+// mimes never enter render-pages), and the bytes parse on the WASM side
+// (apply_dxf_source) into the sheets the pane paints. No decode step
+// here: the DXF format carries no embedded preview, so the parse IS the
+// render. The load states map onto the pane's pipeline: a missing
+// invoker, a null/thrown url, or a failed parse land the pane's failed
+// state (the retry card) — never a silent viewport.
+async function openDxfDrawing(
+  fileId,
+  versionId,
+  info,
+  interactions,
+  presentComposed,
+) {
+  if (!versionId) {
+    // The versionless DXF keeps the drive file page's not-ready marker
+    // (the drawing lane's own file-page state; no pane opens).
+    interactions.apply_cad_not_ready(fileId);
+    await presentComposed();
+    return;
+  }
+  const opened = interactions.apply_file_info(fileId, JSON.stringify(info));
+  if (opened > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+
+  const actions = await loadServerActions();
+  if (!actions?.getDwgSourceUrl) {
+    stats().dxfSourceSkipped = (stats().dxfSourceSkipped ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  let sourceUrl;
+  try {
+    sourceUrl = await actions.getDwgSourceUrl({
+      fileId,
+      fileVersionId: versionId,
+    });
+  } catch {
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  if (!sourceUrl) {
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  let sourceResponse;
+  try {
+    sourceResponse = await fetch(sourceUrl, { credentials: "omit" });
+  } catch {
+    stats().dxfSourceFailures = (stats().dxfSourceFailures ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  if (sourceResponse.status === 401) {
+    reAuth();
+    return;
+  }
+  if (!sourceResponse.ok) {
+    stats().dxfSourceFailures = (stats().dxfSourceFailures ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  const sourceBytes = await sourceResponse.arrayBuffer();
+  try {
+    const adopted = interactions.apply_dxf_source(
+      versionId,
+      new Uint8Array(sourceBytes),
+    );
+    stats().dxfDrawings = (stats().dxfDrawings ?? 0) + (adopted > 0 ? 1 : 0);
+  } catch (error) {
+    console.warn(`dxf parse failed: ${error}`);
+    stats().dxfParseFailures = (stats().dxfParseFailures ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+  }
+  await presentComposed();
 }
 
 // The lazy-render lane: keep the reader's window ([center-2, center+3],
@@ -3426,6 +3556,7 @@ async function ensurePdfPages(
   interactions,
   presentComposed,
   insertImageAsset,
+  apiBase = "",
 ) {
   try {
     const from = Math.max(1, center - 2);
@@ -3451,6 +3582,8 @@ async function ensurePdfPages(
       interactions,
       presentComposed,
       insertImageAsset,
+      null,
+      apiBase,
     );
   } catch (error) {
     console.warn(`pdf ensure failed: ${error}`);
@@ -3595,7 +3728,7 @@ export async function fetchCadDrawing(
     // 1. The document: the version id the source lane keys on, the name
     // the chrome paints.
     const infoResponse = await fetch(
-      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      `${apiBase}/api/file-info?fileId=${encodeURIComponent(id)}`,
       { credentials: "same-origin" },
     );
     if (infoResponse.status === 401) {
@@ -3731,10 +3864,1144 @@ export async function fetchCadCanSave(fileId, interactions) {
   }
 }
 
+// ── 3D viewer parity (PG-05): the mesh core ─────────────────────────────────
+// The shell's composed scene vocabulary has no 3D tier (luvatrix-scene's
+// node.rs keeps 3D nodes out of scene v0 by design), so a model file is
+// parsed and rasterized HERE and bound as an image asset — the seam the CAD
+// lane's embedded preview already proved. The side benefit is the one this
+// lane's D6 bar depends on: the composed document carries a plain Image
+// node, so the frame is identical on every lane and the only lane-dependent
+// input is present_scene itself.
+//
+// Every parser lands on ONE contract — {positions, triangleCount, bounds} —
+// with positions a flat Float32Array of x,y,z triples, so the rasterizer and
+// the pane never learn which format the file used.
+
+// The resource caps (the parse-DoS threat model): a hostile model must never
+// make the parser allocate without bound. Refusal is total (null), so the
+// pane paints its unavailable state instead of freezing the frame.
+export const MESH_CAPS = Object.freeze({
+  maxBytes: 64 * 1024 * 1024,
+  maxTriangles: 500_000,
+});
+
+/** The bytes every parser needs before it can trust a length. */
+function meshBytes(bytes) {
+  if (!bytes || typeof bytes.length !== "number") {
+    return null;
+  }
+  if (bytes.length === 0 || bytes.length > MESH_CAPS.maxBytes) {
+    return null;
+  }
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+}
+
+function meshView(bytes) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/** Triangle area is compared against a squared epsilon: a facet whose three
+ *  corners are (nearly) collinear carries no surface and would only add
+ *  z-fighting noise to the raster. */
+const MESH_DEGENERATE_EPSILON = 1e-12;
+
+function meshTriangleHasArea(ax, ay, az, bx, by, bz, cx, cy, cz) {
+  const ux = bx - ax;
+  const uy = by - ay;
+  const uz = bz - az;
+  const vx = cx - ax;
+  const vy = cy - ay;
+  const vz = cz - az;
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  return nx * nx + ny * ny + nz * nz > MESH_DEGENERATE_EPSILON;
+}
+
+/** Assemble the one mesh contract from raw triangle corners. Bounds come out
+ *  of the same pass that copies the positions, so the rasterizer's framing
+ *  can never disagree with the geometry it frames. */
+function buildMesh(positions) {
+  const triangleCount = positions.length / 9;
+  if (triangleCount === 0) {
+    return null;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i];
+    const y = positions[i + 1];
+    const z = positions[i + 2];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  if (![minX, minY, minZ, maxX, maxY, maxZ].every(Number.isFinite)) {
+    return null;
+  }
+  return {
+    positions: Float32Array.from(positions),
+    triangleCount,
+    bounds: { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] },
+  };
+}
+
+/** Push one triangle's corners onto the list, dropping degenerate facets and
+ *  refusing to grow past the triangle cap. Returns false when the cap is hit
+ *  so the caller can abandon the whole parse. */
+function pushMeshTriangle(out, ax, ay, az, bx, by, bz, cx, cy, cz) {
+  if (![ax, ay, az, bx, by, bz, cx, cy, cz].every(Number.isFinite)) {
+    return true;
+  }
+  if (!meshTriangleHasArea(ax, ay, az, bx, by, bz, cx, cy, cz)) {
+    return true;
+  }
+  if (out.length / 9 >= MESH_CAPS.maxTriangles) {
+    return false;
+  }
+  out.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  return true;
+}
+
+/** A binary STL: 80-byte header, u32 triangle count, then 50 bytes a
+ *  triangle. The declared count must match the bytes actually present —
+ *  a truncated stream is refused rather than half-read. */
+function parseBinaryStl(bytes) {
+  if (bytes.length < 84) {
+    return null;
+  }
+  const view = meshView(bytes);
+  const declared = view.getUint32(80, true);
+  if (declared === 0 || declared > MESH_CAPS.maxTriangles) {
+    return null;
+  }
+  if (bytes.length < 84 + declared * 50) {
+    return null;
+  }
+  const out = [];
+  for (let t = 0; t < declared; t += 1) {
+    const base = 84 + t * 50;
+    // Skip the facet normal (12 bytes): the rasterizer shades from the
+    // geometry's own face normal, so a file's stored normals cannot skew it.
+    const v = base + 12;
+    const ok = pushMeshTriangle(
+      out,
+      view.getFloat32(v, true),
+      view.getFloat32(v + 4, true),
+      view.getFloat32(v + 8, true),
+      view.getFloat32(v + 12, true),
+      view.getFloat32(v + 16, true),
+      view.getFloat32(v + 20, true),
+      view.getFloat32(v + 24, true),
+      view.getFloat32(v + 28, true),
+      view.getFloat32(v + 32, true),
+    );
+    if (!ok) {
+      return null;
+    }
+  }
+  return buildMesh(out);
+}
+
+/** An ASCII STL: `facet normal … outer loop` + three `vertex` lines. */
+/** Fold one ASCII STL line into the facet being accumulated.
+ *
+ *  Returns false when the file is malformed: a non-finite vertex coordinate,
+ *  or an `endsolid` arriving while a facet is still incomplete (a half-facet
+ *  is a broken file, never a partial one worth keeping). A completed facet is
+ *  flushed to `out` and the accumulator reset. */
+function accumulateStlLine(parts, corners, out) {
+  if (parts[0] === "endsolid") {
+    return corners.length === 0;
+  }
+  if (parts[0] !== "vertex" || parts.length < 4) {
+    return true;
+  }
+  const x = Number(parts[1]);
+  const y = Number(parts[2]);
+  const z = Number(parts[3]);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return false;
+  }
+  corners.push(x, y, z);
+  if (corners.length < 9) {
+    return true;
+  }
+  const ok = pushMeshTriangle(out, ...corners);
+  corners.length = 0;
+  return ok;
+}
+
+function parseAsciiStl(text) {
+  const out = [];
+  const corners = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
+    }
+    if (!accumulateStlLine(line.split(/\s+/), corners, out)) {
+      return null;
+    }
+  }
+  if (corners.length !== 0) {
+    return null;
+  }
+  return buildMesh(out);
+}
+
+/** Detect and parse an STL in either encoding. The sniff is the size
+ *  arithmetic, never the magic prefix: a binary STL's 80-byte header is free
+ *  text and legitimately begins with "solid". */
+export function parseStlMesh(rawBytes) {
+  const bytes = meshBytes(rawBytes);
+  if (!bytes) {
+    return null;
+  }
+  if (bytes.length >= 84) {
+    const declared = meshView(bytes).getUint32(80, true);
+    if (
+      declared > 0 &&
+      declared <= MESH_CAPS.maxTriangles &&
+      bytes.length === 84 + declared * 50
+    ) {
+      return parseBinaryStl(bytes);
+    }
+  }
+  // Not an exact binary length: read it as text. A binary file that reaches
+  // here fails the vertex-line grammar and yields null on its own.
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return null;
+  }
+  if (!/^\s*solid\b/i.test(text)) {
+    return null;
+  }
+  return parseAsciiStl(text);
+}
+
+/** Resolve one OBJ face token's vertex index. The token may carry vertex,
+ *  texture and normal fields (`a`, `a/b`, `a/b/c`); only the vertex field is
+ *  read. OBJ indices are 1-based, and a negative index counts back from the
+ *  vertices seen so far. Returns null for anything that cannot name a known
+ *  vertex, so the caller refuses the file instead of inventing geometry. */
+function resolveObjIndex(token, vertexCount) {
+  const raw = Number(token.split("/")[0]);
+  if (!Number.isInteger(raw) || raw === 0) {
+    return null;
+  }
+  const index = raw < 0 ? vertexCount + raw : raw - 1;
+  return index >= 0 && index < vertexCount ? index : null;
+}
+
+/** Fold one OBJ `v` line into the vertex list. Returns false when a
+ *  coordinate is not finite (the file is refused, never half-read). */
+function pushObjVertex(parts, sourceVertices) {
+  const x = Number(parts[1]);
+  const y = Number(parts[2]);
+  const z = Number(parts[3]);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return false;
+  }
+  sourceVertices.push([x, y, z]);
+  return true;
+}
+
+/** Resolve a whole `f` line to vertex triples, fan-triangulating it. Returns
+ *  null when any token names an unknown vertex. */
+function objFaceVertices(parts, sourceVertices) {
+  if (sourceVertices.length === 0) {
+    return null;
+  }
+  const face = [];
+  for (const part of parts.slice(1)) {
+    const index = resolveObjIndex(part, sourceVertices.length);
+    if (index === null) {
+      return null;
+    }
+    face.push(sourceVertices[index]);
+  }
+  return face;
+}
+
+/** Fan-triangulate one resolved face into `out`. Returns false on a cap hit. */
+function pushObjFaceTriangles(face, out) {
+  for (let i = 1; i < face.length - 1; i += 1) {
+    const a = face[0];
+    const b = face[i];
+    const c = face[i + 1];
+    const ok = pushMeshTriangle(
+      out,
+      a[0], a[1], a[2],
+      b[0], b[1], b[2],
+      c[0], c[1], c[2],
+    );
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** An OBJ: `v` vertices plus `f` faces, fan-triangulated exactly as the web
+ *  runtime's own parseObj does (so a quad becomes two triangles and the
+ *  shell's mesh matches the app-protocol renderer's). Face indices may carry
+ *  texture/normal suffixes and be negative (relative to the vertices seen so
+ *  far). */
+/** Consume one non-empty, non-comment OBJ line. Returns false when the line is
+ *  a malformed `v` or `f` record, which the caller turns into a whole-file
+ *  refusal rather than a silently smaller mesh. */
+function consumeObjLine(parts, sourceVertices, out) {
+  if (parts[0] === "f") {
+    const face = parts.length >= 4 ? objFaceVertices(parts, sourceVertices) : null;
+    return Boolean(face) && pushObjFaceTriangles(face, out);
+  }
+  if (parts[0] !== "v") {
+    return true;
+  }
+  return parts.length >= 4 && pushObjVertex(parts, sourceVertices);
+}
+
+export function parseObjMesh(rawBytes) {
+  const bytes = meshBytes(rawBytes);
+  if (!bytes) {
+    return null;
+  }
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return null;
+  }
+  const sourceVertices = [];
+  const out = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    if (!consumeObjLine(line.split(/\s+/), sourceVertices, out)) {
+      return null;
+    }
+  }
+  return buildMesh(out);
+}
+
+const GLB_MAGIC = 0x46546c67; // "glTF"
+const GLB_CHUNK_JSON = 0x4e4f534a; // "JSON"
+const GLB_CHUNK_BIN = 0x004e4942; // "BIN\0"
+const GLTF_FLOAT = 5126;
+const GLTF_UNSIGNED_BYTE = 5121;
+const GLTF_UNSIGNED_SHORT = 5123;
+const GLTF_UNSIGNED_INT = 5125;
+
+function gltfComponent(bytes, view, offset, componentType) {
+  if (componentType === GLTF_FLOAT) return view.getFloat32(offset, true);
+  if (componentType === GLTF_UNSIGNED_SHORT) return view.getUint16(offset, true);
+  if (componentType === GLTF_UNSIGNED_INT) return view.getUint32(offset, true);
+  if (componentType === GLTF_UNSIGNED_BYTE) return view.getUint8(offset);
+  return NaN;
+}
+
+function gltfComponentSize(componentType) {
+  if (componentType === GLTF_FLOAT) return 4;
+  if (componentType === GLTF_UNSIGNED_SHORT) return 2;
+  if (componentType === GLTF_UNSIGNED_INT) return 4;
+  if (componentType === GLTF_UNSIGNED_BYTE) return 1;
+  return 0;
+}
+
+/** The accessor itself, refusing a mismatched type or a non-float component
+ *  where the reader needs floats. */
+function gltfAccessorOf(gltf, accessorIndex, expectedType, requireFloat) {
+  const accessor = gltf?.accessors?.[accessorIndex];
+  if (!accessor || accessor.type !== expectedType) {
+    return null;
+  }
+  if (requireFloat && accessor.componentType !== GLTF_FLOAT) {
+    return null;
+  }
+  return accessor;
+}
+
+/** The element stride, element count and BIN-relative byte offset an accessor
+ *  reads under `options`. Null when it names no buffer view or the stride is
+ *  unknown, so the caller refuses rather than reading at a guessed offset. */
+function gltfAccessorSpan(gltf, accessor, options) {
+  const bufferView = gltf.bufferViews?.[accessor.bufferView];
+  const size = options.bytesPerElement || gltfComponentSize(accessor.componentType);
+  if (!bufferView || !size) {
+    return null;
+  }
+  return {
+    size,
+    count: accessor.count ?? 0,
+    start: (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0),
+  };
+}
+
+/** True when `span` is a range this reader can take exactly: a positive count
+ *  inside the caller's cap whose last byte lands inside the BIN chunk. */
+function gltfSpanAdmissible(span, cap, bin) {
+  return (
+    span.count > 0 &&
+    span.count <= cap &&
+    span.start + span.count * span.size <= bin.length
+  );
+}
+
+/** Resolve an accessor to the byte range it occupies, refusing anything the
+ *  reader cannot take exactly: a missing bufferView, an impossible count, or a
+ *  range past the BIN chunk. Shared by the scalar and VEC3 readers so the
+ *  guard rules cannot drift apart.
+ *
+ *  `bytesPerElement` is the element stride (12 for a VEC3 float triple);
+ *  `requireFloat` pins the component type where the reader needs it. */
+function gltfAccessorRange(gltf, bin, accessorIndex, expectedType, options = {}) {
+  const accessor = gltfAccessorOf(
+    gltf,
+    accessorIndex,
+    expectedType,
+    options.requireFloat === true,
+  );
+  const span = accessor ? gltfAccessorSpan(gltf, accessor, options) : null;
+  const cap = options.maxCount ?? MESH_CAPS.maxTriangles * 3;
+  if (!span || !gltfSpanAdmissible(span, cap, bin)) {
+    return null;
+  }
+  return { accessor, ...span };
+}
+
+/** Read one scalar accessor into a plain array. Only the tightly-packed
+ *  layout is accepted (no byteStride): the mesh lane refuses anything it
+ *  cannot read exactly rather than guessing at interleaving. */
+function gltfReadScalars(gltf, bin, accessorIndex) {
+  const range = gltfAccessorRange(gltf, bin, accessorIndex, "SCALAR");
+  if (!range) {
+    return null;
+  }
+  const view = meshView(bin);
+  const out = new Array(range.count);
+  for (let i = 0; i < range.count; i += 1) {
+    const value = gltfComponent(
+      bin,
+      view,
+      range.start + i * range.size,
+      range.accessor.componentType,
+    );
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+    out[i] = value;
+  }
+  return out;
+}
+
+/** Read a VEC3 float accessor (the POSITION attribute) into triples. */
+function gltfReadVec3(gltf, bin, accessorIndex) {
+  const range = gltfAccessorRange(gltf, bin, accessorIndex, "VEC3", {
+    bytesPerElement: 12,
+    requireFloat: true,
+    maxCount: Number.MAX_SAFE_INTEGER,
+  });
+  if (!range) {
+    return null;
+  }
+  const view = meshView(bin);
+  const out = new Array(range.count);
+  for (let i = 0; i < range.count; i += 1) {
+    const base = range.start + i * 12;
+    const x = view.getFloat32(base, true);
+    const y = view.getFloat32(base + 4, true);
+    const z = view.getFloat32(base + 8, true);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      return null;
+    }
+    out[i] = [x, y, z];
+  }
+  return out;
+}
+
+/** Fold one GLB chunk into the container being built. Returns false on a
+ *  length that runs past the container, or JSON that will not parse. */
+function gltfTakeChunk(bytes, view, offset, found) {
+  const chunkLength = view.getUint32(offset, true);
+  const chunkType = view.getUint32(offset + 4, true);
+  const body = offset + 8;
+  if (body + chunkLength > bytes.length) {
+    return false;
+  }
+  const chunk = bytes.subarray(body, body + chunkLength);
+  if (chunkType === GLB_CHUNK_JSON && found.gltf === null) {
+    try {
+      found.gltf = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(chunk));
+    } catch {
+      return false;
+    }
+  } else if (chunkType === GLB_CHUNK_BIN && found.bin === null) {
+    found.bin = chunk;
+  }
+  // Chunks are 4-byte aligned per the spec.
+  found.offset = body + chunkLength + ((4 - (chunkLength % 4)) % 4);
+  return true;
+}
+
+/** Walk a GLB's container: the 12-byte header, then the JSON and BIN chunks.
+ *  Every length is cross-checked against the actual byte count, so a truncated
+ *  or lying file is refused rather than half-read. Returns null on any
+ *  structural fault, including a container without both chunks. */
+function gltfReadChunks(bytes) {
+  if (!bytes || bytes.length < 20) {
+    return null;
+  }
+  const view = meshView(bytes);
+  if (view.getUint32(0, true) !== GLB_MAGIC || view.getUint32(4, true) !== 2) {
+    return null;
+  }
+  if (view.getUint32(8, true) !== bytes.length) {
+    return null;
+  }
+  const found = { gltf: null, bin: null, offset: 12 };
+  while (found.offset + 8 <= bytes.length) {
+    if (!gltfTakeChunk(bytes, view, found.offset, found)) {
+      return null;
+    }
+  }
+  if (!found.gltf || !found.bin) {
+    return null;
+  }
+  return { gltf: found.gltf, bin: found.bin };
+}
+
+/** The triangle order a primitive draws: its index accessor when present,
+ *  otherwise POSITION in order. Returns null when the index accessor is
+ *  unreadable or the positions cannot be read at all. */
+function gltfPrimitiveOrder(primitive, gltf, bin) {
+  const positionIndex = primitive?.attributes?.POSITION;
+  if (positionIndex === undefined) {
+    return { positions: null, order: null };
+  }
+  const positions = gltfReadVec3(gltf, bin, positionIndex);
+  if (!positions) {
+    return null;
+  }
+  if (primitive.indices === undefined) {
+    return { positions, order: positions.map((_, index) => index) };
+  }
+  const indices = gltfReadScalars(gltf, bin, primitive.indices);
+  if (!indices) {
+    return null;
+  }
+  return { positions, order: indices };
+}
+
+/** Append one primitive's triangles. Only TRIANGLES (mode 4, the default) is a
+ *  surface the pane can draw. Returns false on an unreadable accessor or a hit
+ *  cap, so the caller abandons the whole parse rather than keeping a partial
+ *  mesh. */
+function gltfAppendPrimitiveTriangles(primitive, gltf, bin, out) {
+  if (primitive.mode !== undefined && primitive.mode !== 4) {
+    return true;
+  }
+  const resolved = gltfPrimitiveOrder(primitive, gltf, bin);
+  if (!resolved) {
+    return false;
+  }
+  const { positions, order } = resolved;
+  if (!positions) {
+    return true;
+  }
+  for (let i = 0; i + 2 < order.length; i += 3) {
+    const a = positions[order[i]];
+    const b = positions[order[i + 1]];
+    const c = positions[order[i + 2]];
+    if (!a || !b || !c) {
+      return false;
+    }
+    const ok = pushMeshTriangle(
+      out,
+      a[0], a[1], a[2],
+      b[0], b[1], b[2],
+      c[0], c[1], c[2],
+    );
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** A GLB: the 12-byte header, then JSON and BIN chunks. Every primitive of
+ *  every mesh in the default scene contributes; indices are optional (a
+ *  non-indexed primitive walks its POSITION accessor in order). */
+export function parseGlbMesh(rawBytes) {
+  const bytes = meshBytes(rawBytes);
+  if (!bytes) {
+    return null;
+  }
+  const container = gltfReadChunks(bytes);
+  if (!container) {
+    return null;
+  }
+  const { gltf, bin } = container;
+  const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
+  const out = [];
+  for (const mesh of meshes) {
+    const primitives = Array.isArray(mesh?.primitives) ? mesh.primitives : [];
+    for (const primitive of primitives) {
+      if (!gltfAppendPrimitiveTriangles(primitive, gltf, bin, out)) {
+        return null;
+      }
+    }
+  }
+  return buildMesh(out);
+}
+
+/** Route a model's bytes to its parser by the MIME the drive row carried.
+ *  An unregistered format yields null — the caller paints the pane's
+ *  unavailable state, never a guess. */
+export function parseModelMesh(rawBytes, mime) {
+  const type = String(mime ?? "").trim().toLowerCase();
+  if (type === "model/stl" || type === "model/x-stl") {
+    return parseStlMesh(rawBytes);
+  }
+  if (type === "model/obj") {
+    return parseObjMesh(rawBytes);
+  }
+  if (type === "model/gltf-binary" || type === "model/glb") {
+    return parseGlbMesh(rawBytes);
+  }
+  return null;
+}
+
+// The rasterizer's fixed camera and light. Both are constants on purpose:
+// any input the raster could read from the clock, the pointer, or device
+// state would make the composed frame differ per lane and per run, and this
+// lane's whole verification bar is bit-for-bit agreement. The view is a
+// three-quarter front-left, which reads a mesh's depth and silhouette
+// without the ambiguity of an axis-aligned view.
+export const MESH_VIEW = Object.freeze({
+  // Rotation applied before the orthographic projection, in radians.
+  yaw: -0.62,
+  pitch: 0.42,
+  // The light direction in view space (normalized at use).
+  light: Object.freeze([-0.42, 0.62, 0.66]),
+  ambient: 0.34,
+  diffuse: 0.66,
+  // Coverage (in viewport fraction) the framing leaves as margin.
+  margin: 0.06,
+});
+
+const MESH_BASE_COLOR = Object.freeze([198, 145, 255]);
+
+/** The raster's own size caps: the pane never asks for more than its
+ *  viewport, and a caller asking for more is refused (threat model). */
+const MESH_RASTER_MAX = 4096;
+
+/** The raster's work budget, counted in pixel samples.
+ *
+ *  MESH_CAPS bounds the PARSE. Raster cost is the pixel samples each triangle's
+ *  screen-space bounding box covers, so a mesh well inside the triangle cap can
+ *  still be pathological: many large, heavily overlapping triangles. Measured
+ *  before this budget existed, 500k within-cap viewport-sized triangles cost
+ *  ~12.5s of synchronous main-thread work — a frozen frame, not a preview, and
+ *  exactly the freeze the threat model says the caps prevent.
+ *
+ *  Sized from measurements at 640x480, where samples cost ~2.1ns each:
+ *  the densest REALISTIC mesh I could construct (a 262k-triangle torus) spends
+ *  1.6M samples / 30ms, and a low-poly terrain spends 0.5M. 256M samples is
+ *  ~160x that realistic ceiling, so real models keep their preview, while the
+ *  worst admissible freeze is bounded to ~550ms instead of 12.5s.
+ *
+ *  Over-budget input is refused outright (null), so the pane paints its
+ *  unavailable state instead of blocking the frame. */
+export const MESH_RASTER_SAMPLE_BUDGET = 256_000_000;
+
+/** The fixed camera and the framing it implies: rotate every vertex about the
+ *  mesh's own centre, then scale the rotated XY bounds into the viewport less
+ *  the margin, so the whole mesh is always visible. Returns null when the
+ *  rotated geometry has no extent to frame. */
+function meshFraming(mesh, width, height) {
+  const { min, max } = mesh.bounds;
+  const centerX = (min[0] + max[0]) / 2;
+  const centerY = (min[1] + max[1]) / 2;
+  const centerZ = (min[2] + max[2]) / 2;
+
+  const cosYaw = Math.cos(MESH_VIEW.yaw);
+  const sinYaw = Math.sin(MESH_VIEW.yaw);
+  const cosPitch = Math.cos(MESH_VIEW.pitch);
+  const sinPitch = Math.sin(MESH_VIEW.pitch);
+
+  let rMinX = Infinity;
+  let rMinY = Infinity;
+  let rMaxX = -Infinity;
+  let rMaxY = -Infinity;
+  const rotated = new Float32Array(mesh.positions.length);
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    const dx = mesh.positions[i] - centerX;
+    const dy = mesh.positions[i + 1] - centerY;
+    const dz = mesh.positions[i + 2] - centerZ;
+    const rx = dx * cosYaw + dz * sinYaw;
+    const rz = dz * cosYaw - dx * sinYaw;
+    const ry = dy * cosPitch - rz * sinPitch;
+    const rz2 = rz * cosPitch + dy * sinPitch;
+    rotated[i] = rx;
+    rotated[i + 1] = ry;
+    rotated[i + 2] = rz2;
+    if (rx < rMinX) rMinX = rx;
+    if (ry < rMinY) rMinY = ry;
+    if (rx > rMaxX) rMaxX = rx;
+    if (ry > rMaxY) rMaxY = ry;
+  }
+
+  const span = Math.max(rMaxX - rMinX, rMaxY - rMinY);
+  if (!(span > 0) || !Number.isFinite(span)) {
+    return null;
+  }
+  const usableW = width * (1 - 2 * MESH_VIEW.margin);
+  const usableH = height * (1 - 2 * MESH_VIEW.margin);
+  const scale = Math.min(usableW / span, usableH / span);
+  return {
+    rotated,
+    scale,
+    offsetX: width / 2 - ((rMinX + rMaxX) / 2) * scale,
+    offsetY: height / 2 + ((rMinY + rMaxY) / 2) * scale,
+  };
+}
+
+/** The fixed light, as a closure over its normalized direction. Shading is
+ *  single-sided and clamped, so it is deterministic per face normal. */
+function meshShade() {
+  const lightLength = Math.hypot(
+    MESH_VIEW.light[0],
+    MESH_VIEW.light[1],
+    MESH_VIEW.light[2],
+  );
+  const lightX = MESH_VIEW.light[0] / lightLength;
+  const lightY = MESH_VIEW.light[1] / lightLength;
+  const lightZ = MESH_VIEW.light[2] / lightLength;
+  return (nx, ny, nz) => {
+    const length = Math.hypot(nx, ny, nz);
+    if (!(length > 0)) {
+      return MESH_VIEW.ambient;
+    }
+    const dot = (nx * lightX + ny * lightY + nz * lightZ) / length;
+    const lit = Math.max(0, Math.min(1, dot));
+    return MESH_VIEW.ambient + MESH_VIEW.diffuse * lit;
+  };
+}
+
+/** Fill one projected triangle's samples into the target, keeping the
+ *  z-buffer. `tri` carries the screen-space corners and view-space depths. */
+function fillTriangleSamples(tri, ctx) {
+  const { p0x, p0y, p1x, p1y, p2x, p2y, az, bz, cz, cr, cg, cb } = tri;
+  const { width, rgba, depth } = ctx;
+  const invArea = 1 / tri.area;
+  for (let py = tri.minPY; py <= tri.maxPY; py += 1) {
+    const sampleY = py + 0.5;
+    for (let px = tri.minPX; px <= tri.maxPX; px += 1) {
+      const sampleX = px + 0.5;
+      const w1 =
+        ((sampleX - p0x) * (p2y - p0y) - (p2x - p0x) * (sampleY - p0y)) * invArea;
+      const w2 =
+        ((p1x - p0x) * (sampleY - p0y) - (sampleX - p0x) * (p1y - p0y)) * invArea;
+      const w0 = 1 - w1 - w2;
+      if (w0 < 0 || w1 < 0 || w2 < 0) {
+        continue;
+      }
+      // View-space depth, larger = closer to the camera.
+      const z = w0 * az + w1 * bz + w2 * cz;
+      const index = py * width + px;
+      if (!(z > depth[index])) {
+        continue;
+      }
+      depth[index] = z;
+      const out = index * 4;
+      // Integer channels, clamped: the deterministic write.
+      rgba[out] = cr;
+      rgba[out + 1] = cg;
+      rgba[out + 2] = cb;
+      rgba[out + 3] = 255;
+    }
+  }
+}
+
+/** One triangle, from view space to written pixels.
+ *
+ *  Returns false when the mesh's remaining work budget cannot cover this
+ *  triangle's bounding box — the caller abandons the whole raster, so an
+ *  over-budget mesh is refused rather than painted halfway. The charge is
+ *  taken BEFORE the pixel work, because the budget exists to bound the
+ *  main-thread block time, not to report it after the fact. */
+function rasterizeTriangle(base, ctx) {
+  const { rotated } = ctx;
+  const ax = rotated[base];
+  const ay = rotated[base + 1];
+  const az = rotated[base + 2];
+  const bx = rotated[base + 3];
+  const by = rotated[base + 4];
+  const bz = rotated[base + 5];
+  const cx = rotated[base + 6];
+  const cy = rotated[base + 7];
+  const cz = rotated[base + 8];
+
+  // The face normal in view space, from the rotated geometry itself.
+  const ux = bx - ax;
+  const uy = by - ay;
+  const uz = bz - az;
+  const vx = cx - ax;
+  const vy = cy - ay;
+  const vz = cz - az;
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  // Back-face cull: the camera looks down -z, so a face whose normal points
+  // away cannot be seen. Culling keeps the z-buffer honest and makes the
+  // shading single-sided.
+  if (nz <= 0) {
+    return true;
+  }
+
+  // Screen-space vertices (y flips: the scene's origin is top-left).
+  const p0x = ax * ctx.scale + ctx.offsetX;
+  const p0y = ctx.offsetY - ay * ctx.scale;
+  const p1x = bx * ctx.scale + ctx.offsetX;
+  const p1y = ctx.offsetY - by * ctx.scale;
+  const p2x = cx * ctx.scale + ctx.offsetX;
+  const p2y = ctx.offsetY - cy * ctx.scale;
+
+  const area = (p1x - p0x) * (p2y - p0y) - (p2x - p0x) * (p1y - p0y);
+  if (area === 0 || !Number.isFinite(area)) {
+    return true;
+  }
+
+  // The barycentric bounding box, clamped to the viewport.
+  const minPX = Math.max(0, Math.floor(Math.min(p0x, p1x, p2x)));
+  const maxPX = Math.min(ctx.width - 1, Math.ceil(Math.max(p0x, p1x, p2x)));
+  const minPY = Math.max(0, Math.floor(Math.min(p0y, p1y, p2y)));
+  const maxPY = Math.min(ctx.height - 1, Math.ceil(Math.max(p0y, p1y, p2y)));
+  if (minPX > maxPX || minPY > maxPY) {
+    return true;
+  }
+  const samples = (maxPX - minPX + 1) * (maxPY - minPY + 1);
+  if (samples > ctx.budget.left) {
+    return false;
+  }
+  ctx.budget.left -= samples;
+
+  // The three channel bytes are constant for the whole triangle, so they are
+  // resolved once here rather than per covered pixel.
+  const shadeByte = Math.round(
+    255 * Math.max(0, Math.min(1, ctx.shade(nx, ny, nz))),
+  );
+  const cr = Math.max(0, Math.min(255, Math.round((MESH_BASE_COLOR[0] * shadeByte) / 255)));
+  const cg = Math.max(0, Math.min(255, Math.round((MESH_BASE_COLOR[1] * shadeByte) / 255)));
+  const cb = Math.max(0, Math.min(255, Math.round((MESH_BASE_COLOR[2] * shadeByte) / 255)));
+
+  fillTriangleSamples(
+    { p0x, p0y, p1x, p1y, p2x, p2y, az, bz, cz, area, minPX, maxPX, minPY, maxPY, cr, cg, cb },
+    ctx,
+  );
+  return true;
+}
+
+/** The raster's option/size guards: a positive size inside the ceiling, and a
+ *  mesh carrying the three fields the raster reads. Split out so the raster
+ *  body reads as framing, loop, return. */
+function rasterRequestValid(mesh, width, height) {
+  if (!(width > 0 && height > 0)) {
+    return false;
+  }
+  if (width > MESH_RASTER_MAX || height > MESH_RASTER_MAX) {
+    return false;
+  }
+  return Boolean(mesh && mesh.positions && mesh.triangleCount > 0 && mesh.bounds);
+}
+
+/** Rasterize a parsed mesh into raw RGBA at the requested size.
+ *
+ *  Determinism is the load-bearing property, so every step is integer or
+ *  IEEE-deterministic: the framing is a fixed camera, the shading is a fixed
+ *  light with clamped arithmetic, and pixel writes round to integers before
+ *  they land in the buffer. The z-buffer resolves depth per pixel so the
+ *  result does not depend on triangle order. */
+export function rasterizeMesh(mesh, options = {}) {
+  const width = Math.floor(Number(options.width ?? 0));
+  const height = Math.floor(Number(options.height ?? 0));
+  if (!rasterRequestValid(mesh, width, height)) {
+    return null;
+  }
+
+  const framing = meshFraming(mesh, width, height);
+  if (!framing) {
+    return null;
+  }
+
+  const ctx = {
+    width,
+    height,
+    rgba: new Uint8Array(width * height * 4),
+    depth: new Float32Array(width * height).fill(-Infinity),
+    shade: meshShade(),
+    budget: { left: MESH_RASTER_SAMPLE_BUDGET },
+    ...framing,
+  };
+
+  for (let t = 0; t < mesh.triangleCount; t += 1) {
+    if (!rasterizeTriangle(t * 9, ctx)) {
+      return null;
+    }
+  }
+
+  return { width, height, rgba: ctx.rgba };
+}
+
+
+// The model fetch: the document (file-info), the source url (the invoker's
+// getModelSourceUrl — the presigned url to the RAW model bytes), the raw
+// bytes, the mesh parse, the software raster, the bind. React's load states
+// map the same way the drawing lane's do: a null url → unavailable, a
+// thrown fetch → error, a resolved source → ready.
+//
+// The raster enters the runtime as RAW RGBA, not an encoded image: the
+// mesh is rendered by the deterministic CPU rasterizer above, so encoding
+// it to PNG and decoding it back inside insertImageAsset would put an
+// encoder between the pixels we computed and the pixels the scene binds —
+// and the D6 bit-for-bit bar compares exactly those pixels across lanes.
+// insertRgbaAsset is that seam (the boot registers the id the same way).
+/** Paint one terminal load state and present it. Every "this request is
+ *  spent" exit routes here, so the three effects (the stat, the pane's phase,
+ *  the composed frame) can never drift apart between arms. */
+async function settleModelPhase(interactions, presentComposed, versionId, phase, statsKey) {
+  if (statsKey) {
+    stats()[statsKey] = (stats()[statsKey] ?? 0) + 1;
+  }
+  await interactions.apply_model_source(versionId, phase);
+  await presentComposed();
+}
+
+/** Step 1: the document envelope, and the version id the source lane keys on.
+ *  Returns `{kind}` where `spent` means the request is simply over — a 401 has
+ *  already re-authed, a versionless file is React's not-ready path (no pane,
+ *  no fake document). */
+async function fetchModelDocument(id) {
+  const infoResponse = await fetch(
+    `/api/file-info?fileId=${encodeURIComponent(id)}`,
+    { credentials: "same-origin" },
+  );
+  if (infoResponse.status === 401) {
+    reAuth();
+    return { kind: "reauth" };
+  }
+  if (!infoResponse.ok) {
+    stats().errors += 1;
+    return { kind: "spent" };
+  }
+  const info = await infoResponse.json();
+  const versionId = String(info?.fileVersion?.id ?? "").trim();
+  if (!versionId) {
+    // React's versionless mount (file-explorer-view.tsx's else-branch) paints
+    // "This file is not ready to view yet". The shell has no such file page,
+    // so no pane opens and no document is adopted — the not-ready path.
+    stats().modelsNotReady = (stats().modelsNotReady ?? 0) + 1;
+    return { kind: "spent" };
+  }
+  return { kind: "ok", info, versionId };
+}
+
+/** Step 2: the presigned url to the raw bytes. A missing invoker degrades
+ *  soft (the pane stays open on its empty viewport); a throwing invoker is an
+ *  error, a falsy url is unavailable — React's distinction, preserved. */
+async function fetchModelSourceUrl(id, versionId) {
+  const actions = await loadServerActions();
+  if (!actions?.getModelSourceUrl) {
+    stats().modelSourceSkipped = (stats().modelSourceSkipped ?? 0) + 1;
+    return { kind: "spent" };
+  }
+  try {
+    const url = await actions.getModelSourceUrl({
+      fileId: id,
+      fileVersionId: versionId,
+    });
+    return { kind: "ok", url };
+  } catch {
+    return { kind: "error" };
+  }
+}
+
+/** Step 3: the raw bytes. The url's own signature authenticates, so the
+ *  request carries no credentials. */
+async function fetchModelSourceBytes(url) {
+  const response = await fetch(url, { credentials: "omit" });
+  if (response.status === 401) {
+    reAuth();
+    return { kind: "reauth" };
+  }
+  if (!response.ok) {
+    stats().modelSourceFailures = (stats().modelSourceFailures ?? 0) + 1;
+    return { kind: "error" };
+  }
+  return { kind: "ok", bytes: new Uint8Array(await response.arrayBuffer()) };
+}
+
+/** Steps 2 and 3 composed: the source url, then the bytes behind it. Every
+ *  early exit is settled here that needs a phase, so the caller only has to
+ *  distinguish "the request is spent" from "here are the bytes". */
+async function fetchModelBytes(id, versionId, interactions, presentComposed) {
+  const source = await fetchModelSourceUrl(id, versionId);
+  if (source.kind === "spent") {
+    return { kind: "spent" };
+  }
+  if (source.kind === "error" || !source.url) {
+    const phase = source.kind === "error" ? "error" : "unavailable";
+    await settleModelPhase(interactions, presentComposed, versionId, phase);
+    return { kind: "spent" };
+  }
+  const fetched = await fetchModelSourceBytes(source.url);
+  if (fetched.kind === "reauth") {
+    return { kind: "spent" };
+  }
+  if (fetched.kind === "error") {
+    await settleModelPhase(interactions, presentComposed, versionId, "error");
+    return { kind: "spent" };
+  }
+  return { kind: "bytes", bytes: fetched.bytes };
+}
+
+/** Step 5: hand the raster to the runtime through the raw-RGBA seam and bind
+ *  the id it returns. A failed or absent bind is counted and leaves the pane on
+ *  its empty viewport — it never invents a preview. */
+async function bindModelRaster(raster, versionId, interactions, insertRgbaAsset) {
+  let bound = null;
+  try {
+    bound = await insertRgbaAsset(
+      raster.width,
+      raster.height,
+      raster.rgba,
+      `model-${versionId}-preview`,
+    );
+  } catch (error) {
+    console.warn(`model raster bind failed: ${error}`);
+    stats().modelRasterFailures = (stats().modelRasterFailures ?? 0) + 1;
+  }
+  if (!bound) {
+    stats().modelRasterFailures = (stats().modelRasterFailures ?? 0) + 1;
+    return;
+  }
+  interactions.bind_model_preview(
+    versionId,
+    bound.synthetic,
+    bound.width,
+    bound.height,
+  );
+  stats().modelsDrawn = (stats().modelsDrawn ?? 0) + 1;
+}
+
+/** Adopt the document as the open intent, then make sure the surface shows the
+ *  adoption: a composed present when the interaction changed anything, a plain
+ *  publish when it did not. */
+async function adoptModelDocument(id, info, interactions, presentComposed) {
+  if (interactions.apply_model_info(id, JSON.stringify(info)) > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+}
+
+/** Steps 4-6: parse the bytes, raster them at the proof's resolution, and bind
+ *  the result. A mesh we cannot read, or one whose pixel work exceeds the
+ *  raster budget, reports unavailable rather than pretending or freezing.
+ *  Returns false when nothing was drawn, so the caller stops before "ready". */
+async function drawModelMesh({
+  bytes,
+  mimeType,
+  versionId,
+  interactions,
+  presentComposed,
+  insertRgbaAsset,
+}) {
+  const mesh = parseModelMesh(bytes, mimeType ?? "");
+  // Sized to the pane viewport's aspect at the proof's resolution, clamped by
+  // the rasterizer's own ceiling.
+  const raster = mesh ? rasterizeMesh(mesh, { width: 640, height: 480 }) : null;
+  if (!raster) {
+    await settleModelPhase(
+      interactions,
+      presentComposed,
+      versionId,
+      "unavailable",
+      "modelParseFailures",
+    );
+    return false;
+  }
+  // A boot without the raw-RGBA seam degrades soft (the pdf rule).
+  if (typeof insertRgbaAsset === "function") {
+    await bindModelRaster(raster, versionId, interactions, insertRgbaAsset);
+  }
+  return true;
+}
+
+export async function fetchModelDrawing(
+  fileId,
+  interactions,
+  presentComposed,
+  insertRgbaAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      stats().modelsSkipped = (stats().modelsSkipped ?? 0) + 1;
+      return;
+    }
+
+    // 1. The document: the adopt IS the open intent.
+    const doc = await fetchModelDocument(id);
+    if (doc.kind !== "ok") {
+      return;
+    }
+    const { info, versionId } = doc;
+    await adoptModelDocument(id, info, interactions, presentComposed);
+
+    // 2-3. The source url, then the raw bytes.
+    const source = await fetchModelBytes(id, versionId, interactions, presentComposed);
+    if (source.kind !== "bytes") {
+      return;
+    }
+
+    // 4-6. The mesh, the raster, the bind.
+    const drawn = await drawModelMesh({
+      bytes: source.bytes,
+      mimeType: info?.file?.mimeType,
+      versionId,
+      interactions,
+      presentComposed,
+      insertRgbaAsset,
+    });
+    if (!drawn) {
+      return;
+    }
+    await settleModelPhase(interactions, presentComposed, versionId, "ready");
+  } catch (error) {
+    console.warn(`model drawing fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 export async function attachNomicData({
   interactions,
   presentComposed,
   insertImageAsset,
+  insertRgbaAsset,
 }) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
@@ -3778,6 +5045,15 @@ export async function attachNomicData({
   // pages' observables.
   void fetchMiscPageData(interactions, presentComposed);
   wireMiscObservables(interactions, presentComposed);
+  // Misc parity: the /welcome/[step] stepper — its attach-time scan (only
+  // when the address IS a step route; the page 404s a step the viewer is
+  // not served, and the scan's null keeps the dashboard) and its own
+  // observables.
+  const welcomeStepRoute = welcomeStepFromPath(globalThis.location?.pathname);
+  if (welcomeStepRoute) {
+    void fetchWelcomeStepPageData(welcomeStepRoute, interactions, presentComposed);
+  }
+  wireWelcomeStepObservables(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed, insertImageAsset);
   // Onboarding parity: the sidebar pref lane (React's localStorage
@@ -6056,12 +7332,16 @@ function wireMiscObservables(interactions, presentComposed) {
           interactions.close_misc_screen("welcome");
           return;
         }
-        // The stepper routes live in the onboarding area's screen; the
-        // hand-off publishes here and opens it when the area's branch
-        // carries the open (the cross-area contract).
-        if (typeof interactions.open_onboarding_screen === "function") {
-          interactions.open_onboarding_screen(route === "login-rules" ? 0 : 3);
-        }
+        // React's `getStepUrl` pushes `/welcome/<stepId>` — the stepper is
+        // its own screen, so the card's Continue hands the step id to the
+        // stepper's dial. The merged slice dialed `open_onboarding_screen`
+        // with an index that dial never took, which landed the card on the
+        // /onboarding hub instead of the step it named.
+        await fetchWelcomeStepPageData(
+          route,
+          interactions,
+          presentComposed,
+        );
       });
       return;
     }
@@ -6156,6 +7436,146 @@ function wireMiscObservables(interactions, presentComposed) {
       // already closed onto the chat surface; the misc scan re-runs so
       // a still-standing gate reopens it (React's re-render truth).
       void fetchMiscPageData(interactions, presentComposed);
+      return;
+    }
+  }, 250);
+}
+
+// ── Misc parity: the welcome stepper ────────────────────────────────────────
+// React's `(welcome)/welcome/[step]` — the OnboardingStepper. The page
+// resolves its step set from the viewer's own props (a first-time admin
+// walks login-rules → invite-members → integrations; everyone else gets
+// connect-integrations alone) and 404s an id outside it, so the scan answers
+// null for a step this viewer is not served and the shell never opens a
+// blank card. Soft-degrading like every lane: a missing invoker or a failed
+// scan leaves the painted surface alive.
+
+/** The step id when the address is React's own `/welcome/<step>` route
+ * (null on every other address — the dashboard, the welcome card's bare
+ * `/welcome`, and the app's own routes never scan the stepper). */
+function welcomeStepFromPath(pathname) {
+  const match = /^\/welcome\/([^/?#]+)\/?$/.exec(String(pathname ?? ""));
+  if (!match) return null;
+  const step = decodeURIComponent(match[1]);
+  if (step === "about-you") return null; // React's own notFound() stub.
+  return step;
+}
+
+/** The stepper's own scan. `step` is the id the caller wants painted (the
+ * welcome card's Continue hand-off, or the bridge's own walk). A null scan
+ * means React would have 404'd — the current surface stays as it was. */
+export async function fetchWelcomeStepPageData(
+  step,
+  interactions,
+  presentComposed,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWelcomeStepPageData) {
+      // No invoker on this deploy: the scan cannot run, so the stepper opens
+      // from the shell's own step set. The card's Continue still lands on the
+      // step it names instead of dying on an unpainted hand-off.
+      stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+      if (interactions.open_welcome_step?.(step)) {
+        await presentComposed();
+      }
+      return;
+    }
+    const data = await actions.getWelcomeStepPageData(step);
+    if (!data) return;
+    if (interactions.apply_misc_page_data("welcome-step", JSON.stringify(data)) > 0) {
+      stats().miscFetches = (stats().miscFetches ?? 0) + 1;
+      await presentComposed();
+    }
+  } catch (error) {
+    // The redirect truth (an unserved step) or a soft scan failure: the
+    // surface stays closed either way.
+    stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+    console.warn(`welcome step lane ${step} failed: ${error}`);
+  }
+}
+
+/// The stepper's observables (the wasm state's lastAction keys): the step
+/// walk re-scans the page React would have navigated to, the admin-portal
+/// hand-offs leave for their same-site intents, the per-user sign-in rows
+/// start their OAuth flows, and the invite commit rides the invoker's
+/// inviteMembers.
+export function wireWelcomeStepObservables(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const seen = { lastAction: "" };
+  setInterval(() => {
+    const state = readState();
+    if (!state) return;
+    const lastAction = String(state.lastAction ?? "");
+    if (!lastAction || lastAction === seen.lastAction) return;
+    seen.lastAction = lastAction;
+    const stepper = state.welcomeStep;
+    if (!stepper) return;
+    const act = async (work) => {
+      try {
+        await work();
+      } catch (error) {
+        console.warn(`welcome step observable failed: ${error}`);
+        stats().errors += 1;
+      }
+      publish(interactions);
+    };
+    if (
+      lastAction.startsWith("welcome-step-next:") ||
+      lastAction.startsWith("welcome-step-back:")
+    ) {
+      // React's router.push(getStepUrl(id)): the page for that step loads.
+      const separator = lastAction.indexOf(":");
+      const step = lastAction.slice(separator + 1);
+      void fetchWelcomeStepPageData(step, interactions, presentComposed);
+      return;
+    }
+    if (lastAction === "welcome-step-complete") {
+      // React's handleComplete: markOnboardingCompleted + enableGettingStarted,
+      // then /assistant (the /admin fallback on an isAdmin error).
+      void act(async () => {
+        const actions = await loadServerActions();
+        try {
+          await actions?.invoke?.("markOnboardingCompleted", {});
+          await actions?.invoke?.("enableGettingStartedForNewUser", {});
+        } finally {
+          interactions.ack_welcome_step_complete();
+        }
+      });
+      return;
+    }
+    if (lastAction === "welcome-step-verify-domain") {
+      miscOpenExternal("/api/auth/admin-portal?intent=domain_verification");
+      return;
+    }
+    if (lastAction === "welcome-step-sso-portal") {
+      miscOpenExternal("/api/auth/admin-portal?intent=sso");
+      return;
+    }
+    if (lastAction.startsWith("welcome-step-integration:")) {
+      // React's IntegrationCard in the sign-in presentation: the row links
+      // to the same-site OAuth start with ?returnTo=the current page.
+      const slug = lastAction.slice("welcome-step-integration:".length);
+      const path = `${globalThis.location.pathname}${globalThis.location.search}`;
+      const returnTo = new URLSearchParams({ returnTo: path });
+      miscOpenExternal(
+        `/api/integration/${encodeURIComponent(slug)}/init?${returnTo}`,
+      );
+      return;
+    }
+    if (lastAction === "welcome-step-invite-commit") {
+      // React's inviteMembers({ emails, role }) — the one-shot commit the
+      // shell published.
+      const committed = state.welcomeStepInviteCommitted;
+      if (!committed) return;
+      void act(async () => {
+        const actions = await loadServerActions();
+        await actions?.invoke?.("inviteMembers", {
+          emails: committed.emails,
+          role: committed.role,
+        });
+      });
       return;
     }
   }, 250);

@@ -19732,6 +19732,508 @@ fn the_error_page_carries_the_details_box_and_retry() {
     assert_eq!(state(&mut d)["misc"]["detailsOpen"], true);
 }
 
+// ── Misc parity follow-up (PG-01): the welcome stepper family ──────────────
+// #463's boundary item: `/welcome/[step]` + OnboardingStepper + Stepper.
+// React serves four step ids (login-rules / invite-members / integrations
+// for a first-time admin; connect-integrations otherwise), inside one card
+// with "Step {n} of {m}", a progress bar, the step title, and a footer
+// Back/Continue pair whose last action is Complete (admin initial setup)
+// or Continue. React is the spec; the paints and taps read the same
+// painted geometry.
+
+#[test]
+fn the_welcome_continue_hands_off_to_the_stepper_not_the_onboarding_hub() {
+    // The merged bridge's hand-off dialed `open_onboarding_screen(0|3)`,
+    // but that dial takes no step: the arguments were dropped, so the
+    // welcome card's Continue landed on the /onboarding hub instead of
+    // React's `/welcome/[step]` stepper. Both halves are the contract:
+    // the card publishes the route, and the host's dial opens THAT step.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome",
+        r#"{"isAdmin":true,"setupCompleted":false,"integrationsNeedingConnection":0}"#,
+    )
+    .expect("the welcome card adopts");
+    let (cx, cy) = find_checkbox(&composed_nodes(
+        &d.compose(representative_desktop_base()).unwrap(),
+    ))
+    .expect("the checkbox paints");
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (bx, by) = find_text_center(&nodes, "Get Started").expect("the button paints");
+    assert_eq!(
+        d.tap(bx, by).last_action(),
+        "welcome-continue:login-rules",
+        "the first-time admin's Continue routes to the first stepper step"
+    );
+
+    // The host's own dial opens the stepper at the named step, and it is
+    // NOT the onboarding hub (the defect's exact symptom).
+    assert!(d.open_welcome_step_native("login-rules"));
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "welcome-step", "the stepper owns the frame");
+    assert_ne!(s["screen"], "onboarding", "never the onboarding hub");
+    assert_eq!(s["misc"]["screen"], "welcome-step");
+    assert_eq!(s["misc"]["step"], "login-rules");
+    assert_eq!(s["welcomeStep"]["step"], "login-rules");
+    assert_eq!(s["welcomeStep"]["index"], 1, "React counts steps from 1");
+    assert_eq!(s["welcomeStep"]["total"], 3);
+
+    // An unknown step id fails closed (React's validSteps check 404s).
+    let mut d = desktop();
+    assert!(!d.open_welcome_step_native("about-you"));
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn the_stepper_titles_follow_sso_included_like_react() {
+    // React: ssoIncluded ? 'Set up login and SSO rules' : 'Set up login
+    // rules' — the Business plan launches without SSO.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":false}"#,
+    )
+    .expect("the stepper adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Step 1 of 3").is_some(),
+        "the step counter paints"
+    );
+    assert!(
+        find_text_center(&nodes, "Set up login rules").is_some(),
+        "the non-SSO title paints"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":true}"#,
+    )
+    .expect("the stepper adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Set up login and SSO rules").is_some(),
+        "the SSO-included title paints"
+    );
+}
+
+#[test]
+fn the_stepper_walks_its_steps_with_back_and_continue() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+
+    // Back is disabled on the first step (React's disabled Back).
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (back_x, back_y) = find_text_center(&nodes, "Back").expect("Back paints");
+    assert_eq!(
+        d.tap(back_x, back_y).executed(),
+        0,
+        "step 1's Back is disabled"
+    );
+
+    // Continue walks to the invite step.
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (next_x, next_y) = find_text_center(&nodes, "Continue").expect("Continue paints");
+    let action = d.tap(next_x, next_y).last_action();
+    assert_eq!(action, "welcome-step-next:invite-members");
+    assert_eq!(state(&mut d)["welcomeStep"]["step"], "invite-members");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "Step 2 of 3").is_some());
+    assert!(
+        find_text_center(&nodes, "Invite users to your Nomic instance").is_some(),
+        "the invite step's title paints"
+    );
+
+    // Back walks to the login step again.
+    let (back_x, back_y) = find_text_center(&nodes, "Back").expect("Back paints");
+    assert_eq!(
+        d.tap(back_x, back_y).last_action(),
+        "welcome-step-back:login-rules"
+    );
+    assert_eq!(state(&mut d)["welcomeStep"]["step"], "login-rules");
+
+    // The last step's label is Complete (the admin initial setup), and
+    // its tap is the completing publish — not a step advance.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"integrations","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Step 3 of 3").is_some(),
+        "the last admin step paints"
+    );
+    let (done_x, done_y) = find_text_center(&nodes, "Complete").expect("Complete paints");
+    assert_eq!(d.tap(done_x, done_y).last_action(), "welcome-step-complete");
+    assert_eq!(state(&mut d)["welcomeStep"]["completing"], true);
+    // The bridge's ack settles the spinner.
+    assert!(d.ack_welcome_step_complete());
+    assert_eq!(state(&mut d)["welcomeStep"]["completing"], false);
+}
+
+#[test]
+fn the_stepper_collapses_to_one_step_for_everyone_else() {
+    // React: first-time admins get the three admin steps; everyone else
+    // (already-set-up admins and members) gets connect-integrations alone.
+    for data in [
+        r#"{"step":"connect-integrations","isAdmin":true,"setupCompleted":true}"#,
+        r#"{"step":"connect-integrations","isAdmin":false,"setupCompleted":false}"#,
+    ] {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        d.apply_misc_page_data_native("welcome-step", data)
+            .expect("adopts");
+        let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+        assert!(
+            find_text_center(&nodes, "Step 1 of 1").is_some(),
+            "the single-step counter paints for {data}"
+        );
+        assert!(
+            find_text_center(&nodes, "Sign in to your work accounts").is_some(),
+            "the connect step's title paints for {data}"
+        );
+        // The single step's last action is Continue (React's
+        // completeLabel is Complete only for the initial admin setup).
+        assert!(find_text_center(&nodes, "Continue").is_some());
+        assert!(find_text_center(&nodes, "Complete").is_none());
+        // Back stays disabled on the only step.
+        let (bx, by) = find_text_center(&nodes, "Back").expect("Back paints");
+        assert_eq!(
+            d.tap(bx, by).executed(),
+            0,
+            "the single step's Back is dead"
+        );
+    }
+}
+
+#[test]
+fn the_login_rules_step_paints_the_domain_and_sso_cards() {
+    // ssoIncluded: both cards (verify domain + connect provider), the
+    // SSO-flavoured heading and copy.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":true,"domains":[{"domain":"acme.com","verified":true},{"domain":"acme.co","verified":false}],"ssoProvider":{"type":"Okta","active":false}}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Enable single sign-on (SSO) for your team").is_some(),
+        "the SSO heading paints"
+    );
+    assert!(find_text_center(&nodes, "Verify your domain").is_some());
+    assert!(find_text_center(&nodes, "Connect SSO provider").is_some());
+    assert!(
+        find_text_center(&nodes, "acme.com").is_some(),
+        "the verified domain badge paints"
+    );
+    assert!(
+        find_text_center(&nodes, "acme.co").is_some(),
+        "the pending domain badge paints"
+    );
+    assert!(
+        find_text_center(&nodes, "Okta").is_some(),
+        "the connected provider paints"
+    );
+    // The button labels follow the connected state (React's ternaries).
+    let (add_x, add_y) = find_text_center(&nodes, "Add domain").expect("Add domain paints");
+    assert_eq!(
+        d.tap(add_x, add_y).last_action(),
+        "welcome-step-verify-domain"
+    );
+    assert_eq!(
+        state(&mut d)["welcomeStep"]["step"],
+        "login-rules",
+        "the portal link keeps the step (React's admin-portal hand-off)"
+    );
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (sso_x, sso_y) =
+        find_text_center(&nodes, "Edit provider settings").expect("the edit label paints");
+    assert_eq!(d.tap(sso_x, sso_y).last_action(), "welcome-step-sso-portal");
+
+    // ssoIncluded false: one card, the domain-flavoured heading, and the
+    // first-domain label (React's verifiedDomains.length ternary).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "Verify your company domain").is_some());
+    assert!(
+        find_text_center(&nodes, "Connect SSO provider").is_none(),
+        "no SSO card without the plan's SSO"
+    );
+    assert!(find_text_center(&nodes, "Verify domain").is_some());
+}
+
+#[test]
+fn the_invite_step_captures_emails_and_commits_them() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"invite-members","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (open_x, open_y) =
+        find_text_center(&nodes, "Invite teammates").expect("the trigger paints");
+    assert_eq!(
+        d.tap(open_x, open_y).last_action(),
+        "welcome-step-invite-open"
+    );
+    assert_eq!(state(&mut d)["welcomeStep"]["invite"]["open"], true);
+
+    // The modal's textarea owns the keystrokes (React's controlled input).
+    d.insert_text("ada@acme.com, grace@acme.com".to_string());
+    let s = state(&mut d);
+    assert_eq!(
+        s["welcomeStep"]["invite"]["emails"],
+        "ada@acme.com, grace@acme.com"
+    );
+    assert!(
+        s["text"].as_str().unwrap().is_empty(),
+        "the composer draft stays untouched while the modal owns the input"
+    );
+
+    // The commit splits on commas and newlines and publishes the pairs.
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "welcome-step-invite-commit");
+    let s = state(&mut d);
+    assert_eq!(
+        s["welcomeStep"]["invite"],
+        Value::Null,
+        "the modal closes on a clean commit"
+    );
+    assert_eq!(s["welcomeStepInviteCommitted"]["emails"][0], "ada@acme.com");
+    assert_eq!(
+        s["welcomeStepInviteCommitted"]["emails"][1],
+        "grace@acme.com"
+    );
+    assert_eq!(s["welcomeStepInviteCommitted"]["role"], "member");
+    // One-shot: the next submit sends no chat message.
+    assert_eq!(d.submit().last_action(), "submit-blocked-empty");
+    assert!(state(&mut d)["welcomeStepInviteCommitted"].is_null());
+}
+
+#[test]
+fn an_invalid_invite_keeps_the_modal_and_names_the_bad_emails() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"invite-members","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (open_x, open_y) = find_text_center(&nodes, "Invite teammates").unwrap();
+    d.tap(open_x, open_y);
+    d.insert_text("good@acme.com not-an-email".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "welcome-step-invite-invalid");
+    let s = state(&mut d);
+    assert_eq!(
+        s["welcomeStep"]["invite"]["open"], true,
+        "React toasts and keeps the modal open on a bad address"
+    );
+    assert_eq!(s["welcomeStep"]["invite"]["invalid"][0], "not-an-email");
+    assert!(
+        s["welcomeStepInviteCommitted"].is_null(),
+        "nothing commits while an address is invalid"
+    );
+
+    // The role picker changes the committed role (React's Select: the
+    // trigger opens the menu, then the option commits — the options do not
+    // paint until it opens).
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Admin").is_none(),
+        "the Select's options stay unmounted until the trigger opens the menu"
+    );
+    let (trigger_x, trigger_y) =
+        find_text_center(&nodes, "Member").expect("the role trigger paints");
+    assert_eq!(
+        d.tap(trigger_x, trigger_y).last_action(),
+        "welcome-step-invite-role-menu"
+    );
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (role_x, role_y) = find_text_center(&nodes, "Admin").expect("the option paints once open");
+    assert_eq!(
+        d.tap(role_x, role_y).last_action(),
+        "welcome-step-invite-role:admin"
+    );
+    assert_eq!(
+        state(&mut d)["welcomeStep"]["invite"]["role"],
+        "admin",
+        "the picker's selection rides the modal"
+    );
+    // Cancel closes without committing.
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (cancel_x, cancel_y) = find_text_center(&nodes, "Cancel").expect("Cancel paints");
+    assert_eq!(
+        d.tap(cancel_x, cancel_y).last_action(),
+        "welcome-step-invite-cancel"
+    );
+    assert!(state(&mut d)["welcomeStep"]["invite"].is_null());
+}
+
+#[test]
+fn the_connect_step_lists_the_sign_in_rows_and_the_skip_note() {
+    // React's signInIntro: singular for one integration, plural otherwise —
+    // and a singular list prefers that integration's own
+    // `userSignIn.welcomeIntro` when its config carries one. SharePoint is
+    // the only config with the override, so its lone row paints the
+    // SharePoint/Microsoft copy; Egnyte alone falls back to the generic
+    // sentence (the override is absent from its config).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"connect-integrations","isAdmin":false,"setupCompleted":false,"integrations":["sharepoint"]}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(
+            &nodes,
+            "Your admin has already connected SharePoint to Nomic. Sign in with your Microsoft account so Nomic shows you only what you already have access to. This doesn't add, move, or share any of your files."
+        )
+        .is_some(),
+        "the single row's own welcomeIntro paints (React's per-integration override)"
+    );
+    assert!(
+        find_text_center(&nodes, "SharePoint").is_some(),
+        "the integration row paints"
+    );
+    assert!(
+        find_text_center(
+            &nodes,
+            "You can skip this and sign in later from Settings → Integrations."
+        )
+        .is_some(),
+        "the skip note paints"
+    );
+    let (row_x, row_y) = find_text_center(&nodes, "SharePoint").expect("the row paints");
+    assert_eq!(
+        d.tap(row_x, row_y).last_action(),
+        "welcome-step-integration:sharepoint"
+    );
+
+    // Egnyte alone: no `userSignIn.welcomeIntro` override, so the generic
+    // singular sentence stands.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"connect-integrations","isAdmin":false,"integrations":["egnyte"]}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(
+            &nodes,
+            "Your admin has already connected this service to Nomic. Sign in with your own account so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account."
+        )
+        .is_some(),
+        "the generic singular intro paints when the config carries no override"
+    );
+    assert!(
+        find_text_center(&nodes, "Egnyte").is_some(),
+        "the Egnyte row paints"
+    );
+
+    // Two or more: the plural intro.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"connect-integrations","isAdmin":false,"integrations":["sharepoint","egnyte"]}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(
+            &nodes,
+            "Your admin has already connected these services to Nomic. Sign in with your own account for each one so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account."
+        )
+        .is_some(),
+        "the plural intro paints"
+    );
+}
+
+#[test]
+fn the_welcome_stepper_is_full_frame_and_destinations_exclusive() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The stepper owns the whole desktop frame (no dashboard chrome).
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let owned = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    for node in &owned {
+        if node["type"] == "clear" {
+            continue;
+        }
+        let z = node["z_index"].as_i64().expect("overlay nodes carry z");
+        assert!(z >= 9000, "no dashboard node survives the stepper");
+    }
+
+    // Both directions across the ladder seam: a ladder surface opened
+    // over the stepper clears it, and the stepper clears them.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], "admin");
+    assert!(d.open_welcome_step_native("login-rules"));
+    assert_eq!(state(&mut d)["screen"], "welcome-step");
+    assert_eq!(
+        state(&mut d)["admin"]["nav"],
+        Value::Null,
+        "the stepper's open leaves the admin surface"
+    );
+    assert!(d.close_misc_screen_native("welcome-step"));
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "closing the stepper never resurfaces the admin surface"
+    );
+    assert!(d.open_welcome_step_native("login-rules"));
+    assert!(d.open_onboarding_screen(), "the hub opens over the stepper");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open clears the stepper"
+    );
+
+    // Mobile parity stays state-only (the house rule).
+    let mut m = mobile();
+    m.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    assert_eq!(state(&mut m)["screen"], "welcome-step");
+    assert_eq!(state(&mut m)["misc"]["screen"], "welcome-step");
+}
+
 // ── Misc parity: the proof driver ───────────────────────────────────────────
 
 /// Compose one full-frame page's state into its own scene document and
@@ -24573,23 +25075,6 @@ fn a_cad_files_open_publishes_the_drawing_request() {
     assert_eq!(s["cadRequest"]["fileId"], "f-cad");
 }
 
-#[test]
-fn a_dxf_file_dispatches_the_cad_lane_too() {
-    let mut d = desktop();
-    register_test_font(&mut d);
-    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
-        .expect("the directory page adopts");
-    tap(&mut d, "drive");
-    let (x, y) = row_point(&d, 1); // Elevation.dxf
-    let _ = d.tap(x, y); // select
-    let _ = d.double_tap(x, y); // open the file page
-    assert_eq!(state(&mut d)["screen"], "drive-file");
-    let s = state(&mut d);
-    assert_eq!(s["cadRequest"]["fileId"], "f-dxf");
-    assert_eq!(s["cadRequest"]["seq"], 1);
-    assert!(s["pdfRequest"].is_null());
-}
-
 // ── CAD viewers parity: the drawing pane ────────────────────────────────────
 // No compiled frame defines a CAD surface (the pane is "frame unverified"
 // until Alec's per-screen Figma inventory lands). The layout READS React's
@@ -25247,6 +25732,571 @@ fn cad_pane_proof_frames_dump_when_the_proof_env_is_set() {
     write("cad-pane-ready.json", &ready);
     write("cad-pane-loading.json", &loading_frame);
     write("cad-pane-unavailable.json", &unavailable_frame);
+}
+
+// ── The 2D viewer: one pane for PDF pages and DXF drawings ──────────────────
+// Alec's Dec 16 direction: the app carries a 2D viewer and a 3D viewer, not
+// separate PDF and CAD viewers — PDF and DXF both fall under the 2D viewer,
+// and its interaction is the Notability style (pan/zoom, page navigation,
+// the markup tools over both content kinds). The pages pane (the pdf lane's
+// surface) becomes that viewer: a DXF file's source bytes parse into
+// bounded 2D geometry (sheets — the model space plus the paper-space
+// entities) rendered as real vector content on the sheet cards, markup and
+// all, while PDF pages keep the server render route's rasters.
+
+/// A minimal ASCII DXF: a red line, a closed light polyline, a circle, a
+/// quarter arc, and a text label — the V1 geometry set's slices.
+fn dxf_source_bytes() -> Vec<u8> {
+    r#"0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+Walls
+10
+0.0
+20
+0.0
+30
+0.0
+11
+100.0
+21
+0.0
+31
+0.0
+62
+1
+0
+LWPOLYLINE
+8
+Outline
+90
+4
+70
+1
+10
+10.0
+20
+10.0
+10
+90.0
+20
+10.0
+10
+90.0
+20
+60.0
+10
+10.0
+20
+60.0
+0
+CIRCLE
+8
+Fixtures
+10
+50.0
+20
+30.0
+30
+0.0
+40
+7.5
+0
+ARC
+8
+Doors
+10
+20.0
+20
+10.0
+30
+0.0
+40
+10.0
+50
+0.0
+51
+90.0
+0
+TEXT
+8
+Labels
+10
+12.0
+20
+64.0
+30
+0.0
+40
+3.0
+1
+Kitchen
+0
+ENDSEC
+0
+EOF
+"#
+    .as_bytes()
+    .to_vec()
+}
+
+fn dxf_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Elevation.dxf", "mimeType": "image/vnd.dxf"},
+        "fileVersion": {"id": "fv-dxf-1", "size": 4096, "shortId": "dxf"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn dxf_source_parses_the_drawings_geometry_into_the_viewer() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    let adopted = d
+        .apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the drawing parses");
+    assert_eq!(
+        adopted, 1,
+        "one model sheet adopts (the paper space carries no entities)"
+    );
+    let pdf = state(&mut d)["pdf"].as_object().unwrap().clone();
+    assert_eq!(pdf["loadState"], "ready", "the parse answers the pipeline");
+    assert_eq!(pdf["pageCount"], 1, "the sheets are the document's pages");
+    assert_one_model_sheet(&pdf, 100.0, 64.0, (3, 1, 1));
+    assert_sheet_page_stack(&pdf, 100.0, 64.0);
+}
+
+/// The single model sheet the fixture parses to, asserting its name and
+/// its element counts: (strokes, circles, texts).
+fn assert_one_model_sheet(
+    pdf: &serde_json::Map<String, Value>,
+    width: f64,
+    height: f64,
+    counts: (u64, u64, u64),
+) {
+    let sheets = pdf["dxf"]["sheets"].as_array().expect("sheets publish");
+    assert_eq!(sheets.len(), 1);
+    let sheet = &sheets[0];
+    assert_eq!(sheet["name"], "Model");
+    assert_eq!(
+        sheet["width"], width,
+        "the sheet spans its geometry's extents"
+    );
+    assert_eq!(
+        sheet["height"], height,
+        "the text's anchor rides the extents"
+    );
+    assert_eq!(
+        sheet["strokeCount"], counts.0,
+        "the line, the closed polyline, and the arc flatten to strokes"
+    );
+    assert_eq!(sheet["circleCount"], counts.1);
+    assert_eq!(sheet["textCount"], counts.2);
+}
+
+/// The sheet joins the page stack as a raster-less page carrying its own
+/// geometry box.
+fn assert_sheet_page_stack(pdf: &serde_json::Map<String, Value>, width: f64, height: f64) {
+    let pages = pdf["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 1, "the sheet joins the page stack");
+    assert_eq!(pages[0]["page"], 1);
+    assert_eq!(pages[0]["status"], "rendered");
+    assert_eq!(pages[0]["sheet"]["width"], width);
+    assert_eq!(pages[0]["sheet"]["height"], height);
+    assert!(
+        pages[0]["raster"].is_null(),
+        "a drawing sheet carries geometry, not a raster"
+    );
+}
+
+#[test]
+fn dxf_source_rejects_garbage_and_marks_the_pane_failed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_dxf_source_native("fv-dxf-1", b"not a dxf at all")
+            .is_err(),
+        "non-DXF bytes are not a drawing the lane can serve"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "failed",
+        "a failed parse is the pipeline's failed state (the retry card)"
+    );
+}
+
+#[test]
+fn dxf_source_for_another_version_is_a_stale_race() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_dxf_source_native("fv-other", &dxf_source_bytes())
+            .is_err(),
+        "a parse for a version the pane never opened is stale"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "loading",
+        "the stale parse never moved the open document"
+    );
+}
+
+#[test]
+fn dxf_source_without_an_open_document_rejects() {
+    let mut d = desktop();
+    assert!(
+        d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+            .is_err(),
+        "a parse with no open viewer document has nothing to adopt into"
+    );
+}
+
+#[test]
+fn dxf_source_parsing_a_new_document_clears_the_old_sheets() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the first document opens");
+    d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the first drawing parses");
+    let second = dxf_info_envelope().replace("fv-dxf-1", "fv-dxf-2");
+    d.apply_file_info_native("f-dxf", &second)
+        .expect("the new version adopts");
+    let adopted = d
+        .apply_dxf_source_native("fv-dxf-2", &dxf_source_bytes())
+        .expect("the second drawing parses");
+    assert_eq!(adopted, 1);
+    let pdf = state(&mut d)["pdf"].as_object().unwrap().clone();
+    assert_eq!(
+        pdf["pages"].as_array().unwrap().len(),
+        1,
+        "the new version's sheets replaced the old ones"
+    );
+    assert_eq!(pdf["dxf"]["sheets"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_dxf_file_opens_the_2d_viewer_not_the_drawing_pane() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdfRequest"]["fileId"], "f-dxf",
+        "the 2D viewer's request carries the DXF file (PDF and DXF share the viewer)"
+    );
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    assert!(
+        s["cadRequest"].is_null(),
+        "the DWG drawing pane never takes DXF (the one-viewer direction)"
+    );
+}
+
+#[test]
+fn a_dwg_file_still_opens_the_drawing_pane() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["cadRequest"]["fileId"], "f-cad",
+        "DWG keeps the drawing pane (the embedded-preview lane) in V1"
+    );
+    assert!(s["pdfRequest"].is_null());
+}
+
+// ── The 2D viewer: the drawing sheet's paint ────────────────────────────────
+// A DXF sheet is a page: the card takes the drawing's extents aspect, the
+// geometry paints inside it (Y flipped — the drawing's up is the card's
+// up), and the Notability machinery (pan, zoom, markup) treats it like any
+// page card. The stroke convention is the established one (the scene
+// graph's path-node gap: strokes chain thin rects; a drawing's ink is
+// hairline at the card, the CAD convention, while the MARKUP scales with
+// the page like a pdf annotation).
+
+/// The mapped geometry of the fixture drawing on the desktop pane: the
+/// card is the viewport's fit width (560) at the 100x64 extents aspect,
+/// centered, under the pane's 48px top inset.
+struct SheetGeometry {
+    card: (f64, f64, f64, f64),
+    scale: f64,
+}
+
+fn fixture_sheet_geometry() -> SheetGeometry {
+    let card_w = 560.0_f64;
+    let card_h = card_w / (100.0 / 64.0);
+    let card_x = 256.0 + (1664.0 - card_w) / 2.0;
+    let card_y = 48.0;
+    SheetGeometry {
+        card: (card_x, card_y, card_w, card_h),
+        scale: card_w / 100.0,
+    }
+}
+
+fn open_fixture_dxf(ix: &mut AppInteractions) {
+    ix.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    ix.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the drawing parses");
+}
+
+#[test]
+fn the_dxf_sheet_paints_its_real_geometry() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let geo = fixture_sheet_geometry();
+    let (bx, by, bw, bh) = geo.card;
+    // The red LINE (0,0)→(100,0) runs along the card's BOTTOM edge (the
+    // drawing's Y is up): a horizontal hairline spanning the card. The
+    // chained-rect convention paints the segment's top edge at the line.
+    let line_rect = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rect"
+                && n["color_rgba"].as_array().and_then(|c| c.first()) == Some(&json!(255))
+                && (n["height"].as_f64().unwrap() - 1.5).abs() < 0.01
+                && (n["width"].as_f64().unwrap() - bw).abs() < 1.0
+                && (n["y"].as_f64().unwrap() - (by + bh)).abs() < 0.5
+        })
+        .expect("the line's hairline paints along the card's bottom edge");
+    assert!(
+        (line_rect["x"].as_f64().unwrap() - bx).abs() < 1.0,
+        "the line starts at the card's left edge"
+    );
+    // The CIRCLE (50, 30) r 7.5: centered, Y flipped. The frame's chrome
+    // carries its own circles (the pill's washes), so the drawing's
+    // circle finds by its scaled radius.
+    let expected_radius = 7.5 * geo.scale;
+    let circle = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "circle" && (n["radius"].as_f64().unwrap() - expected_radius).abs() < 1.0
+        })
+        .expect("the fixture's circle paints");
+    let expected_cx = bx + 50.0 * geo.scale;
+    let expected_cy = by + (64.0 - 30.0) * geo.scale;
+    assert!(
+        (circle["cx"].as_f64().unwrap() - expected_cx).abs() < 1.0
+            && (circle["cy"].as_f64().unwrap() - expected_cy).abs() < 1.0,
+        "the circle sits at its drawing position (Y flipped)"
+    );
+    assert!(
+        (circle["radius"].as_f64().unwrap() - 7.5 * geo.scale).abs() < 1.0,
+        "the circle's radius scales with the sheet"
+    );
+    // The TEXT rides its anchor with the flipped Y (the top-left anchor).
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t.contains("Kitchen")),
+        "the drawing's text paints"
+    );
+}
+
+#[test]
+fn the_dxf_sheet_paints_an_empty_drawing_as_a_real_sheet() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    // A valid DXF with no entities: the sheet is real (its card paints),
+    // not the CAD pane's empty viewport wound.
+    let empty = "0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n".as_bytes();
+    d.apply_dxf_source_native("fv-dxf-1", empty)
+        .expect("the empty drawing parses");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && (n["width"].as_f64().unwrap() - 560.0).abs() < 1.0)
+        .expect("the empty drawing's sheet card paints");
+    assert_eq!(
+        card["height"].as_f64().unwrap(),
+        560.0,
+        "the 1:1 default extent's square card"
+    );
+}
+
+#[test]
+fn the_dxf_sheet_carries_the_markup_pipeline() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    // The rectangle tool draws over the sheet (the Notability flow —
+    // the same markup machinery a pdf page carries).
+    d.pdf_tool_native("rectangle");
+    assert!(d.pdf_markup_begin_native(900.0, 150.0), "the draw begins");
+    assert!(
+        d.pdf_markup_extend_native(1100.0, 250.0),
+        "the draw extends"
+    );
+    assert!(d.pdf_markup_end_native(), "the draw completes");
+    let s = state(&mut d);
+    let markups = s["pdf"]["markups"].as_array().unwrap();
+    assert_eq!(markups.len(), 1, "the drawing markup lands");
+    assert_eq!(markups[0]["page"], 1, "the sheet is page 1");
+    assert_eq!(
+        markups[0]["tool"], "rectangle",
+        "the markup's geometry is sheet-relative (the card's box)"
+    );
+    // The style bar + delete ride too (the selection's own rules).
+    assert!(
+        s["pdf"]["markup"]["selected"].is_u64(),
+        "the draw auto-selects"
+    );
+    assert!(d.pdf_delete_selected_native(), "the delete removes");
+    assert_eq!(
+        state(&mut d)["pdf"]["markups"].as_array().unwrap().len(),
+        0,
+        "the deleted markup is gone"
+    );
+}
+
+#[test]
+fn the_dxf_sheet_zooms_and_pans_like_a_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    let before = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    let after = d.pdf_zoom_native(1);
+    assert!(
+        after > before,
+        "the drawing zooms on the same step grid a pdf page carries"
+    );
+    // The zoomed-in card overflows the viewport (the wide-screen pane's
+    // 1032px viewport against the sheet's aspect): the pan lane moves
+    // the stack, exactly the pdf page's behavior.
+    for _ in 0..4 {
+        d.pdf_zoom_native(1);
+        let zoomed_card_h = 560.0 * state(&mut d)["pdf"]["zoom"].as_f64().unwrap() / (100.0 / 64.0);
+        if zoomed_card_h > 1032.0 {
+            break;
+        }
+    }
+    let scroll_before = state(&mut d)["pdf"]["scroll"].as_f64().unwrap();
+    assert!(
+        d.scroll_pdf_native(120.0),
+        "the drawing pans with the scroll lane once the zoomed card overflows"
+    );
+    let scroll_after = state(&mut d)["pdf"]["scroll"].as_f64().unwrap();
+    assert!(
+        scroll_after > scroll_before,
+        "the pan moved the sheet stack"
+    );
+}
+
+#[test]
+fn the_dxf_thumbs_rail_paints_the_sheet_mini() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    // The thumbnails toggle is the header's first control (the desktop
+    // pane's toggle sits at panel_x + 12, its 28px box's center).
+    d.tap(256.0 + 12.0 + 14.0, 4.0 + 14.0);
+    assert!(state(&mut d)["pdf"]["thumbsOpen"].as_bool().unwrap());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The mini carries the drawing's ink (a hairline inside the rail's
+    // band), not a bare page label.
+    let rail_x_limit = 256.0 + 128.0;
+    let mini_ink = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rect"
+                && n["z_index"].as_i64() == Some(9023)
+                && n["x"].as_f64().unwrap() < rail_x_limit
+        })
+        .expect("the sheet's mini geometry paints in the rail");
+    assert!(
+        mini_ink["y"].as_f64().unwrap() > 36.0,
+        "the mini sits under the header band"
+    );
+}
+
+// ── The standalone 2D viewer (Alec's Dec 16 direction) ──────────────────────
+// The same viewer runs on its own, outside the full Nomic app shell: a
+// "viewer" frame — a window with no sidebar whose pane IS the window —
+// and a standalone boot page that drives the same wasm surface (the same
+// apply_file_info / apply_dxf_source lanes the app's bridge drives). The
+// start surface is the boot's base scene; the pane covers it while a
+// document is open and yields to it on Close.
+
+/// The standalone boot's base scene: a minimal start card at the viewer
+/// frame's dims (the same document the boot's getBaseJson carries).
+fn viewer_standalone_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 1280,
+        "logical_height": 800,
+        "display_width": 1280,
+        "display_height": 800,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [241, 241, 234, 255]},
+          {"type": "rounded_rect", "x": 340, "y": 300, "width": 600, "height": 200, "radius": 16, "color_rgba": [255, 255, 255, 255], "z_index": 1},
+          {"type": "text", "text": "2D viewer", "x": 590, "y": 340, "font_family": "Switzer", "font_size_px": 22, "color_rgba": [38, 43, 39, 255], "z_index": 2},
+          {"type": "text", "text": "Open a PDF or DXF to view and annotate it.", "x": 545, "y": 386, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 3}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_viewer_frame_builds_and_the_pane_fills_the_window() {
+    let mut v = AppInteractions::new_native("viewer").expect("the viewer frame builds");
+    register_test_font(&mut v);
+    open_fixture_dxf(&mut v);
+    let s = state(&mut v);
+    assert_eq!(s["geometry"]["frame"]["width"], 1280.0);
+    assert_eq!(s["geometry"]["frame"]["height"], 800.0);
+    let nodes = composed_nodes(&v.compose(viewer_standalone_base()).expect("compose"));
+    let pane = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .expect("the viewer's pane paints");
+    assert_eq!(pane["x"].as_f64().unwrap(), 0.0, "the pane IS the window");
+    assert_eq!(pane["width"].as_f64().unwrap(), 1280.0);
+    assert_eq!(pane["height"].as_f64().unwrap(), 800.0);
+    // The drawing paints inside the full-window pane.
+    assert!(
+        node_texts(&nodes).iter().any(|t| t.contains("Kitchen")),
+        "the drawing's text paints in the standalone viewer"
+    );
+}
+
+#[test]
+fn the_viewer_frame_still_fails_closed_on_unknown_names() {
+    assert!(AppInteractions::new_native("nonsense").is_err());
+    assert!(
+        AppInteractions::new_native("Viewer").is_err(),
+        "the frame names are case-sensitive"
+    );
 }
 
 // ── Codes parity: the /codes destination joins the shell's screen chain ─────
@@ -27521,4 +28571,922 @@ fn overlay_image_ids_carries_the_assistant_picker_glyphs() {
             "the {id} glyph is declared: {ids:?}"
         );
     }
+
+// ── 3D viewer parity (PG-05): the model pane's data layer ───────────────────
+// React mounts a 3D viewer for a model file's page (the drive file explorer's
+// model branch: kind file + mimeInfo.isModel + a latestFileVersionId). The
+// shell mirrors the CAD lane's producer contract: request_model publishes
+// modelRequest {fileId, seq} (the state's monotonic counter, never a
+// selection key, so a re-tap after a close retriggers the fetch), the
+// file-info adopt IS the open intent, and the source lane carries the
+// viewer's load states. The model slot keeps its DATA on close so a re-open
+// shows the already-bound raster (the render-cache rule).
+
+fn model_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Bracket.stl", "mimeType": "model/stl"},
+        "fileVersion": {"id": "fv-1", "size": 4096, "shortId": "m1"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn model_info_opens_the_model_document_slot() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the file-info envelope adopts");
+    assert_eq!(adopted, 1, "a first adopt changes the document");
+    let s = state(&mut d);
+    let model = s["model"]
+        .as_object()
+        .expect("the open model document publishes");
+    assert_eq!(model["fileId"], "f-m1");
+    assert_eq!(model["fileName"], "Bracket.stl");
+    assert_eq!(model["fileVersionId"], "fv-1");
+    assert_eq!(model["open"], true, "the adopt IS the open intent");
+    assert_eq!(model["phase"], "loading", "no source yet");
+    assert!(model["preview"].is_null(), "no raster bound yet");
+    assert!(
+        s["modelRequest"].is_null(),
+        "the landing fulfils the request"
+    );
+}
+
+#[test]
+fn model_info_readopting_the_same_document_is_a_no_op() {
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the first adopt");
+    let adopted = d
+        .apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the re-adopt parses");
+    assert_eq!(adopted, 0, "an identical document re-adopt changes nothing");
+}
+
+#[test]
+fn model_info_new_version_clears_the_bound_preview() {
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the first adopt");
+    d.apply_model_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_model_preview_native("fv-1", "asset-m1", 512.0, 384.0)
+        .expect("the raster binds");
+    let next_version = r#"{
+        "file": {"name": "Bracket.stl", "mimeType": "model/stl"},
+        "fileVersion": {"id": "fv-2", "size": 8192, "shortId": "m2"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#;
+    d.apply_model_info_native("f-m1", next_version)
+        .expect("the new version adopts");
+    let s = state(&mut d);
+    assert_eq!(s["model"]["fileVersionId"], "fv-2");
+    assert!(
+        s["model"]["preview"].is_null(),
+        "a new version clears the old raster (its bytes belong to the old mesh)"
+    );
+    assert_eq!(
+        s["model"]["phase"], "loading",
+        "the new version starts loading"
+    );
+}
+
+#[test]
+fn model_info_reopening_the_same_version_keeps_the_raster() {
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the first adopt");
+    d.apply_model_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_model_preview_native("fv-1", "asset-m1", 512.0, 384.0)
+        .expect("the raster binds");
+    d.close_model_native();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the re-open adopts");
+    let s = state(&mut d);
+    assert_eq!(s["model"]["open"], true, "the re-adopt reopens the pane");
+    assert_eq!(
+        s["model"]["preview"]["assetId"], "asset-m1",
+        "the cached raster survives a same-version re-open"
+    );
+}
+
+#[test]
+fn model_info_rejects_malformed_envelopes_and_blank_ids() {
+    let mut d = desktop();
+    assert!(
+        d.apply_model_info_native("", &model_info_envelope())
+            .is_err(),
+        "a blank file id is rejected"
+    );
+    assert!(
+        d.apply_model_info_native("f-m1", "not json").is_err(),
+        "a malformed envelope is rejected"
+    );
+    assert!(
+        d.apply_model_info_native("f-m1", r#"{"file": {}}"#)
+            .is_err(),
+        "an envelope with no version id is rejected"
+    );
+}
+
+#[test]
+fn model_source_ready_marks_the_document_ready() {
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    let changed = d
+        .apply_model_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    assert_eq!(changed, 1);
+    assert_eq!(state(&mut d)["model"]["phase"], "ready");
+    let again = d
+        .apply_model_source_native("fv-1", "ready")
+        .expect("a repeat ready is fine");
+    assert_eq!(again, 0, "the same phase changes nothing");
+}
+
+#[test]
+fn model_source_unavailable_and_error_carry_the_react_load_states() {
+    for status in ["unavailable", "error"] {
+        let mut d = desktop();
+        d.apply_model_info_native("f-m1", &model_info_envelope())
+            .expect("the document opens");
+        d.apply_model_source_native("fv-1", status)
+            .expect("the source adopts");
+        assert_eq!(
+            state(&mut d)["model"]["phase"],
+            status,
+            "the {status} load state carries through"
+        );
+    }
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_model_source_native("fv-1", "bogus").is_err(),
+        "an unknown source status is rejected"
+    );
+}
+
+#[test]
+fn model_source_for_another_version_is_a_stale_race() {
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_model_source_native("fv-other", "ready").is_err(),
+        "a source response for another version is a stale race"
+    );
+}
+
+#[test]
+fn model_preview_bind_requires_an_asset_and_positive_dims() {
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.bind_model_preview_native("fv-1", "  ", 512.0, 384.0)
+            .is_err(),
+        "a blank asset id is rejected"
+    );
+    assert!(
+        d.bind_model_preview_native("fv-1", "asset-m1", 0.0, 384.0)
+            .is_err(),
+        "a zero width is rejected"
+    );
+    assert!(
+        d.bind_model_preview_native("fv-1", "asset-m1", 512.0, f64::NAN)
+            .is_err(),
+        "a non-finite height is rejected"
+    );
+    assert!(
+        d.bind_model_preview_native("fv-other", "asset-m1", 512.0, 384.0)
+            .is_err(),
+        "a bind for another version is a stale race"
+    );
+    let bound = d
+        .bind_model_preview_native("fv-1", "asset-m1", 512.0, 384.0)
+        .expect("a valid bind adopts");
+    assert_eq!(bound, 1);
+    assert_eq!(
+        d.bind_model_preview_native("fv-1", "asset-m1", 512.0, 384.0)
+            .expect("the same bind re-adopts"),
+        0,
+        "an identical bind changes nothing"
+    );
+}
+
+#[test]
+fn model_close_keeps_the_raster_data() {
+    let mut d = desktop();
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    d.apply_model_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_model_preview_native("fv-1", "asset-m1", 512.0, 384.0)
+        .expect("the raster binds");
+    assert!(d.close_model_native(), "the open pane closes");
+    let s = state(&mut d);
+    assert_eq!(s["model"]["open"], false, "the pane is closed");
+    assert_eq!(
+        s["model"]["preview"]["assetId"], "asset-m1",
+        "the DATA stays published on close (the render-cache rule)"
+    );
+    assert!(
+        !d.close_model_native(),
+        "closing an already-closed pane changes nothing"
+    );
+}
+
+#[test]
+fn model_request_bumps_the_seq_and_rejects_blank_ids() {
+    let mut d = desktop();
+    let first = d
+        .request_model_native("f-m1")
+        .expect("the request publishes");
+    let second = d
+        .request_model_native("f-m1")
+        .expect("a re-request publishes");
+    assert_eq!(first, 1);
+    assert_eq!(second, 2, "the seq is monotonic (a re-tap retriggers)");
+    let s = state(&mut d);
+    assert_eq!(s["modelRequest"]["fileId"], "f-m1");
+    assert_eq!(s["modelRequest"]["seq"], 2);
+    assert!(
+        d.request_model_native("   ").is_err(),
+        "a blank file id is rejected"
+    );
+}
+
+// ── 3D viewer parity (PG-05): entry dispatch and the model pane's paint ──────
+// No compiled frame defines a 3D viewer surface either (the CAD pane's own
+// "frame unverified" ruling). The layout READS the React file viewer's
+// container: a docked full-bleed pane, a 36px header band (h-9, px-3) with
+// the model's name as a 12px label at the left and the Close control at the
+// right, and a full-bleed viewport beneath. The viewport paints the raster
+// the bridge renders from the parsed mesh (the Rust scene v0 vocabulary has
+// no 3D tier — the shell composes 2D image nodes only).
+
+fn model_drive_page() -> String {
+    r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [
+        {"id": "f-stl", "name": "Bracket.stl", "kind": "file", "mimeType": "model/stl", "size": 4096},
+        {"id": "f-obj", "name": "Fixture.obj", "kind": "file", "mimeType": "model/obj", "size": 2048},
+        {"id": "f-glb", "name": "Assy.glb", "kind": "file", "mimeType": "model/gltf-binary", "size": 8192}
+    ], "nextCursor": null}"#
+    .to_string()
+}
+
+fn model_pane_ready(ix: &mut AppInteractions, with_raster: bool) {
+    ix.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    ix.apply_model_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    if with_raster {
+        ix.bind_model_preview_native("fv-1", "asset-m1", 512.0, 384.0)
+            .expect("the raster binds");
+    }
+}
+
+#[test]
+fn an_stl_files_open_publishes_the_model_request() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&model_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Bracket.stl
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["modelRequest"]["fileId"], "f-stl",
+        "the open dispatches the model request (React's automatic viewer mount)"
+    );
+    assert_eq!(s["modelRequest"]["seq"], 1);
+    assert!(
+        s["pdfRequest"].is_null() && s["cadRequest"].is_null(),
+        "a model open fires neither the PDF nor the CAD lane"
+    );
+}
+
+#[test]
+fn obj_and_gltf_files_dispatch_the_model_lane_too() {
+    for index in [1usize, 2] {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        d.apply_drive_directory_native(&model_drive_page(), NOW_MS)
+            .expect("the directory page adopts");
+        tap(&mut d, "drive");
+        let (x, y) = row_point(&d, index);
+        let _ = d.tap(x, y);
+        let _ = d.double_tap(x, y);
+        let s = state(&mut d);
+        let expected = if index == 1 { "f-obj" } else { "f-glb" };
+        assert_eq!(
+            s["modelRequest"]["fileId"], expected,
+            "the model lane covers obj and gltf (React's isModel set)"
+        );
+        assert!(
+            s["cadRequest"].is_null(),
+            "a model never opens the CAD lane"
+        );
+    }
+}
+
+#[test]
+fn a_bim_file_stays_out_of_the_model_lane() {
+    // BIM types (IFC/STEP/REVIT) are their own category with their own
+    // dedicated route in React; the 3D viewer must not swallow them.
+    let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [
+        {"id": "f-ifc", "name": "Tower.ifc", "kind": "file", "mimeType": "model/ifc", "size": 4096}
+    ], "nextCursor": null}"#;
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    let s = state(&mut d);
+    assert!(
+        s["modelRequest"].is_null(),
+        "an IFC file never enters the 3D model lane"
+    );
+}
+
+#[test]
+fn the_open_model_pane_paints_its_panel() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        model_pane_ready(&mut ix, true);
+        let nodes = composed_nodes(&ix.compose(base).expect("compose"));
+        let pane = nodes
+            .iter()
+            .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+            .expect("{frame}: the pane surface paints");
+        let (pane_x, pane_w, pane_h) = if frame == "mobile" {
+            (0.0, 390.0, 844.0)
+        } else {
+            (256.0, 1664.0, 1080.0)
+        };
+        assert_eq!(
+            pane["x"].as_f64().unwrap(),
+            pane_x,
+            "{frame}: full-bleed left edge"
+        );
+        assert_eq!(
+            pane["width"].as_f64().unwrap(),
+            pane_w,
+            "{frame}: full-bleed width"
+        );
+        assert_eq!(
+            pane["height"].as_f64().unwrap(),
+            pane_h,
+            "{frame}: full-height pane"
+        );
+        let name = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "Bracket.stl")
+            .expect("{frame}: the header names the open model");
+        assert_eq!(
+            name["font_size_px"].as_f64().unwrap(),
+            12.0,
+            "{frame}: the header name is the React text-xs size"
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Close"),
+            "{frame}: the close affordance paints"
+        );
+        let raster = nodes
+            .iter()
+            .find(|n| n["type"] == "image" && n["image_id"] == "asset-m1")
+            .expect("{frame}: the rendered mesh raster paints");
+        assert!(
+            raster["y"].as_f64().unwrap() >= 35.0,
+            "{frame}: the raster starts under the viewport's top inset"
+        );
+    }
+}
+
+#[test]
+fn the_model_pane_loading_and_failed_states_carry_their_copies() {
+    let mut loading = desktop();
+    register_test_font(&mut loading);
+    loading
+        .apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    let frame = loading
+        .compose(mapped_desktop_base())
+        .expect("the loading frame");
+    assert!(
+        node_texts(&composed_nodes(&frame))
+            .iter()
+            .any(|t| t == "Loading model…"),
+        "the loading frame carries the viewer's loader label"
+    );
+
+    for (status, headline) in [
+        ("unavailable", "This model is unavailable"),
+        ("error", "This model is unavailable"),
+    ] {
+        let mut ix = desktop();
+        register_test_font(&mut ix);
+        ix.apply_model_info_native("f-m1", &model_info_envelope())
+            .expect("the document opens");
+        ix.apply_model_source_native("fv-1", status)
+            .expect("the source adopts");
+        let frame = ix
+            .compose(mapped_desktop_base())
+            .expect("the frame composes");
+        let texts = node_texts(&composed_nodes(&frame));
+        assert!(
+            texts.iter().any(|t| t == headline),
+            "the {status} state paints its headline: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_model_pane_replaces_the_covered_main_column() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    model_pane_ready(&mut ix, false);
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "the covered welcome headline yields to the pane: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the covered composer placeholder yields to the pane: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Pinned"),
+        "the sidebar keeps its chrome beside the pane"
+    );
+}
+
+#[test]
+fn model_data_leaves_the_at_rest_frame_untouched_when_closed() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before = ix
+            .compose(base.clone())
+            .expect("the at-rest frame composes");
+        model_pane_ready(&mut ix, true);
+        let _ = ix.close_model_native();
+        let after = ix.compose(base).expect("the closed frame composes");
+        assert_eq!(
+            before, after,
+            "{frame}: a closed model pane leaves the at-rest frame byte-identical"
+        );
+    }
+}
+
+#[test]
+fn the_model_and_cad_panes_are_mutually_exclusive() {
+    // Destinations-exclusivity in BOTH directions (the wound class this
+    // lane must not reopen): opening one pane closes the other, and the
+    // frame carries exactly one pane surface.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_cad_info_native("f-c1", &cad_info_envelope())
+        .expect("the drawing opens");
+    assert_eq!(state(&mut d)["cad"]["open"], true);
+    d.apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the model opens");
+    let s = state(&mut d);
+    assert_eq!(s["model"]["open"], true, "the model pane opens");
+    assert_eq!(
+        s["cad"]["open"], false,
+        "the previously open CAD pane closes (one file page, one viewer)"
+    );
+
+    // And the other direction.
+    d.apply_cad_info_native("f-c2", &cad_info_envelope())
+        .expect("the drawing reopens");
+    let s = state(&mut d);
+    assert_eq!(s["cad"]["open"], true, "the CAD pane reopens");
+    assert_eq!(
+        s["model"]["open"], false,
+        "the previously open model pane closes"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let pane_count = nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .count();
+    assert_eq!(pane_count, 1, "exactly one pane surface paints the frame");
+}
+
+// The parity proof's producer: the model pane's composed frames dump as
+// scene documents when LUVATRIX_MODEL_PROOF_DIR is set (the CAD lane's
+// LUVATRIX_CAD_PROOF_DIR pattern). The assertions always run — the dump is
+// the same composed truth the pane's tests pin, so the proof can never drift
+// from the painted behavior. tools/model_pane_proof.py consumes these.
+#[test]
+fn model_pane_proof_frames_dump_when_the_proof_env_is_set() {
+    let dir = match std::env::var("LUVATRIX_MODEL_PROOF_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => return,
+    };
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+
+    let mut ix = desktop();
+    register_test_font(&mut ix);
+    let base = mapped_desktop_base();
+
+    // The at-rest base itself: the frame the pane states compose over. The
+    // Python capture drives the real surface over this base, so it must be
+    // the shell's own at-rest paint, not a composed frame with the pane
+    // nodes stripped back out.
+    let mut rest = desktop();
+    register_test_font(&mut rest);
+    let at_rest = rest
+        .compose(mapped_desktop_base())
+        .expect("the at-rest frame composes");
+    assert!(
+        !composed_nodes(&at_rest)
+            .iter()
+            .any(|n| n["z_index"].as_i64() == Some(9000)),
+        "the at-rest base carries no pane surface"
+    );
+
+    // Ready: the pane with the bound raster (the primary side-by-side).
+    model_pane_ready(&mut ix, true);
+    let ready = ix.compose(base.clone()).expect("the ready frame composes");
+    let ready_nodes = composed_nodes(&ready);
+    let pane = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .expect("the ready frame carries the pane surface");
+    assert_eq!(pane["x"].as_f64().unwrap(), 256.0);
+    assert_eq!(pane["width"].as_f64().unwrap(), 1664.0);
+    let raster = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-m1")
+        .expect("the ready frame carries the bound raster");
+    // 512x384 aspect-fit into the 1664x1045 viewport, height-constrained.
+    assert_eq!(raster["height"].as_f64().unwrap(), 1045.0);
+    let expected_w = 1045.0 / 384.0 * 512.0;
+    assert!(
+        (raster["width"].as_f64().unwrap() - expected_w).abs() < 1e-6,
+        "the raster paints at the viewport's fit width"
+    );
+
+    // Loading: the adopt is the open intent — the label paints until the
+    // source resolves.
+    let mut loading = desktop();
+    register_test_font(&mut loading);
+    loading
+        .apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    let loading_frame = loading.compose(base.clone()).expect("the loading frame");
+    assert!(
+        node_texts(&composed_nodes(&loading_frame))
+            .iter()
+            .any(|t| t == "Loading model…"),
+        "the loading frame carries the viewer's loader label"
+    );
+
+    // Unavailable: the null source url's copy.
+    let mut unavailable = desktop();
+    register_test_font(&mut unavailable);
+    unavailable
+        .apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    unavailable
+        .apply_model_source_native("fv-1", "unavailable")
+        .expect("the source resolves unavailable");
+    let unavailable_frame = unavailable
+        .compose(base.clone())
+        .expect("the unavailable frame");
+    assert!(
+        node_texts(&composed_nodes(&unavailable_frame))
+            .iter()
+            .any(|t| t == "This model is unavailable"),
+        "the unavailable frame carries the headline"
+    );
+
+    let write = |name: &str, composed: &str| {
+        let value: serde_json::Value = serde_json::from_str(composed).expect("composed parses");
+        std::fs::write(
+            dir.join(name),
+            serde_json::to_string_pretty(&value).expect("the frame serializes"),
+        )
+        .expect("the proof frame writes");
+    };
+    write("model-pane-ready.json", &ready);
+    write("model-pane-loading.json", &loading_frame);
+    write("model-pane-unavailable.json", &unavailable_frame);
+    write("model-pane-at-rest.json", &at_rest);
+}
+
+// ── the 2D viewer's DXF bounds and paint cost (Stage A) ─────────────────────
+
+/// A DXF whose ENTITIES section is one LWPOLYLINE with `vertices` points.
+fn dxf_one_huge_polyline(vertices: usize) -> Vec<u8> {
+    let mut s = String::from("0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\nA\n70\n0\n90\n");
+    s.push_str(&vertices.to_string());
+    s.push('\n');
+    for i in 0..vertices {
+        s.push_str(&format!(
+            "10\n{}\n20\n{}\n",
+            i as f64 * 0.5,
+            (i % 64) as f64
+        ));
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s.into_bytes()
+}
+
+/// A DXF whose ENTITIES section is `inserts` INSERTs of one block holding
+/// `block_lines` LINE entities — the block-expansion amplification shape.
+fn dxf_heavy_block_inserts(block_lines: usize, inserts: usize) -> Vec<u8> {
+    let mut s =
+        String::from("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB0\n70\n0\n10\n0\n20\n0\n30\n0\n");
+    for i in 0..block_lines {
+        s.push_str(&format!(
+            "0\nLINE\n8\nL\n10\n{}\n20\n0\n30\n0\n11\n{}\n21\n1\n31\n0\n",
+            i, i
+        ));
+    }
+    s.push_str("0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+    for i in 0..inserts {
+        s.push_str(&format!("0\nINSERT\n2\nB0\n10\n{}\n20\n0\n30\n0\n", i));
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s.into_bytes()
+}
+
+/// A pdf whose `pages` pages all have a render url but no bound raster —
+/// the state a document sits in while its rasters are still arriving.
+fn open_rasterless_pdf(ix: &mut AppInteractions, pages: u64) {
+    ix.apply_file_info_native(
+        "f-many",
+        &format!(
+            r#"{{"file":{{"name":"many.pdf","mimeType":"application/pdf"}},
+                "fileVersion":{{"id":"fv-many","size":10,"shortId":"many"}},
+                "pageImageUrl":null,"view":"full","pageCount":{pages}}}"#
+        ),
+    )
+    .expect("the document opens");
+    let mut results = String::from(r#"{"results":["#);
+    for page in 1..=pages {
+        if page > 1 {
+            results.push(',');
+        }
+        results.push_str(&format!(
+            r#"{{"page":{page},"status":"rendered","url":"https://s3.test/r{page}.jpg"}}"#
+        ));
+    }
+    results.push_str("]}");
+    ix.apply_render_pages_native("fv-many", &results)
+        .expect("the page results adopt");
+}
+
+/// The composed document's `rect` nodes that belong to the drawing: the
+/// chained-rect hairline convention paints one rect per segment.
+fn drawing_rects(nodes: &[Value]) -> usize {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && (n["height"].as_f64().unwrap_or(0.0) - 1.5).abs() < 0.01)
+        .count()
+}
+
+#[test]
+fn a_huge_polyline_is_capped_so_one_entity_cannot_flood_the_paint() {
+    // The sheet budget is per ELEMENT (6000 strokes + circles + texts),
+    // but a single LWPOLYLINE is ONE element however many vertices it
+    // carries — and the paint emits one chained rect per segment with no
+    // segment cap on the main paint path. A crafted 20k-vertex polyline
+    // therefore buys ~20k scene nodes for the price of one budget unit,
+    // and the renderer and the markup layer both walk them every frame.
+    //
+    // The per-stroke cap bounds one entity's emission, and the sheet
+    // must report itself truncated (the honest signal the paint draws
+    // what landed rather than silently dropping the rest).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    d.apply_dxf_source_native("fv-dxf-1", &dxf_one_huge_polyline(20_000))
+        .expect("the drawing parses");
+    let sheet = state(&mut d)["pdf"]["dxf"]["sheets"][0].clone();
+    assert_eq!(
+        sheet["strokeCount"], 1,
+        "the polyline is one element (the budget is per element)"
+    );
+    assert_eq!(
+        sheet["truncated"], true,
+        "a capped stroke reports the sheet truncated (the paint's honest signal)"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let rects = drawing_rects(&nodes);
+    assert!(
+        rects <= 4_096,
+        "one entity's emission is bounded ({} chained rects painted)",
+        rects
+    );
+}
+
+#[test]
+fn a_heavy_block_insert_stops_expanding_when_the_budget_is_spent() {
+    // Each INSERT expands its block's entities, and expansion clones the
+    // block's whole entity vector before the budget is consulted. With a
+    // spent budget the pass keeps cloning and transforming every
+    // remaining block entity and only then discards it — so a crafted
+    // file multiplies a block's size by its insert count, at parse time,
+    // for zero painted output.
+    //
+    // Bounded by construction: once the sheet budget is spent the
+    // expansion stops. The parse must also stay well clear of the
+    // quadratic shape the unbounded walk produced (~1.0s at this size).
+    let bytes = dxf_heavy_block_inserts(3_000, 600);
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    let started = std::time::Instant::now();
+    d.apply_dxf_source_native("fv-dxf-1", &bytes)
+        .expect("the drawing parses");
+    let elapsed = started.elapsed();
+    let sheet = state(&mut d)["pdf"]["dxf"]["sheets"][0].clone();
+    assert_eq!(
+        sheet["truncated"], true,
+        "the sheet budget stops the expansion and says so"
+    );
+    assert!(
+        sheet["strokeCount"].as_u64().unwrap() <= 6_000,
+        "the element budget bounds the painted strokes"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "a spent budget stops the block expansion early ({:?} spent cloning discarded entities)",
+        elapsed
+    );
+}
+
+#[test]
+fn the_sheet_paint_walks_the_page_stack_once_per_paint() {
+    // Every drawing sheet's box is resolved through `pdf_page_box`, and
+    // that helper rebuilds the whole page stack (clone + sort of every
+    // page) to find one card. Called once per page inside the paint
+    // loop, a paint becomes quadratic in the page count — on the pan and
+    // zoom hot path, where a scroll step repaints every frame.
+    //
+    // The stack is computed once per paint; each page then reads its own
+    // card from it. Scaling the page count 4x must stay near-linear
+    // (a quadratic paint measures ~12-16x at this size).
+    let small = best_paint_secs(1_000);
+    let large = best_paint_secs(4_000);
+    assert!(
+        large < small * 8.0,
+        "a 4x page count must not multiply the paint cost quadratically \
+         ({:.1}ms at 1000 pages, {:.1}ms at 4000)",
+        small * 1000.0,
+        large * 1000.0
+    );
+}
+
+/// The best of two full composes at `pages` pages, in seconds — best-of-two
+/// so a scheduler hiccup does not read as a regression.
+fn best_paint_secs(pages: u64) -> f64 {
+    let mut best = std::time::Duration::from_secs(60);
+    for _ in 0..2 {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        open_rasterless_pdf(&mut d, pages);
+        let base = mapped_desktop_base();
+        let _ = d.compose(base.clone()).expect("warm compose");
+        let started = std::time::Instant::now();
+        let _ = d.compose(base).expect("compose");
+        best = best.min(started.elapsed());
+    }
+    best.as_secs_f64()
+}
+
+#[test]
+fn the_open_pane_publishes_the_geometry_a_proof_must_tap() {
+    // A rendered-pixels proof drives the pane through its own tap
+    // surface, so it needs the pane's real rects. The DXF proof pinned
+    // desktop literals against a 390x844 scene, so its markup landed
+    // outside the sheet card and the capture was byte-identical to the
+    // one before it — a green proof of a blank pane. The state publishes
+    // the panel, the thumbnails toggle, and the current sheet's box, so
+    // a driver taps what the pane actually laid out.
+    let mut d = desktop();
+    let layout = open_desktop_dxf_pane(&mut d);
+    assert_pane_header_geometry(&layout);
+    let (sx, sy, sw, sh) = published_sheet_box(&layout);
+    // The published box IS the pane's hit target: a draw anchored in it
+    // lands a markup, which is exactly what the proof's capture shows.
+    let (cx, cy) = (sx + sw / 2.0, sy + sh / 2.0);
+    d.pdf_tool_native("rectangle");
+    assert!(
+        d.pdf_markup_begin_native(cx, cy),
+        "the published sheet box is where the pane accepts a draw"
+    );
+    assert!(d.pdf_markup_extend_native(cx + sw / 4.0, cy + sh / 4.0));
+    assert!(d.pdf_markup_end_native(), "the draw lands as a markup");
+    assert_eq!(
+        state(&mut d)["pdf"]["markups"].as_array().map(|m| m.len()),
+        Some(1),
+        "a draw inside the published box paints a markup"
+    );
+}
+
+/// A desktop pane with the fixture drawing open, returning the `layout`
+/// block the proof driver taps.
+fn open_desktop_dxf_pane(d: &mut AppInteractions) -> Value {
+    register_test_font(d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the drawing parses");
+    let pdf = state(d)["pdf"].clone();
+    let layout = &pdf["layout"];
+    assert!(layout.is_object(), "the open pane publishes its layout");
+    layout.clone()
+}
+
+/// The panel rect and the thumbnails toggle: the two fixed landmarks a
+/// driver needs before it can reach the sheet.
+fn assert_pane_header_geometry(layout: &Value) {
+    let panel = layout["panel"]
+        .as_object()
+        .expect("the panel rect publishes");
+    assert_eq!(
+        panel["x"], 256.0,
+        "the desktop pane starts past the sidebar"
+    );
+    assert_eq!(panel["y"], 0.0);
+    assert_eq!(panel["width"], 1920.0 - 256.0);
+    assert_eq!(panel["height"], 1080.0);
+    let toggle = layout["thumbsToggle"]
+        .as_object()
+        .expect("the thumbnails toggle publishes");
+    assert_eq!(
+        toggle["x"], 268.0,
+        "the toggle is the header's first element, inset 12 from the panel"
+    );
+    assert_eq!(toggle["y"], 4.0, "the toggle centers in the header row");
+    assert_eq!(toggle["width"], 28.0);
+    assert_eq!(toggle["height"], 28.0);
+}
+
+/// The current sheet's published box, checked to be a real span inside the
+/// pane it paints in.
+fn published_sheet_box(layout: &Value) -> (f64, f64, f64, f64) {
+    let sheet = layout["sheetBox"]
+        .as_object()
+        .expect("the current sheet's box publishes");
+    let (sx, sy, sw, sh) = (
+        sheet["x"].as_f64().unwrap(),
+        sheet["y"].as_f64().unwrap(),
+        sheet["width"].as_f64().unwrap(),
+        sheet["height"].as_f64().unwrap(),
+    );
+    assert!(sw > 0.0 && sh > 0.0, "the sheet box carries a real span");
+    assert!(
+        sx >= 256.0 && sx + sw <= 1920.0 && sy >= 0.0 && sy + sh <= 1080.0,
+        "the sheet box sits inside the pane it paints in"
+    );
+    (sx, sy, sw, sh)
+}
+
+#[test]
+fn the_pane_publishes_no_layout_while_it_is_closed() {
+    // A closed pane has no geometry to tap: the proofs must not mistake
+    // a stale rect for the pane's current layout.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(
+        state(&mut d)["pdf"]["layout"].is_null(),
+        "no pane, no layout"
+    );
 }
