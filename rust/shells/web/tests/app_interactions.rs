@@ -3642,6 +3642,39 @@ fn the_share_footer_sits_below_the_trigger_inside_the_dialog() {
     assert_eq!(tap_value_rect(&mut d, &copy), "share-copy:agent-2");
 }
 #[test]
+fn the_share_footer_follows_the_private_files_notice() {
+    // With the notice (an org-shared chat with private uploads) the
+    // footer follows the banner — the same destructuring read the
+    // notice's height (64) as its bottom, footing the row at y 76.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "plan.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    let dialog = state(&mut d)["shareDialog"].clone();
+    let review = &dialog["reviewFiles"];
+    // The 64px banner centers its 28px Review button: the banner's bottom
+    // sits 46px below the button's top; the footer follows 12px after.
+    let notice_bottom = review["y"].as_f64().unwrap() + 46.0;
+    for key in ["copyLink", "done"] {
+        assert_eq!(
+            dialog[key]["y"].as_f64().unwrap(),
+            notice_bottom + 12.0,
+            "{key} follows the notice"
+        );
+    }
+    let copy = dialog["copyLink"].clone();
+    assert_eq!(tap_value_rect(&mut d, &copy), "share-copy:agent-2");
+}
+#[test]
 fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
     let mut d = desktop();
     register_test_font(&mut d);
