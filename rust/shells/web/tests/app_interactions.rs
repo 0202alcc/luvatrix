@@ -27274,3 +27274,248 @@ fn dump_admin_proof_scenes() {
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
 }
+
+// ── Tags detail: the per-file links (React's /dev/tags/[tagId] files table) ──
+// React's detail page renders each file as a Link — the Phosphor FolderIcon
+// (fileType FOLDER) or FileIcon, gap-2, then the name — to
+// /dev/drive/{file.id}, the sysadmin Drive Explorer at that entry. The shell
+// has no dev explorer screen; the explorer's own surfaces are the shell's
+// drive chain, so the link lands where the search and palette lanes already
+// route: a file opens the drive-file page, a folder navigates the drive list
+// into the folder. React's explorer page for a document mounts no viewer
+// (debug info and versions only), so the open fires no viewer request. The
+// detail's rows answer taps on their PAINTED geometry (the sessions rows'
+// grid), published as rects (the publish-the-rects contract).
+
+fn tag_detail_with_links() -> String {
+    r#"{
+        "id": "t-1", "name": "Sites", "namespace": "user",
+        "fileCount": 2, "indexed": true,
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "modifiedAt": "2026-12-02T11:00:00.000Z",
+        "files": [
+            {"id": "f-1", "name": "alpha.pdf", "fileType": "DOCUMENT", "mimeType": "application/pdf"},
+            {"id": "fo-1", "name": "Plans", "fileType": "FOLDER", "mimeType": "application/x-directory"}
+        ]
+    }"#
+    .to_string()
+}
+
+/// The realistic route into a detail: the list adopts, the Tags
+/// destination opens it, the first row's tap selects the tag, and the
+/// detail's data lands. Composes once so the painted targets exist.
+fn open_tag_detail(d: &mut AppInteractions, detail_json: &str) {
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_tag_detail_native(detail_json)
+        .expect("the detail adopts");
+    composed(d, &mapped_desktop_base());
+}
+
+/// The published painted row targets of the open detail.
+fn tag_detail_rows(d: &mut AppInteractions) -> Vec<Value> {
+    state(d)["tagDetailRows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the detail publishes its row targets"))
+        .clone()
+}
+
+fn tap_tag_detail_row(d: &mut AppInteractions, kind: &str, id: Option<&str>) -> String {
+    let rows = tag_detail_rows(d);
+    let row = rows
+        .iter()
+        .find(|row| row["kind"] == kind && id.is_none_or(|id| row["id"] == id))
+        .unwrap_or_else(|| panic!("a painted {kind} row {id:?} exists: {rows:?}"))
+        .clone();
+    d.tap(
+        row["x"].as_f64().unwrap() + 40.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+#[test]
+fn the_detail_file_rows_paint_reacts_type_glyph_before_the_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let image = |id: &str| -> Value {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
+            .unwrap_or_else(|| panic!("the {id} glyph paints in the detail: {nodes:?}"))
+            .clone()
+    };
+    let text = |needle: &str| -> Value {
+        styled_text_nodes(&nodes, needle)
+            .first()
+            .map(|n| (*n).clone())
+            .unwrap_or_else(|| panic!("{needle} paints"))
+    };
+    // React's ternary: FOLDER paints the FolderIcon, every other type
+    // the FileIcon — both h-4 w-4.
+    let file_icon = image("icon-file");
+    let folder_icon = image("icon-folder");
+    for icon in [&file_icon, &folder_icon] {
+        assert_eq!(icon["width"], 16.0, "the h-4 w-4 glyph box");
+        assert_eq!(icon["height"], 16.0, "the h-4 w-4 glyph box");
+        assert_eq!(
+            icon["x"], 18.0,
+            "the glyph leads the row at the compiled title column"
+        );
+    }
+    // The name follows the glyph with React's gap-2.
+    let alpha = text("alpha.pdf");
+    let plans = text("Plans");
+    assert_eq!(alpha["x"], 42.0, "16px glyph + the 8px gap: {alpha}");
+    assert_eq!(plans["x"], 42.0, "16px glyph + the 8px gap: {plans}");
+    // Each glyph centers on its own row's text band.
+    let center = |n: &Value| n["y"].as_f64().unwrap() + 8.0;
+    let row_mid = |n: &Value| n["y"].as_f64().unwrap() + 10.0;
+    assert!(
+        (center(&file_icon) - row_mid(&alpha)).abs() < 0.01,
+        "the file glyph sits on alpha.pdf's row: {file_icon} vs {alpha}"
+    );
+    assert!(
+        (center(&folder_icon) - row_mid(&plans)).abs() < 0.01,
+        "the folder glyph sits on Plans' row: {folder_icon} vs {plans}"
+    );
+}
+
+#[test]
+fn the_detail_publishes_its_painted_row_targets() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let rows = tag_detail_rows(&mut d);
+    let files: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "file").collect();
+    assert_eq!(files.len(), 2, "both file rows publish their targets: {rows:?}");
+    assert_eq!(files[0]["id"], "f-1", "React's name-ordered files keep their order");
+    assert_eq!(files[1]["id"], "fo-1");
+    // Each target is the row's painted band: the name's text sits inside
+    // it (the taps follow the paint, never the control's slot grid).
+    for (file, name) in [(files[0], "alpha.pdf"), (files[1], "Plans")] {
+        let painted = styled_text_nodes(&nodes, name)[0].clone();
+        let y = painted["y"].as_f64().unwrap();
+        let top = file["y"].as_f64().unwrap();
+        let height = file["height"].as_f64().unwrap();
+        assert!(
+            y >= top && y + 10.0 <= top + height,
+            "{name}'s painted text sits inside its target: {painted} vs {file}"
+        );
+    }
+    // The targets leave with the detail.
+    tap_menu_option(&mut d, "home-pill", "Home");
+    composed(&mut d, &mapped_desktop_base());
+    let s = state(&mut d);
+    assert!(
+        s["tagDetailRows"].as_array().is_some_and(|rows| rows.is_empty()),
+        "no detail, no targets: {}",
+        s["tagDetailRows"]
+    );
+}
+
+#[test]
+fn a_detail_file_row_opens_its_drive_file_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    assert_eq!(
+        tap_tag_detail_row(&mut d, "file", Some("f-1")),
+        "tag-file-open:f-1"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive-file",
+        "React's /dev/drive/{{file.id}} maps onto the shell's file page"
+    );
+    let file = &s["driveFile"];
+    assert_eq!(file["id"], "f-1");
+    assert_eq!(file["name"], "alpha.pdf");
+    assert_eq!(file["kind"], "file");
+    assert_eq!(file["mimeType"], "application/pdf");
+    // Destinations-exclusive: React navigates away from the tag's page.
+    assert_eq!(s["tagsScreen"], false, "the tags area leaves with the link");
+    assert!(s["tagDetail"].is_null(), "the detail unmounts with the link");
+    // React's explorer page for a document mounts no viewer.
+    assert!(
+        s["pdfRequest"].is_null(),
+        "the link opens the page, never the viewer: {}",
+        s["pdfRequest"]
+    );
+}
+
+#[test]
+fn a_detail_folder_row_navigates_the_drive_into_the_folder() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    let seq_before = state(&mut d)["driveNav"]["seq"].as_u64().unwrap_or(0);
+    assert_eq!(
+        tap_tag_detail_row(&mut d, "file", Some("fo-1")),
+        "tag-file-open:fo-1"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "a folder's explorer page is the drive list at that folder"
+    );
+    assert_eq!(s["driveNav"]["id"], "fo-1", "the nav carries the folder's id");
+    assert!(
+        s["driveNav"].get("path").is_none(),
+        "the bridge resolves the id's location (no path is invented): {}",
+        s["driveNav"]
+    );
+    assert!(
+        s["driveNav"]["seq"].as_u64().unwrap() > seq_before,
+        "the navigation bumps the fetch trigger"
+    );
+    assert!(s["driveFile"].is_null(), "a folder never opens a file page");
+    assert_eq!(s["tagsScreen"], false);
+    assert!(s["tagDetail"].is_null());
+}
+
+#[test]
+fn the_detail_rows_that_are_not_links_stay_inert() {
+    // Only the file rows are links. The region's label band and the slots
+    // past the painted rows answer nothing — and never fall through to
+    // the compiled sessions rows the detail masks.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("sessions adopt");
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    // The slot below the last painted row (read off the paint itself).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let last_painted = styled_text_nodes(&nodes, "Plans")[0]["y"]
+        .as_f64()
+        .unwrap();
+    let below = last_painted + 29.0 + 10.0;
+    let control = d.control_rect("past-rows".to_string()).unwrap();
+    for y in [control[1] + 10.0, below] {
+        let outcome = d.tap(control[0] + 40.0, y);
+        let s = state(&mut d);
+        assert_eq!(
+            s["screen"], "tag-detail",
+            "a dead tap at y={y} never navigates ({})",
+            outcome.last_action()
+        );
+        assert!(
+            !outcome.last_action().starts_with("select-row"),
+            "a dead tap at y={y} never selects a masked session row: {}",
+            outcome.last_action()
+        );
+        assert!(
+            s["selection"].get("past-row").is_none(),
+            "no session row selection rides a detail tap: {}",
+            s["selection"]
+        );
+    }
+}
