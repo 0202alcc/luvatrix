@@ -25,6 +25,7 @@ pub(super) struct AdminPagesData {
     usage: Option<UsagePage>,
     parsing: Option<ParsingPage>,
     forecast: Option<ForecastPage>,
+    implementation: Option<ImplementationPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -4639,5 +4640,801 @@ impl AppInteractions {
         nodes.push(text_node("Monthly spend per active user (USD) →", left, base + 20.0, 12.0, COLOR_MUTED, z_admin(3), None));
         nodes.push(text_node("Active user-months", x, y + MARGIN_TOP - 24.0, 12.0, COLOR_MUTED, z_admin(3), None));
         y + HEIGHT
+    }
+}
+
+// ── the implementation page (implementation-overview-server.tsx) ────────────
+
+#[derive(Clone, Debug)]
+struct AttentionTask {
+    title: String,
+    blocked: bool,
+    owner: Option<(Option<String>, String)>,
+    owner_fallback: Option<String>,
+    due_date: Option<String>,
+    overdue: bool,
+    stage: String,
+}
+
+#[derive(Clone, Debug)]
+struct TimelineRow {
+    label: String,
+    end: String,
+    left: f64,
+    width: f64,
+    fill: f64,
+    tone: String,
+}
+
+#[derive(Clone, Debug)]
+struct ImplementationPlan {
+    target_date: String,
+    days_left: i64,
+    done: i64,
+    total: i64,
+    health: String,
+    overridden: bool,
+    note: Option<String>,
+    overdue_count: i64,
+    blocked_count: i64,
+    due_soon_count: i64,
+    additions: Vec<String>,
+    timeline: Vec<TimelineRow>,
+    ticks: Vec<(String, f64)>,
+    today_fraction: f64,
+    target_fraction: Option<f64>,
+    attention: Vec<AttentionTask>,
+    stages: Vec<(String, i64, i64)>,
+    wins_count: i64,
+    hours_saved: f64,
+    annualized_hours: f64,
+    win_items: Vec<(String, String, Option<f64>)>,
+    cohorts_at_risk: Vec<(String, Vec<String>)>,
+    cohort_count: i64,
+}
+
+#[derive(Clone, Debug)]
+enum ImplementationPage {
+    /// ImplementationEmptyState: the org name, the template count, and the
+    /// date pickers' defaults (today, today + 112 days).
+    Empty {
+        organization_name: String,
+        suggested_task_count: i64,
+        start_day: i64,
+    },
+    Plan(Box<ImplementationPlan>),
+}
+
+/// The DatePicker's 'd MMM yyyy' ("31 Mar 2027").
+fn date_picker_label(day: i64) -> String {
+    let (y, m, d, ..) = utc_civil(day as f64 * 86_400_000.0);
+    format!("{d} {} {y}", MONTHS_SHORT[(m - 1) as usize])
+}
+
+/// FormatDay (day numeric, month short, year numeric): "Mar 31, 2027".
+fn format_day(ymd: &str) -> String {
+    format_date_string(ymd)
+}
+
+/// formatHours: whole hours, grouped.
+fn format_hours(hours: f64) -> String {
+    grouped(hours.round() as i64)
+}
+
+/// Parse the implementation page's scan: the empty state's props, or the
+/// plan's target and health cards (both required) with the rest of the
+/// overview riding along.
+fn parse_implementation_page(json: &str, now_ms: f64) -> Result<ImplementationPage, String> {
+    let object = parse_object(json, "implementation")?;
+    if let Some(empty) = object.get("empty").filter(|empty| !empty.is_null()) {
+        if !empty.is_object() {
+            return Err("the implementation empty state is not an object".to_string());
+        }
+        return Ok(ImplementationPage::Empty {
+            organization_name: str_field(empty, "organizationName").unwrap_or_default(),
+            suggested_task_count: empty.get("suggestedTaskCount").and_then(Value::as_i64).unwrap_or(0),
+            start_day: (now_ms / 86_400_000.0).floor() as i64,
+        });
+    }
+    let target = object
+        .get("target")
+        .filter(|target| target.is_object())
+        .ok_or_else(|| "implementation page data carries no target card".to_string())?;
+    let health = object
+        .get("health")
+        .filter(|health| health.is_object())
+        .ok_or_else(|| "implementation page data carries no health card".to_string())?;
+    let target_date = str_field(target, "targetDate")
+        .ok_or_else(|| "the target card carries no targetDate".to_string())?;
+    let timeline = object.get("timeline").cloned().unwrap_or(Value::Null);
+    let wins = object.get("wins").cloned().unwrap_or(Value::Null);
+    let array = |value: &Value, key: &str| value.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(ImplementationPage::Plan(Box::new(ImplementationPlan {
+        target_date,
+        days_left: target.get("daysLeft").and_then(Value::as_i64).unwrap_or(0),
+        done: target.get("done").and_then(Value::as_i64).unwrap_or(0),
+        total: target.get("total").and_then(Value::as_i64).unwrap_or(0),
+        health: str_field(health, "health").unwrap_or_else(|| "GREEN".to_string()),
+        overridden: bool_field(health, "overridden"),
+        note: str_field(health, "note").filter(|note| !note.is_empty()),
+        overdue_count: health.get("overdueCount").and_then(Value::as_i64).unwrap_or(0),
+        blocked_count: health.get("blockedCount").and_then(Value::as_i64).unwrap_or(0),
+        due_soon_count: health.get("dueSoonCount").and_then(Value::as_i64).unwrap_or(0),
+        additions: object
+            .get("templateUpdate")
+            .map(|update| array(update, "additions"))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|addition| str_field(addition, "title"))
+            .collect(),
+        timeline: array(&timeline, "rows")
+            .iter()
+            .filter_map(|row| {
+                Some(TimelineRow {
+                    label: str_field(row, "label")?,
+                    end: str_field(row, "end").unwrap_or_default(),
+                    left: num_field(row, "left").unwrap_or(0.0),
+                    width: num_field(row, "width").unwrap_or(0.0),
+                    fill: num_field(row, "fill").unwrap_or(0.0),
+                    tone: str_field(row, "tone").unwrap_or_else(|| "default".to_string()),
+                })
+            })
+            .collect(),
+        ticks: array(&timeline, "ticks")
+            .iter()
+            .filter_map(|tick| Some((str_field(tick, "label")?, num_field(tick, "fraction")?)))
+            .collect(),
+        today_fraction: num_field(&timeline, "todayFraction").unwrap_or(0.0),
+        target_fraction: num_field(&timeline, "targetFraction"),
+        attention: object
+            .get("attention")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|task| {
+                Some(AttentionTask {
+                    title: str_field(task, "title")?,
+                    blocked: bool_field(task, "blocked"),
+                    owner: task.get("owner").filter(|owner| owner.is_object()).and_then(|owner| {
+                        Some((str_field(owner, "name"), str_field(owner, "email")?))
+                    }),
+                    owner_fallback: str_field(task, "ownerFallback"),
+                    due_date: str_field(task, "dueDate"),
+                    overdue: bool_field(task, "overdue"),
+                    stage: str_field(task, "stage").unwrap_or_default(),
+                })
+            })
+            .collect(),
+        stages: object
+            .get("stages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|stage| {
+                Some((
+                    str_field(stage, "label")?,
+                    stage.get("done").and_then(Value::as_i64).unwrap_or(0),
+                    stage.get("total").and_then(Value::as_i64).unwrap_or(0),
+                ))
+            })
+            .collect(),
+        wins_count: wins.get("count").and_then(Value::as_i64).unwrap_or(0),
+        hours_saved: num_field(&wins, "hoursSaved").unwrap_or(0.0),
+        annualized_hours: num_field(&wins, "annualizedHoursSaved").unwrap_or(0.0),
+        win_items: array(&wins, "items")
+            .iter()
+            .filter_map(|win| {
+                Some((
+                    str_field(win, "person")?,
+                    str_field(win, "summary").unwrap_or_default(),
+                    num_field(win, "annualizedHours"),
+                ))
+            })
+            .collect(),
+        cohorts_at_risk: object
+            .get("cohortsAtRisk")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|cohort| {
+                Some((
+                    str_field(cohort, "name")?,
+                    cohort
+                        .get("risks")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|risk| risk.as_str().map(str::to_string))
+                        .collect(),
+                ))
+            })
+            .collect(),
+        cohort_count: object.get("cohortCount").and_then(Value::as_i64).unwrap_or(0),
+    })))
+}
+
+/// The implementation section's content column (React's secondary-nav
+/// layout: the 234px rail, then the gap-10 content — the settings page's
+/// geometry).
+const IMPL_X: f64 = 870.0;
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind
+    /// `apply_admin_implementation_data` (the empty state's date defaults
+    /// ride `now_ms`). Returns the attention rows.
+    pub(super) fn apply_admin_implementation_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_implementation_page(page_json, now_ms)?;
+        let count = match &parsed {
+            ImplementationPage::Plan(plan) => plan.attention.len() as u32,
+            ImplementationPage::Empty { .. } => 0,
+        };
+        self.admin_pages.implementation = Some(parsed);
+        self.admin_pages.generation += 1;
+        Ok(count)
+    }
+
+    /// The implementation section's rail (React's ImplementationNav:
+    /// Overview / Plan / Team / Wins / Reports, Overview active).
+    fn admin_implementation_rail(nodes: &mut Vec<SceneNode>) {
+        for (index, label) in ["Overview", "Plan", "Team", "Wins", "Reports"].iter().enumerate() {
+            let (tx, ty, tw, th) = (ADMIN_CONTENT_X, ADMIN_TITLE_Y + 29.0 * index as f64, 234.0, 28.0);
+            let active = index == 0;
+            if active {
+                nodes.push(rounded(tx, ty, tw, th, 4.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(2)));
+            }
+            nodes.push(SceneNode::Circle {
+                cx: tx + 16.0,
+                cy: ty + th / 2.0,
+                radius: 7.0,
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z_admin(3),
+            });
+            nodes.push(text_node(label, tx + 32.0, ty + 6.0, 13.0, if active { COLOR_TEXT } else { COLOR_MUTED }, z_admin(3), None));
+        }
+    }
+
+    /// An OverviewCard's header (the text-sm title, the xs description,
+    /// the ghost hand-off link). Returns the content's top.
+    fn admin_overview_card_header(&mut self, nodes: &mut Vec<SceneNode>, title: &str, description: &str, link: Option<&str>, x: f64, w: f64, top: f64) -> f64 {
+        nodes.push(text_node_weighted(title, x + 12.0, top + 10.0, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+        nodes.push(text_node(description, x + 12.0, top + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(w - 160.0)));
+        if let Some(link) = link {
+            let lw = self.measure_width_at(link, 12.0);
+            nodes.push(text_node(link, x + w - 12.0 - 18.0 - lw, top + 12.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node("→", x + w - 12.0 - 14.0, top + 11.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        }
+        top + 56.0
+    }
+
+    /// The implementation page's body: the rail + the PageTitle and the
+    /// overview (or the empty state); React's shell fallback until the scan
+    /// lands.
+    pub(super) fn admin_implementation_page_body(&mut self) -> Vec<SceneNode> {
+        const DESCRIPTION: &str = "The shared plan for rolling Nomic out here: who owns what, when it is due, and what this instance already shows as done.";
+        let Some(page) = self.admin_pages.implementation.clone() else {
+            return Self::admin_implementation_fallback_body();
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_implementation_rail(&mut nodes);
+        nodes.push(text_node("Overview", IMPL_X, ADMIN_TITLE_Y, 24.0, COLOR_TEXT, z_admin(2), None));
+        nodes.push(text_node(DESCRIPTION, IMPL_X, ADMIN_TITLE_DESC_Y, 13.0, COLOR_MUTED, z_admin(2), Some(ADMIN_CONTENT_RIGHT - IMPL_X)));
+        let x = IMPL_X;
+        let w = ADMIN_CONTENT_RIGHT - IMPL_X;
+        let mut y = ADMIN_CARDS_TOP;
+        match page {
+            ImplementationPage::Empty {
+                organization_name,
+                suggested_task_count,
+                start_day,
+            } => {
+                let top = y;
+                let ix = x + ADMIN_UI_CARD_INSET;
+                let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+                let mut body: Vec<SceneNode> = Vec::new();
+                body.push(text_node_weighted("Start an implementation plan", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+                let copy = format!(
+                    "One checklist shared by the Nomic and {organization_name} teams: who owns which part of the rollout, when it is due, and what is already done. Tasks that can be checked against this instance — integrations, indexing, seats, spend limits, published workflows — update themselves."
+                );
+                let lines = self.measure_lines_at(&copy, 14.0, iw).max(1) as f64;
+                body.push(text_node(&copy, ix, top + 54.0, 14.0, COLOR_MUTED, z_admin(3), Some(iw)));
+                let mut cy = top + 54.0 + lines * 20.0 + 24.0;
+                let field_w = (iw - 16.0) / 2.0;
+                for (index, (label, day)) in [("Start date", start_day), ("Target completion", start_day + 112)].iter().enumerate() {
+                    let fx = ix + (field_w + 16.0) * index as f64;
+                    body.push(text_node_weighted(label, fx, cy, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    body.push(rounded(fx, cy + 26.0, field_w, 36.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+                    body.push(text_node(&date_picker_label(*day), fx + 12.0, cy + 26.0 + center_text(36.0, 14.0), 14.0, COLOR_TEXT, z_admin(4), None));
+                }
+                cy += 26.0 + 36.0 + 24.0;
+                body.push(SceneNode::Rect {
+                    x: ix,
+                    y: cy,
+                    width: iw,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z_admin(3),
+                });
+                cy += 16.0;
+                body.push(text_node(
+                    &format!(
+                        "{suggested_task_count} suggested tasks across four stages. Rename, reassign or dismiss anything that does not apply."
+                    ),
+                    ix,
+                    cy + center_text(32.0, 14.0),
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
+                let create_w = self.admin_button_width("Create plan");
+                self.admin_button(&mut body, "Create plan", ix + iw - create_w, cy, true, z_admin(3));
+                y = cy + 32.0 + ADMIN_UI_CARD_INSET;
+                nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+                nodes.extend(body);
+            }
+            ImplementationPage::Plan(plan) => {
+                y = self.admin_implementation_plan(&mut nodes, &plan, x, w, y);
+            }
+        }
+        self.admin_pages.content_bottom = y;
+        nodes
+    }
+
+    /// The plan's overview stack (space-y-6). Returns the stack's bottom.
+    fn admin_implementation_plan(&mut self, nodes: &mut Vec<SceneNode>, plan: &ImplementationPlan, x: f64, w: f64, top: f64) -> f64 {
+        let mut y = top;
+        // TemplateUpdateBanner (Alert, mb-6).
+        if !plan.additions.is_empty() {
+            let count = plan.additions.len();
+            let h = 16.0 + 20.0 + 8.0 + 20.0 * count as f64 + 12.0 + 32.0 + 16.0;
+            nodes.push(rounded(x, y, w, h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+            Self::admin_icon_slot(nodes, x + 24.0, y + 26.0, 6.0, z_admin(3));
+            nodes.push(text_node_weighted(
+                &format!("{count} new recommended {}", if count == 1 { "task" } else { "tasks" }),
+                x + 44.0,
+                y + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                500,
+            ));
+            let mut ly = y + 44.0;
+            for title in &plan.additions {
+                nodes.push(text_node("•", x + 44.0, ly, 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(title, x + 56.0, ly, 14.0, COLOR_MUTED, z_admin(3), None));
+                ly += 20.0;
+            }
+            ly += 12.0;
+            let add_w = self.admin_button(nodes, "Add to plan", x + 44.0, ly, true, z_admin(3));
+            nodes.push(text_node("No thanks", x + 44.0 + add_w + 8.0 + 12.0, ly + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(3), None));
+            y += h + 24.0;
+        }
+        // The target + health cards (lg:grid-cols-3, the target spans 2).
+        let col = (w - 32.0) / 3.0;
+        let target_w = col * 2.0 + 16.0;
+        let card_h = 132.0;
+        Self::admin_body_card(nodes, x, y, target_w, card_h, z_admin(2));
+        let tx = x + 24.0;
+        nodes.push(text_node_weighted("PROGRESS", tx, y + 16.0, 12.0, COLOR_MUTED, z_admin(3), None, 500));
+        let done = format!("{}", plan.done);
+        nodes.push(text_node_weighted(&done, tx, y + 34.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+        nodes.push(text_node(
+            &format!("/ {} tasks", plan.total),
+            tx + self.measure_width_at(&done, 24.0) + 6.0,
+            y + 40.0,
+            18.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        if let Some(day) = epoch_day(&plan.target_date) {
+            let label = date_picker_label(day);
+            let lw = self.measure_width_at(&label, 13.0) + 40.0;
+            nodes.push(rounded(x + target_w - 24.0 - lw, y + 16.0, lw, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+            nodes.push(text_node(&label, x + target_w - 24.0 - lw + 12.0, y + 16.0 + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
+        }
+        let percent = if plan.total == 0 { 0 } else { ((plan.done as f64 / plan.total as f64) * 100.0).round() as i64 };
+        Self::admin_progress(nodes, tx, y + 80.0, target_w - 48.0, 8.0, percent as f64, z_admin(3));
+        let pct = format!("{percent}%");
+        nodes.push(text_node_weighted(&pct, tx, y + 98.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+        let mut px = tx + self.measure_width_at(&pct, 14.0) + 6.0;
+        nodes.push(text_node("·", px, y + 98.0, 14.0, COLOR_MUTED, z_admin(3), None));
+        px += 12.0;
+        let day_text = format_day(&plan.target_date);
+        let (deadline, late) = if plan.days_left >= 0 {
+            (format!("{} days until {day_text}", plan.days_left), false)
+        } else {
+            (format!("{} days past {day_text}", -plan.days_left), true)
+        };
+        nodes.push(text_node(&deadline, px, y + 98.0, 14.0, if late { COLOR_DESTRUCTIVE } else { COLOR_MUTED }, z_admin(3), None));
+        // The health card.
+        let hx = x + target_w + 16.0;
+        let health_h = card_h + if plan.note.is_some() { 28.0 } else { 0.0 } + if plan.overridden { 20.0 } else { 0.0 };
+        Self::admin_body_card(nodes, hx, y, col, health_h, z_admin(2));
+        let ix = hx + 24.0;
+        nodes.push(text_node_weighted("STATUS", ix, y + 16.0, 12.0, COLOR_MUTED, z_admin(3), None, 500));
+        let (label, dot) = match plan.health.as_str() {
+            "YELLOW" => ("At risk", COLOR_WARNING),
+            "RED" => ("Off track", COLOR_DESTRUCTIVE),
+            _ => ("On track", ADMIN_COLOR_SUCCESS),
+        };
+        nodes.push(SceneNode::Circle {
+            cx: ix + 5.0,
+            cy: y + 50.0,
+            radius: 5.0,
+            fill_rgba: dot,
+            stroke_rgba: Rgba(dot.0, dot.1, dot.2, 51),
+            stroke_width: 4.0,
+            stroke_align: StrokeAlign::Outside,
+            z_index: z_admin(3),
+        });
+        nodes.push(text_node_weighted(label, ix + 20.0, y + 34.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+        Self::admin_kebab(nodes, hx + col - 24.0, y + 30.0, z_admin(3));
+        let mut mx = ix;
+        for (index, (count, words, tone)) in [
+            (plan.overdue_count, "overdue", COLOR_DESTRUCTIVE),
+            (plan.blocked_count, "blocked", COLOR_WARNING),
+            (plan.due_soon_count, "due in 14 days", COLOR_MUTED),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if index > 0 {
+                nodes.push(text_node("·", mx, y + 76.0, 14.0, COLOR_MUTED, z_admin(3), None));
+                mx += 12.0;
+            }
+            let text = format!("{count} {words}");
+            nodes.push(text_node(&text, mx, y + 76.0, 14.0, if *count > 0 { *tone } else { COLOR_MUTED }, z_admin(3), None));
+            mx += self.measure_width_at(&text, 14.0) + 6.0;
+        }
+        let mut ny = y + 100.0;
+        if let Some(note) = &plan.note {
+            nodes.push(SceneNode::Rect {
+                x: ix,
+                y: ny,
+                width: col - 48.0,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            nodes.push(text_node(note, ix, ny + 8.0, 14.0, COLOR_TEXT, z_admin(3), Some(col - 48.0)));
+            ny += 28.0;
+        }
+        if plan.overridden {
+            nodes.push(text_node("Set manually.", ix, ny + 4.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        }
+        y += health_h.max(card_h) + 24.0;
+        // The rollout calendar (React renders it only when stages carry tasks).
+        if !plan.timeline.is_empty() {
+            y = self.admin_rollout_timeline(nodes, plan, x, w, y) + 24.0;
+        }
+        // Needs attention.
+        let top = y;
+        let mut body: Vec<SceneNode> = Vec::new();
+        let mut cy = self.admin_overview_card_header(
+            &mut body,
+            "Needs attention",
+            "Overdue or blocked right now. Due-soon is normal and stays on the plan.",
+            Some("Open the plan"),
+            x,
+            w,
+            top,
+        );
+        let columns = admin_columns(
+            x,
+            w,
+            &[
+                ("Task", None, false),
+                ("Owner", Some(200.0), false),
+                ("Due", Some(140.0), false),
+                ("Stage", Some(120.0), false),
+            ],
+        );
+        self.admin_table_header(&mut body, &columns, cy, z_admin(3));
+        cy += 41.0;
+        const ROW_H: f64 = 52.0;
+        if plan.attention.is_empty() {
+            Self::admin_centered_paragraph(&mut body, "Nothing overdue or blocked.", x, cy + 32.0, w, 14.0, COLOR_MUTED, 400);
+            cy += 84.0;
+        }
+        for task in &plan.attention {
+            if self.admin_row_visible(cy, ROW_H) {
+                let text_y = cy + center_text(ROW_H, 14.0);
+                body.push(text_node_weighted(&task.title, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                if task.blocked {
+                    let tw = self.measure_width_at(&task.title, 14.0);
+                    self.admin_badge(&mut body, "Blocked", columns[0].x + 8.0 + tw + 8.0, cy + (ROW_H - 22.0) / 2.0, BadgeVariant::Warning, z_admin(3));
+                }
+                match &task.owner {
+                    Some((name, email)) => {
+                        Self::admin_avatar(&mut body, columns[1].x + 20.0, cy + ROW_H / 2.0, 12.0, name.as_deref(), email, z_admin(3));
+                        let display = name.clone().unwrap_or_else(|| email.clone());
+                        body.push(text_node(&display, columns[1].x + 40.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[1].w - 48.0)));
+                    }
+                    None => {
+                        let fallback = task.owner_fallback.clone().unwrap_or_default();
+                        self.admin_cell(&mut body, &columns[1], &fallback, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                    }
+                }
+                match &task.due_date {
+                    Some(due) => {
+                        let label = format_day(due);
+                        if task.overdue {
+                            Self::admin_icon_slot(&mut body, columns[2].x + 14.0, cy + ROW_H / 2.0, 6.0, z_admin(3));
+                            body.push(text_node_weighted(&label, columns[2].x + 28.0, text_y, 14.0, COLOR_DESTRUCTIVE, z_admin(3), None, 500));
+                        } else {
+                            self.admin_cell(&mut body, &columns[2], &label, text_y, 14.0, COLOR_TEXT, z_admin(3));
+                        }
+                    }
+                    None => self.admin_cell(&mut body, &columns[2], "—", text_y, 14.0, COLOR_MUTED, z_admin(3)),
+                }
+                self.admin_badge(&mut body, &task.stage, columns[3].x + 8.0, cy + (ROW_H - 22.0) / 2.0, BadgeVariant::Outline, z_admin(3));
+                Self::admin_row_rule(&mut body, &columns, cy + ROW_H, z_admin(3));
+            }
+            cy += ROW_H;
+        }
+        cy += 10.0;
+        nodes.push(rounded(x, top, w, cy - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        y = cy + 24.0;
+        // Stages + Wins (lg:grid-cols-2).
+        let half = (w - 16.0) / 2.0;
+        let top = y;
+        let mut stages_body: Vec<SceneNode> = Vec::new();
+        let mut sy = self.admin_overview_card_header(
+            &mut stages_body,
+            "Stages",
+            "How far each stage of the rollout has got.",
+            Some("Open the plan"),
+            x,
+            half,
+            top,
+        );
+        for (label, done, total) in &plan.stages {
+            stages_body.push(text_node(label, x + 12.0, sy, 14.0, COLOR_TEXT, z_admin(3), None));
+            let count = format!("{done} / {total}");
+            let cw = self.measure_width_at(&count, 14.0);
+            stages_body.push(text_node(&count, x + half - 12.0 - cw, sy, 14.0, COLOR_MUTED, z_admin(3), None));
+            let percent = if *total == 0 { 0.0 } else { *done as f64 / *total as f64 * 100.0 };
+            Self::admin_progress(&mut stages_body, x + 12.0, sy + 26.0, half - 24.0, 6.0, percent, z_admin(3));
+            sy += 44.0;
+        }
+        let mut wins_body: Vec<SceneNode> = Vec::new();
+        let wx = x + half + 16.0;
+        let mut wy = self.admin_overview_card_header(
+            &mut wins_body,
+            "Wins",
+            "What people have got out of it so far.",
+            Some("All wins"),
+            wx,
+            half,
+            top,
+        );
+        if plan.wins_count == 0 {
+            wins_body.push(text_node(
+                "Nothing recorded yet. One named person and one number is enough to start.",
+                wx + 12.0,
+                wy + 16.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                Some(half - 24.0),
+            ));
+            wy += 56.0;
+        } else {
+            let third = (half - 24.0 - 24.0) / 3.0;
+            let annualized = if plan.annualized_hours > 0.0 {
+                format!("~{}", format_hours(plan.annualized_hours))
+            } else {
+                "—".to_string()
+            };
+            for (index, (value, caption)) in [
+                (grouped(plan.wins_count), "recorded"),
+                (format_hours(plan.hours_saved), "hours saved"),
+                (annualized, "hours a year at scale"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let gx = wx + 12.0 + (third + 12.0) * index as f64;
+                wins_body.push(text_node_weighted(value, gx, wy, 20.0, COLOR_TEXT, z_admin(3), None, 600));
+                wins_body.push(text_node(caption, gx, wy + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(third)));
+            }
+            wy += 60.0;
+            wins_body.push(SceneNode::Rect {
+                x: wx + 12.0,
+                y: wy,
+                width: half - 24.0,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            wy += 12.0;
+            for (person, summary, scale) in plan.win_items.iter().take(3) {
+                let mut lx = wx + 12.0;
+                wins_body.push(text_node_weighted(person, lx, wy, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                lx += self.measure_width_at(person, 14.0) + 5.0;
+                wins_body.push(text_node(summary, lx, wy, 14.0, COLOR_MUTED, z_admin(3), None));
+                lx += self.measure_width_at(summary, 14.0) + 5.0;
+                if let Some(hours) = scale {
+                    wins_body.push(text_node(
+                        &format!("(~{} hours a year at scale)", format_hours(*hours)),
+                        lx,
+                        wy,
+                        14.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                        None,
+                    ));
+                }
+                wy += 28.0;
+            }
+        }
+        let pair_bottom = sy.max(wy) + 10.0;
+        nodes.push(rounded(x, top, half, pair_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(wx, top, half, pair_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(stages_body);
+        nodes.extend(wins_body);
+        y = pair_bottom + 24.0;
+        // Cohorts at risk.
+        let top = y;
+        let mut body: Vec<SceneNode> = Vec::new();
+        let mut cy = self.admin_overview_card_header(
+            &mut body,
+            "Cohorts at risk",
+            "Groups with nobody driving them, or that have gone quiet.",
+            Some("All cohorts"),
+            x,
+            w,
+            top,
+        );
+        if plan.cohorts_at_risk.is_empty() {
+            let copy = if plan.cohort_count == 0 {
+                "No cohorts defined yet."
+            } else {
+                "Every cohort has a champion, a backup and a recent session."
+            };
+            body.push(text_node(copy, x + 12.0, cy + 16.0, 14.0, COLOR_MUTED, z_admin(3), None));
+            cy += 56.0;
+        } else {
+            let columns = admin_columns(x, w, &[("Cohort", Some(320.0), false), ("What needs attention", None, false)]);
+            self.admin_table_header(&mut body, &columns, cy, z_admin(3));
+            cy += 41.0;
+            for (name, risks) in &plan.cohorts_at_risk {
+                if self.admin_row_visible(cy, ROW_H) {
+                    body.push(text_node_weighted(name, columns[0].x + 8.0, cy + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    let mut bx = columns[1].x + 8.0;
+                    for risk in risks {
+                        bx += self.admin_badge(&mut body, risk, bx, cy + (ROW_H - 22.0) / 2.0, BadgeVariant::Outline, z_admin(3)) + 6.0;
+                    }
+                    Self::admin_row_rule(&mut body, &columns, cy + ROW_H, z_admin(3));
+                }
+                cy += ROW_H;
+            }
+        }
+        cy += 10.0;
+        nodes.push(rounded(x, top, w, cy - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        y = cy + 24.0;
+        // The status report hand-off.
+        let label = "Export a status report";
+        let bw = self.admin_button_width(label) + 20.0;
+        self.admin_button(nodes, label, x + w - bw, y, false, z_admin(3));
+        nodes.push(text_node("→", x + w - 24.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
+        y + 32.0
+    }
+
+    /// The rollout calendar (ImplementationCalendarChart): the stage rows'
+    /// tracks and bars, the month ticks, the today/target rules, and the
+    /// legend. Returns the card's bottom.
+    fn admin_rollout_timeline(&mut self, nodes: &mut Vec<SceneNode>, plan: &ImplementationPlan, x: f64, w: f64, top: f64) -> f64 {
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        body.push(text_node_weighted("Rollout timeline", ix, top + 16.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+        body.push(text_node(
+            "Stages follow dated plan work. Sessions land on Enablement; wins on Value.",
+            ix,
+            top + 40.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        const LABEL_W: f64 = 128.0;
+        const END_W: f64 = 48.0;
+        let track_x = ix + LABEL_W;
+        let track_w = iw - LABEL_W - END_W;
+        let mut ry = top + 76.0;
+        let rows_top = ry;
+        for row in &plan.timeline {
+            body.push(text_node(&row.label, ix, ry + center_text(28.0, 14.0), 14.0, COLOR_TEXT, z_admin(3), Some(LABEL_W - 12.0)));
+            body.push(rounded(track_x, ry + 4.0, track_w, 20.0, 3.0, Rgba(238, 238, 233, 140), Rgba::TRANSPARENT, 0.0, z_admin(3)));
+            let (surface, fill) = match row.tone.as_str() {
+                "success" => (Rgba(22, 120, 72, 38), Rgba(22, 120, 72, 128)),
+                "danger" => (Rgba(220, 38, 38, 38), Rgba(220, 38, 38, 102)),
+                _ => (Rgba(38, 43, 39, 26), Rgba(38, 43, 39, 89)),
+            };
+            let bx = track_x + track_w * row.left / 100.0;
+            let bw = track_w * row.width / 100.0;
+            body.push(rounded(bx, ry + 4.0, bw, 20.0, 3.0, surface, Rgba::TRANSPARENT, 0.0, z_admin(4)));
+            body.push(rounded(bx, ry + 4.0, bw * (row.fill / 100.0).clamp(0.0, 1.0), 20.0, 3.0, fill, Rgba::TRANSPARENT, 0.0, z_admin(5)));
+            let ew = self.measure_width_at(&row.end, 12.0);
+            body.push(text_node(&row.end, ix + iw - ew, ry + center_text(28.0, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+            ry += 28.0 + 8.0;
+        }
+        let rows_bottom = ry - 8.0;
+        for (_, fraction) in &plan.ticks {
+            body.push(SceneNode::Rect {
+                x: track_x + track_w * fraction,
+                y: rows_top,
+                width: 1.0,
+                height: rows_bottom - rows_top,
+                color_rgba: Rgba(220, 218, 210, 153),
+                z_index: z_admin(6),
+            });
+        }
+        if let Some(target) = plan.target_fraction {
+            body.push(SceneNode::Rect {
+                x: track_x + track_w * target,
+                y: rows_top,
+                width: 1.0,
+                height: rows_bottom - rows_top,
+                color_rgba: COLOR_MUTED,
+                z_index: z_admin(6),
+            });
+        }
+        let today_x = track_x + track_w * plan.today_fraction;
+        body.push(SceneNode::Rect {
+            x: today_x,
+            y: rows_top,
+            width: 1.0,
+            height: rows_bottom - rows_top,
+            color_rgba: COLOR_TEXT,
+            z_index: z_admin(6),
+        });
+        let axis_y = rows_bottom + 12.0;
+        for (label, fraction) in &plan.ticks {
+            let lw = self.measure_width_at(label, 12.0);
+            body.push(text_node(label, track_x + track_w * fraction - lw / 2.0, axis_y, 12.0, COLOR_MUTED, z_admin(3), None));
+        }
+        let today_w = self.measure_width_at("Today", 11.0);
+        body.push(text_node_weighted("Today", today_x - today_w / 2.0, axis_y + 14.0, 11.0, COLOR_TEXT, z_admin(3), None, 500));
+        let legend_y = axis_y + 28.0 + 12.0;
+        body.push(SceneNode::Rect {
+            x: ix,
+            y: legend_y,
+            width: iw,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z_admin(3),
+        });
+        let mut lx = ix;
+        let mut legend = vec!["Session", "Win", "Today"];
+        if plan.target_fraction.is_some() {
+            legend.push("Target");
+        }
+        for label in legend {
+            body.push(SceneNode::Circle {
+                cx: lx + 4.0,
+                cy: legend_y + 20.0,
+                radius: 4.0,
+                fill_rgba: Rgba(38, 43, 39, 178),
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z_admin(3),
+            });
+            body.push(text_node(label, lx + 14.0, legend_y + 12.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            lx += 14.0 + self.measure_width_at(label, 12.0) + 16.0;
+        }
+        let bottom = legend_y + 12.0 + 16.0 + 16.0;
+        nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        bottom
     }
 }

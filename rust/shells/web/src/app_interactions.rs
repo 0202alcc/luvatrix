@@ -8997,6 +8997,17 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/implementation's server-rendered
+    /// page data (getAdminImplementationPageData() — the empty state's
+    /// props, or the target/health cards, the template banner, the rollout
+    /// calendar, and the overview cards). The empty state's date defaults
+    /// ride `now_ms`. Returns the attention rows; a malformed envelope
+    /// adopts nothing and errors.
+    pub fn apply_admin_implementation_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_admin_implementation_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10939,6 +10950,11 @@ impl AppInteractions {
     /// Admin data lanes: the forecast page's native adopt.
     pub fn apply_admin_forecast_data_native(&mut self, page_json: &str) -> Result<u32, String> {
         self.apply_admin_forecast_data_core(page_json)
+    }
+
+    /// Admin data lanes: the implementation page's native adopt.
+    pub fn apply_admin_implementation_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        self.apply_admin_implementation_data_core(page_json, now_ms)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33372,7 +33388,7 @@ impl AppInteractions {
             "action-requests" => self.admin_requests_body(),
             "integrations" => Self::admin_integrations_empty_body(),
             "mcp" => Self::admin_mcp_empty_body(),
-            "implementation" => Self::admin_implementation_fallback_body(),
+            "implementation" => self.admin_implementation_page_body(),
             "developer" => Self::admin_developer_empty_body(),
             "usage" => self.admin_usage_page_body(),
             "forecast" => self.admin_forecast_page_body(),
