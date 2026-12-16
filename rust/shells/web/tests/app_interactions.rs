@@ -8441,11 +8441,12 @@ fn the_invite_typeahead_lists_matches_and_a_row_tap_fills_the_draft() {
 }
 // ── Drive slice 9: the header's Add files affordance (the upload lane's
 // shell side) ────────────────────────────────────────────────────────────────
-// React's bar's Add files is the header's primary action; its tap opens
-// the file input (the bridge's own multi-file input — the upload lane's
-// bytes flow is bridge-side, the multipart S3 protocol riding /api/upload
-// directly). The shell's observable carries the intent; the upload's
-// progress UI is React's bar's, the shell's interim is the refetch.
+// React's bar's Add files is the header's primary action: a
+// FileUploadDropdown whose File upload item opens the file input (the
+// bridge's own multi-file input — the upload lane's bytes flow is
+// bridge-side, the multipart S3 protocol riding /api/upload directly). The
+// shell's observable carries the intent; the upload's progress UI is
+// React's bar's, the shell's interim is the refetch.
 
 #[test]
 fn the_header_menu_carries_add_files_and_its_tap_publishes_the_intent() {
@@ -8479,8 +8480,17 @@ fn the_header_menu_carries_add_files_and_its_tap_publishes_the_intent() {
     );
     assert_eq!(
         outcome.last_action(),
+        "upload-menu-open",
+        "Add files opens React's FileUploadDropdown"
+    );
+    assert!(
+        state(&mut d)["driveHeader"].is_null(),
+        "the dropdown takes the header menu's place"
+    );
+    assert_eq!(
+        tap_upload_menu_option(&mut d, "File upload"),
         "drive-header-upload",
-        "the intent the bridge's file input acts on"
+        "File upload publishes the intent the bridge's file input acts on"
     );
 }
 // ── Drive slice 10: the upload progress (React's per-file bars) ─────────────
@@ -17797,13 +17807,18 @@ fn the_header_action_bar_paints_reacts_upload_controls() {
 
 #[test]
 fn add_files_triggers_the_shared_upload_lane() {
-    // The Drive slice's mapping: the Add files control publishes the
-    // drive-header-upload observable; the bridge's shared lane clicks the
-    // hidden file input and the uploads pipeline runs.
+    // React's Add files is a FileUploadDropdown: the trigger opens the
+    // menu and its File upload item publishes the drive-header-upload
+    // observable; the bridge's shared lane clicks the hidden file input
+    // and the uploads pipeline runs.
     let mut d = desktop();
     register_test_font(&mut d);
     open_pass2(&mut d, "site");
-    assert_eq!(d.tap(340.0, 120.0).last_action(), "drive-header-upload");
+    assert_eq!(d.tap(340.0, 120.0).last_action(), "upload-menu-open");
+    assert_eq!(
+        tap_upload_menu_option(&mut d, "File upload"),
+        "drive-header-upload"
+    );
 }
 
 #[test]
@@ -27273,4 +27288,523 @@ fn dump_admin_proof_scenes() {
     .expect("the gates adopt");
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
+}
+// ── Global search pass 3: folder upload (React's FileUploadDropdown second
+// item + FolderUploadDialog) ─────────────────────────────────────────────────
+// React's Add files is a FileUploadDropdown: File upload (the hidden file
+// input), then Folder upload (the FolderUploadDialog). The dialog collects
+// folders two ways — a click on its zone opens a webkitdirectory picker
+// (each file's webkitRelativePath is its path), a drag in from the file
+// manager walks the dropped entries (empty subfolders included) — groups
+// them by top-level folder, and submits every file through the SAME
+// /api/upload lane the file upload rides (the relative path as filePath),
+// creating the empty subfolders through createFolderFromPath afterwards.
+// The no-inert rule: Folder upload is offered only once the bridge reports
+// that the runtime can open a directory picker.
+
+fn rect_center(rect: &Value) -> (f64, f64) {
+    (
+        rect["x"].as_f64().expect("rect x") + rect["width"].as_f64().expect("rect width") / 2.0,
+        rect["y"].as_f64().expect("rect y") + rect["height"].as_f64().expect("rect height") / 2.0,
+    )
+}
+
+fn upload_menu_labels(ix: &mut AppInteractions) -> Vec<String> {
+    state(ix)["uploadMenu"]["options"]
+        .as_array()
+        .map(|options| {
+            options
+                .iter()
+                .map(|o| o["label"].as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn tap_upload_menu_option(ix: &mut AppInteractions, label: &str) -> String {
+    let option = state(ix)["uploadMenu"]["options"]
+        .as_array()
+        .and_then(|options| options.iter().find(|o| o["label"] == label).cloned())
+        .unwrap_or_else(|| panic!("the upload menu offers {label}"));
+    let (x, y) = rect_center(&option);
+    ix.tap(x, y).last_action()
+}
+
+fn folder_upload(ix: &mut AppInteractions) -> Value {
+    state(ix)["folderUpload"].clone()
+}
+
+fn folder_group_names(ix: &mut AppInteractions) -> Vec<String> {
+    folder_upload(ix)["groups"]
+        .as_array()
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|g| g["name"].as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn picked(batch: u64, files: &[&str]) -> String {
+    json!({"batch": batch, "source": "picker", "files": files, "emptyFolderPaths": []}).to_string()
+}
+
+fn open_search_folder_dialog(ix: &mut AppInteractions) {
+    open_pass2(ix, "site");
+    ix.set_folder_upload_capable(true);
+    assert_eq!(ix.tap(340.0, 120.0).last_action(), "upload-menu-open");
+    assert_eq!(
+        tap_upload_menu_option(ix, "Folder upload"),
+        "folder-upload-open"
+    );
+}
+
+fn open_drive_folder_dialog(ix: &mut AppInteractions) {
+    ix.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(ix, "drive");
+    ix.set_folder_upload_capable(true);
+    let _ = ix.tap(18.0, 324.0);
+    let add = state(ix)["driveHeader"]
+        .as_array()
+        .and_then(|options| options.iter().find(|o| o["label"] == "Add files").cloned())
+        .expect("the header menu offers Add files");
+    let (x, y) = rect_center(&add);
+    assert_eq!(ix.tap(x, y).last_action(), "upload-menu-open");
+    assert_eq!(
+        tap_upload_menu_option(ix, "Folder upload"),
+        "folder-upload-open"
+    );
+}
+
+#[test]
+fn add_files_offers_folder_upload_second_once_the_runtime_can_run_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    // Until the bridge reports a directory picker the dropdown keeps to
+    // what executes end to end (the no-inert rule).
+    assert_eq!(d.tap(340.0, 120.0).last_action(), "upload-menu-open");
+    assert_eq!(state(&mut d)["uploadMenu"]["surface"], "search");
+    assert_eq!(upload_menu_labels(&mut d), vec!["File upload"]);
+    // An outside tap closes the menu and reaches nothing beneath.
+    assert_eq!(d.tap(1200.0, 700.0).last_action(), "upload-menu-close");
+    assert!(state(&mut d)["uploadMenu"].is_null());
+
+    assert!(d.set_folder_upload_capable(true));
+    assert!(!d.set_folder_upload_capable(true), "the report is idempotent");
+    assert_eq!(d.tap(340.0, 120.0).last_action(), "upload-menu-open");
+    assert_eq!(
+        upload_menu_labels(&mut d),
+        vec!["File upload", "Folder upload"],
+        "React's FileUploadDropdown order"
+    );
+    // align="start" under the trigger (sideOffset 4).
+    let first = state(&mut d)["uploadMenu"]["options"][0].clone();
+    assert!(first["x"].as_f64().unwrap() >= 296.0, "{first}");
+    assert!(first["y"].as_f64().unwrap() >= 140.0, "{first}");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "File upload"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Folder upload"), "{texts:?}");
+    assert_eq!(
+        tap_upload_menu_option(&mut d, "File upload"),
+        "drive-header-upload",
+        "File upload rides the shared file lane"
+    );
+    assert!(state(&mut d)["uploadMenu"].is_null());
+}
+
+#[test]
+fn the_drive_header_add_files_rides_the_same_dropdown_and_dialog() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_drive_folder_dialog(&mut d);
+    let dialog = folder_upload(&mut d);
+    assert_eq!(dialog["open"], true);
+    assert_eq!(dialog["surface"], "drive");
+    assert_eq!(
+        dialog["parentId"], "up-1",
+        "the viewed folder is the upload parent (React's parentId ?? fileId)"
+    );
+    assert!(state(&mut d)["uploadMenu"].is_null());
+}
+
+#[test]
+fn folder_upload_opens_reacts_dialog_with_its_copy_and_a_disabled_upload() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    let dialog = folder_upload(&mut d);
+    assert_eq!(dialog["open"], true);
+    assert_eq!(dialog["surface"], "search");
+    assert!(
+        dialog["parentId"].is_null(),
+        "the unscoped page uploads to the drive root (React's undefined parent)"
+    );
+    assert_eq!(dialog["groups"].as_array().unwrap().len(), 0);
+    assert_eq!(dialog["uploading"], false);
+    assert_eq!(dialog["dragOver"], false);
+    assert_eq!(dialog["uploadLabel"], "Upload");
+    assert_eq!(dialog["uploadEnabled"], false);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in [
+        "Upload Folders",
+        "To upload multiple folders at once, drag them in from your file manager. To upload a single folder, click the zone below.",
+        "Drag one or more folders here",
+        "or click to pick a folder (drag to include empty subfolders)",
+        "Cancel",
+        "Upload",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "{copy:?} paints: {texts:?}");
+    }
+    let (ux, uy) = rect_center(&dialog["upload"]);
+    assert_eq!(d.tap(ux, uy).executed(), 0, "Upload is disabled with no folders");
+    assert!(state(&mut d)["folderUploadCommitted"].is_null());
+    assert_eq!(folder_upload(&mut d)["open"], true);
+}
+
+#[test]
+fn the_zone_opens_the_folder_picker_and_picked_files_group_by_top_level_folder() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    let (zx, zy) = rect_center(&folder_upload(&mut d)["dropZone"]);
+    assert_eq!(d.tap(zx, zy).last_action(), "folder-upload-pick:1");
+    assert_eq!(
+        d.tap(zx, zy).last_action(),
+        "folder-upload-pick:2",
+        "every zone click is a fresh picker intent"
+    );
+    // React's getFilesFromPicker: each file's webkitRelativePath.
+    let adopted = d
+        .add_folder_upload_entries_native(&picked(1, &["Plans/A-101.pdf", "Plans/details/D-4.dwg"]))
+        .expect("the picked folder adopts");
+    assert_eq!(adopted, 1);
+    let dialog = folder_upload(&mut d);
+    let group = &dialog["groups"][0];
+    assert_eq!(group["name"], "Plans");
+    assert_eq!(group["batch"], 1);
+    assert_eq!(group["items"], 2);
+    assert_eq!(group["itemsLabel"], "2 items");
+    assert_eq!(dialog["uploadLabel"], "Upload (2 files)");
+    assert_eq!(dialog["uploadEnabled"], true);
+
+    d.add_folder_upload_entries_native(&picked(2, &["Specs/S-1.pdf"]))
+        .expect("a second pick appends");
+    let dialog = folder_upload(&mut d);
+    assert_eq!(dialog["groups"][1]["name"], "Specs");
+    assert_eq!(dialog["groups"][1]["itemsLabel"], "1 item");
+    assert_eq!(dialog["uploadLabel"], "Upload (3 files)");
+    // React's shouldExcludeFile: .DS_Store never uploads.
+    d.add_folder_upload_entries_native(&picked(3, &["Notes/.DS_Store", "Notes/n.txt"]))
+        .expect("the pick adopts");
+    assert_eq!(folder_upload(&mut d)["groups"][2]["items"], 1);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in ["Plans", "2 items", "Specs", "1 item", "Notes", "Upload (4 files)"] {
+        assert!(texts.iter().any(|t| t == copy), "{copy:?} paints: {texts:?}");
+    }
+}
+
+#[test]
+fn dropped_folders_keep_their_files_and_carry_empty_subfolders() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    let (zx, zy) = rect_center(&folder_upload(&mut d)["dropZone"]);
+    assert!(d.folder_upload_drag(zx, zy, true), "a file drag over the zone lights it");
+    assert_eq!(folder_upload(&mut d)["dragOver"], true);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Drop folders here"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Drag one or more folders here"));
+    assert!(!d.folder_upload_drag(zx, zy, true), "hovering changes nothing");
+    assert!(d.folder_upload_drag(5.0, 5.0, true), "leaving the zone clears it");
+    assert!(
+        !d.folder_upload_drag(zx, zy, false),
+        "a drag carrying no files never lights the zone (React's types check)"
+    );
+    assert_eq!(folder_upload(&mut d)["dragOver"], false);
+    d.folder_upload_drag(zx, zy, true);
+    assert!(d.folder_upload_drag_leave());
+    assert_eq!(folder_upload(&mut d)["dragOver"], false);
+
+    d.folder_upload_drag(zx, zy, true);
+    assert!(!d.folder_upload_drop(5.0, 5.0), "a drop off the zone is not the dialog's");
+    assert!(d.folder_upload_drop(zx, zy));
+    assert_eq!(folder_upload(&mut d)["dragOver"], false);
+    // React's handleDrop keeps folder files only; empty dirs ride along.
+    let adopted = d
+        .add_folder_upload_entries_native(
+            &json!({
+                "batch": 7,
+                "source": "drop",
+                "files": ["loose.txt", "Site/a.pdf"],
+                "emptyFolderPaths": ["Site/empty", "Blank"]
+            })
+            .to_string(),
+        )
+        .expect("the drop adopts");
+    assert_eq!(adopted, 2);
+    let dialog = folder_upload(&mut d);
+    assert_eq!(folder_group_names(&mut d), vec!["Site", "Blank"]);
+    assert_eq!(dialog["groups"][0]["itemsLabel"], "2 items");
+    assert_eq!(dialog["groups"][1]["itemsLabel"], "1 item");
+    assert_eq!(dialog["totalFiles"], 1);
+    assert_eq!(dialog["totalEmptyFolders"], 2);
+    assert_eq!(dialog["uploadLabel"], "Upload (1 file, 2 empty folders)");
+    let loose_only = json!({"batch": 8, "source": "drop", "files": ["a.txt"], "emptyFolderPaths": []});
+    assert_eq!(
+        d.add_folder_upload_entries_native(&loose_only.to_string())
+            .expect("well-formed"),
+        0,
+        "loose files alone add no folder"
+    );
+    assert_eq!(folder_group_names(&mut d).len(), 2);
+}
+
+#[test]
+fn removing_a_folder_and_cancel_follow_reacts_dialog_and_restore_the_frame() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    d.set_folder_upload_capable(true);
+    let before = d.compose(mapped_desktop_base()).expect("compose runs");
+    d.tap(340.0, 120.0);
+    assert_eq!(tap_upload_menu_option(&mut d, "Folder upload"), "folder-upload-open");
+    d.add_folder_upload_entries_native(&picked(1, &["Plans/a.pdf"]))
+        .unwrap();
+    d.add_folder_upload_entries_native(&picked(2, &["Specs/b.pdf"]))
+        .unwrap();
+    let remove = folder_upload(&mut d)["groups"][0]["remove"].clone();
+    let (rx, ry) = rect_center(&remove);
+    assert_eq!(d.tap(rx, ry).last_action(), "folder-upload-remove:fg-1-0");
+    assert_eq!(folder_group_names(&mut d), vec!["Specs"]);
+    assert_eq!(folder_upload(&mut d)["uploadLabel"], "Upload (1 file)");
+    let (cx, cy) = rect_center(&folder_upload(&mut d)["cancel"]);
+    assert_eq!(d.tap(cx, cy).last_action(), "folder-upload-cancel");
+    assert!(folder_upload(&mut d).is_null());
+    assert_eq!(
+        d.compose(mapped_desktop_base()).expect("compose runs"),
+        before,
+        "closing the dialog returns the composed frame byte-identical"
+    );
+    // Reopening starts fresh (React's open effect resets the groups).
+    d.tap(340.0, 120.0);
+    tap_upload_menu_option(&mut d, "Folder upload");
+    assert!(folder_group_names(&mut d).is_empty());
+}
+
+#[test]
+fn upload_commits_every_folder_file_to_the_shared_lane_and_the_start_closes_the_dialog() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_drive_folder_dialog(&mut d);
+    d.add_folder_upload_entries_native(&picked(1, &["Plans/A.pdf", "Plans/sub/B.dwg"]))
+        .unwrap();
+    d.add_folder_upload_entries_native(
+        &json!({"batch": 2, "source": "drop", "files": ["Site/c.pdf"], "emptyFolderPaths": ["Site/empty"]})
+            .to_string(),
+    )
+    .unwrap();
+    let (ux, uy) = rect_center(&folder_upload(&mut d)["upload"]);
+    assert_eq!(d.tap(ux, uy).last_action(), "folder-upload-commit:1");
+    let dialog = folder_upload(&mut d);
+    assert_eq!(dialog["uploading"], true);
+    assert_eq!(dialog["uploadLabel"], "Uploading...");
+    assert_eq!(dialog["uploadEnabled"], false);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Uploading..."), "{texts:?}");
+    let commit = state(&mut d)["folderUploadCommitted"].clone();
+    assert_eq!(commit["seq"], 1);
+    assert_eq!(commit["parentId"], "up-1");
+    assert_eq!(
+        commit["files"],
+        json!([
+            {"batch": 1, "path": "Plans/A.pdf"},
+            {"batch": 1, "path": "Plans/sub/B.dwg"},
+            {"batch": 2, "path": "Site/c.pdf"}
+        ])
+    );
+    assert_eq!(commit["emptyFolderPaths"], json!(["Site/empty"]));
+    // Cancel, the remove buttons, and Upload are disabled while uploading.
+    let (cx, cy) = rect_center(&dialog["cancel"]);
+    assert_eq!(d.tap(cx, cy).executed(), 0);
+    let (rx, ry) = rect_center(&dialog["groups"][0]["remove"]);
+    assert_eq!(d.tap(rx, ry).executed(), 0);
+    assert_eq!(d.tap(ux, uy).executed(), 0);
+    assert_eq!(folder_group_names(&mut d).len(), 2);
+    assert_eq!(state(&mut d)["folderUploadCommitted"]["seq"], 1);
+    // React's onUploadStart closes the dialog; the bridge consumed the commit.
+    assert!(d.folder_upload_started());
+    assert!(folder_upload(&mut d).is_null());
+    assert!(state(&mut d)["folderUploadCommitted"].is_null());
+    assert!(!d.folder_upload_started(), "a second start is a no-op");
+}
+
+#[test]
+fn a_failed_folder_upload_keeps_the_dialog_open_with_its_folders() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    d.add_folder_upload_entries_native(&picked(1, &["Plans/a.pdf"]))
+        .unwrap();
+    let (ux, uy) = rect_center(&folder_upload(&mut d)["upload"]);
+    assert_eq!(d.tap(ux, uy).last_action(), "folder-upload-commit:1");
+    assert!(
+        state(&mut d)["folderUploadCommitted"]["parentId"].is_null(),
+        "the unscoped page commits to the drive root"
+    );
+    assert!(d.folder_upload_failed());
+    let dialog = folder_upload(&mut d);
+    assert_eq!(dialog["open"], true);
+    assert_eq!(dialog["uploading"], false);
+    assert_eq!(dialog["uploadEnabled"], true);
+    assert_eq!(dialog["uploadLabel"], "Upload (1 file)");
+    assert_eq!(folder_group_names(&mut d), vec!["Plans"]);
+    assert!(state(&mut d)["folderUploadCommitted"].is_null());
+    assert_eq!(
+        d.tap(ux, uy).last_action(),
+        "folder-upload-commit:2",
+        "a retry commits a fresh sequence"
+    );
+}
+
+#[test]
+fn malformed_folder_entries_adopt_nothing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    d.add_folder_upload_entries_native(&picked(1, &["Plans/a.pdf"]))
+        .unwrap();
+    for bad in [
+        "not json",
+        r#"[]"#,
+        r#"{"source": "picker", "files": ["A/a"]}"#,
+        r#"{"batch": -1, "source": "picker", "files": ["A/a"]}"#,
+        r#"{"batch": 2, "source": "paste", "files": ["A/a"]}"#,
+        r#"{"batch": 2, "source": "picker", "files": "A/a"}"#,
+        r#"{"batch": 2, "source": "picker", "files": ["A/a", 7]}"#,
+        r#"{"batch": 2, "source": "picker", "files": ["A/a", ""]}"#,
+        r#"{"batch": 2, "source": "picker", "files": ["/abs/a"]}"#,
+        r#"{"batch": 2, "source": "picker", "files": ["A//a"]}"#,
+        r#"{"batch": 2, "source": "picker", "files": ["A/../a"]}"#,
+        r#"{"batch": 2, "source": "drop", "files": [], "emptyFolderPaths": [3]}"#,
+        r#"{"batch": 1, "source": "picker", "files": ["B/b"]}"#,
+    ] {
+        assert!(
+            d.add_folder_upload_entries_native(bad).is_err(),
+            "{bad} errors"
+        );
+        assert_eq!(folder_group_names(&mut d), vec!["Plans"], "{bad} adopts nothing");
+    }
+    assert!(d.close_folder_upload());
+    assert_eq!(
+        d.add_folder_upload_entries_native(&picked(9, &["C/c"]))
+            .expect("well-formed"),
+        0,
+        "entries after the dialog closed adopt nothing"
+    );
+    assert!(folder_upload(&mut d).is_null());
+}
+
+#[test]
+fn the_folder_dialog_is_modal_and_leaves_with_its_destination() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    let dialog_rect = folder_upload(&mut d)["dialog"].clone();
+    let outside_x = dialog_rect["x"].as_f64().unwrap() - 40.0;
+    let outside_y = dialog_rect["y"].as_f64().unwrap() + 40.0;
+    assert_eq!(
+        d.tap(outside_x, outside_y).last_action(),
+        "folder-upload-close",
+        "an outside tap closes the dialog (Radix's outside dismissal)"
+    );
+    assert!(folder_upload(&mut d).is_null());
+
+    d.tap(340.0, 120.0);
+    tap_upload_menu_option(&mut d, "Folder upload");
+    let (xx, xy) = rect_center(&folder_upload(&mut d)["close"]);
+    assert_eq!(d.tap(xx, xy).last_action(), "folder-upload-close");
+    assert!(folder_upload(&mut d).is_null());
+
+    d.tap(340.0, 120.0);
+    tap_upload_menu_option(&mut d, "Folder upload");
+    assert!(d.close_folder_upload(), "Escape closes the dialog");
+    assert!(!d.close_folder_upload());
+
+    // The dialog belongs to its page: leaving the destination drops it.
+    d.tap(340.0, 120.0);
+    tap_upload_menu_option(&mut d, "Folder upload");
+    assert!(d.leave_search_screen());
+    assert!(folder_upload(&mut d).is_null());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(!texts.iter().any(|t| t == "Upload Folders"), "{texts:?}");
+    assert!(d.open_search_screen("site".to_string()));
+    assert!(folder_upload(&mut d).is_null(), "React unmounted it with the page");
+
+    let mut drive = desktop();
+    register_test_font(&mut drive);
+    open_drive_folder_dialog(&mut drive);
+    assert!(drive.open_search_screen("site".to_string()));
+    assert!(folder_upload(&mut drive).is_null());
+}
+
+#[test]
+fn the_folder_upload_capability_leaves_the_at_rest_frame_untouched() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let at_rest = ix.compose(base.clone()).expect("compose at rest");
+        assert!(ix.set_folder_upload_capable(true));
+        assert_eq!(
+            ix.compose(base.clone()).expect("compose at rest"),
+            at_rest,
+            "{frame}: the capability report paints nothing"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+    }
+}
+
+/// The folder-upload proof scenes (FOLDER_UPLOAD_PROOF_DIR): the /search
+/// band's open Add files menu, the dialog empty, with folders, mid-drag,
+/// and uploading — rendered by scene-png for the React side-by-sides.
+#[test]
+fn dump_folder_upload_proof_scenes() {
+    let out_dir = match std::env::var("FOLDER_UPLOAD_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    d.set_folder_upload_capable(true);
+    d.tap(340.0, 120.0);
+    write_scene(&mut d, "search-add-files-menu");
+    tap_upload_menu_option(&mut d, "Folder upload");
+    write_scene(&mut d, "folder-dialog-empty");
+    d.add_folder_upload_entries_native(&picked(1, &["Plans/A-101.pdf", "Plans/details/D-4.dwg"]))
+        .unwrap();
+    d.add_folder_upload_entries_native(
+        &json!({"batch": 2, "source": "drop", "files": ["Site/c.pdf"], "emptyFolderPaths": ["Site/empty"]})
+            .to_string(),
+    )
+    .unwrap();
+    write_scene(&mut d, "folder-dialog-folders");
+    let (zx, zy) = rect_center(&folder_upload(&mut d)["dropZone"]);
+    d.folder_upload_drag(zx, zy, true);
+    write_scene(&mut d, "folder-dialog-drag-over");
+    d.folder_upload_drag_leave();
+    let (ux, uy) = rect_center(&folder_upload(&mut d)["upload"]);
+    d.tap(ux, uy);
+    write_scene(&mut d, "folder-dialog-uploading");
 }

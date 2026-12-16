@@ -4493,3 +4493,124 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl_misc_lane():
     )
 
 
+
+
+# ── Global search pass 3: folder upload (React's FolderUploadDialog) ────────
+
+
+def _folder_upload_sources():
+    js = ROOT / "rust" / "shells" / "web" / "js"
+    return (
+        (js / "luvatrix-nomic-data.js").read_text(encoding="utf-8"),
+        (js / "luvatrix-app-interactions.js").read_text(encoding="utf-8"),
+        (js / "luvatrix-rust-boot.js").read_text(encoding="utf-8"),
+    )
+
+
+FOLDER_UPLOAD_DIALS = (
+    "set_folder_upload_capable",
+    "add_folder_upload_entries",
+    "folder_upload_drag",
+    "folder_upload_drag_leave",
+    "folder_upload_drop",
+    "folder_upload_started",
+    "folder_upload_failed",
+    "close_folder_upload",
+)
+
+
+def test_folder_upload_bridge_rides_the_shared_upload_lane():
+    """React's FolderUploadDialog: a click on the zone opens a
+    webkitdirectory picker (getFilesFromPicker — each file's
+    webkitRelativePath, .DS_Store excluded), and the Upload submits every
+    file through the SAME /api/upload multipart lane the file upload rides
+    with the relative path as the complete's filePath; the empty
+    subfolders follow through React's createFolderFromPath server action
+    (scanned off /drive, never hardcoded). Folder upload is offered only
+    once the bridge reports the runtime's directory picker (grep gate over
+    the shipped source)."""
+    bridge, _, _ = _folder_upload_sources()
+    assert re.search(
+        r"[\"']webkitdirectory[\"']\s+in\s+document\.createElement\([\"']input[\"']\)",
+        bridge,
+    ), "the capability rides feature detection of the directory picker"
+    assert re.search(r"set_folder_upload_capable\(", bridge), "the report dials the wasm state"
+    assert re.search(
+        r"folder-upload-pick:[\s\S]{0,400}?folderUploadInput\(", bridge
+    ), "the zone's intent opens the bridge's folder input"
+    assert re.search(r"webkitdirectory\s*=\s*true", bridge), "the input picks a directory"
+    assert re.search(r"webkitRelativePath", bridge), "each file's path is its relative path"
+    assert ".DS_Store" in bridge, "React's shouldExcludeFile"
+    assert re.search(r"add_folder_upload_entries\(", bridge), "the picked paths adopt"
+    assert re.search(
+        r"folderUploadCommitted[\s\S]{0,400}?\.seq\s*!==\s*seen\.folderUploadCommit", bridge
+    ), "the commit observable dedups by its sequence"
+    assert re.search(
+        r"async function folderUploadCommit[\s\S]{0,3000}?driveUploadFiles\(", bridge
+    ), "the folder's files ride the shared upload lane"
+    assert re.search(r"filePath", bridge), "the complete carries the relative path"
+    assert re.search(r"folder_upload_started\(", bridge), "React's onUploadStart closes the dialog"
+    assert re.search(r"folder_upload_failed\(", bridge), "a failure keeps the dialog's folders"
+    assert re.search(
+        r"invoke\(\s*[\"']createFolderFromPath[\"'][\s\S]{0,200}?scanRoutes:\s*\[\s*[\"']/drive[\"']\s*\]",
+        bridge,
+    ), "the empty subfolders ride React's createFolderFromPath action"
+
+
+def test_folder_upload_drop_walks_the_dropped_entries():
+    """React's drag-and-drop path: the dialog's drop collects the
+    DataTransfer's entries synchronously (webkitGetAsEntry), the bridge
+    walks them (createReader/readEntries batches — getFilesFromDataTransfer)
+    so empty directories surface, and the glue routes dragover/dragleave/
+    drop to the open dialog before the page's own drop lane; Escape closes
+    it (Radix) (grep gate over the shipped source)."""
+    bridge, glue, boot = _folder_upload_sources()
+    assert re.search(r"folder_upload_drag\(", glue), "the dragover lights the zone"
+    assert re.search(r"folder_upload_drag_leave\(", glue), "leaving the canvas clears it"
+    assert re.search(r"folder_upload_drop\(", glue), "the drop asks whether it hit the zone"
+    assert re.search(r"webkitGetAsEntry", glue), "the entries collect before the transfer goes stale"
+    assert re.search(r"env\.onFolderDrop\(", glue), "the entries ride the env callback"
+    assert re.search(
+        r"folderUpload\?\.open[\s\S]{0,600}?close_folder_upload\(", glue
+    ), "Escape closes the open dialog"
+    assert re.search(
+        r"onFolderDrop[\s\S]{0,400}?folderUploadDrop", boot
+    ), "the boot wires the drop to the bridge's folder walk"
+    assert re.search(
+        r"__luvatrixNomicDataBridge\s*=\s*\{[\s\S]{0,300}?folderUploadDrop", bridge
+    ), "the bridge exposes the folder walk"
+    assert re.search(r"createReader\(\)", bridge), "directories read through their reader"
+    assert re.search(r"readEntries\(", bridge), "the batched readEntries walk"
+    assert re.search(r"emptyFolderPaths", bridge), "empty directories surface"
+
+
+def test_file_upload_intent_rearms_after_each_tap():
+    """The dropdown's File upload rides the drive-header-upload intent:
+    the observer re-arms once the intent leaves lastAction, so a second
+    File upload in the same session opens the input again (the dedup must
+    not latch forever)."""
+    bridge, _, _ = _folder_upload_sources()
+    assert re.search(
+        r"lastAction\s*!==\s*[\"']drive-header-upload[\"'][\s\S]{0,80}?seen\.driveHeaderUpload\s*=\s*null",
+        bridge,
+    ), "the file-upload intent re-arms"
+
+
+def test_folder_upload_dials_are_wasm_exports():
+    """The export seam for the folder lane: every dial the bridge and glue
+    make for the dialog must be exported by the generated wasm glue (a
+    plain impl block's method compiles, passes every native gate, and
+    still throws at the browser seam)."""
+    bridge, glue_js, _ = _folder_upload_sources()
+    called = set(re.findall(r"interactions\.([a-z_]+)\(", bridge + glue_js))
+    missing_calls = [name for name in FOLDER_UPLOAD_DIALS if name not in called]
+    assert not missing_calls, f"the shipped JS never dials: {missing_calls}"
+    bundle = _gate().build_wasm_bundle(ROOT / "rust" / "target" / "wasm-bundle")
+    generated = (bundle / "luvatrix_web.js").read_text(encoding="utf-8")
+    missing = [
+        name for name in FOLDER_UPLOAD_DIALS if generated.count(f"appinteractions_{name}(") == 0
+    ]
+    assert not missing, (
+        "the wasm bundle does not export the folder lane's dials: "
+        + ", ".join(missing)
+    )
