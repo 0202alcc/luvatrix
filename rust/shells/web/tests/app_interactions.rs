@@ -2039,19 +2039,21 @@ fn the_tags_screen_offers_the_create_affordance_where_react_puts_it() {
     d.apply_tags_page_data_native(&tags_page_data())
         .expect("adopt");
     tap_menu_option(&mut d, "home-pill", "Tags");
-    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "+ New tag"),
         "the create affordance paints as the trailing row: {texts:?}"
     );
 
-    // Tapping the create row (the slot after the last tag) emits the
-    // intent — and opens the name capture (the fourth input context).
+    // Tapping the create row where it paints (the slot after the last tag
+    // on the painted grid) emits the intent — and opens the name capture
+    // (the fourth input context).
     let rect = d
         .control_rect("past-rows".to_string())
         .expect("the rows control exists on desktop");
-    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
-    let outcome = d.tap(rect[0] + 40.0, create_y);
+    let (create_x, create_y) = painted_text_point(&nodes, "+ New tag");
+    let outcome = d.tap(create_x, create_y);
     assert_eq!(outcome.last_action(), "tag-create-intent");
     let s = state(&mut d);
     assert_eq!(s["selection"]["tag-create"], true);
@@ -27302,16 +27304,16 @@ fn tag_detail_with_links() -> String {
 }
 
 /// The realistic route into a detail: the list adopts, the Tags
-/// destination opens it, the first row's tap selects the tag, and the
-/// detail's data lands. Composes once so the painted targets exist.
+/// destination opens it, a tap on the painted first row selects the tag,
+/// and the detail's data lands. Composes once so the painted targets exist.
 fn open_tag_detail(d: &mut AppInteractions, detail_json: &str) {
     d.apply_tags_page_data_native(&tags_page_data())
         .expect("the list adopts");
     tap_menu_option(d, "home-pill", "Tags");
-    let rect = d
-        .control_rect("past-rows".to_string())
-        .expect("the rows control exists on desktop");
-    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    if let Some(sites) = styled_text_nodes(&composed(d, &mapped_desktop_base()), "Sites").first() {
+        let y = sites["y"].as_f64().unwrap() + 10.0;
+        d.tap(40.0, y);
+    }
     d.apply_tag_detail_native(detail_json)
         .expect("the detail adopts");
     composed(d, &mapped_desktop_base());

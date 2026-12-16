@@ -16446,7 +16446,25 @@ impl AppInteractions {
                         // tapped tag — the selection carries the tag's id
                         // (the detail surface's affordance). The slot
                         // AFTER the tags is the create affordance; slots
-                        // beyond it are dead.
+                        // beyond it are dead. The rows paint one label
+                        // band below the rows control's grid, so once
+                        // compose captured the donors the taps follow the
+                        // painted grid; the label band and the slots past
+                        // the compiled capacity paint nothing and answer
+                        // nothing.
+                        let row = match self.painted_rows_grid() {
+                            Some((origin, painted_pitch)) => {
+                                ((y - origin) / painted_pitch).floor() as i64
+                            }
+                            None => row,
+                        };
+                        let beyond_capacity = self
+                            .session_donors
+                            .as_ref()
+                            .is_some_and(|donors| row >= donors.capacity as i64);
+                        if row < 0 || beyond_capacity {
+                            return;
+                        }
                         if row == self.tags.len() as i64 {
                             // The create affordance opens the name
                             // capture (the fourth input context) — the
