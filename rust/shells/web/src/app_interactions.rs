@@ -7589,6 +7589,18 @@ impl AppInteractions {
                             "mimeType": f.mime_type,
                         }))
                         .collect::<Vec<_>>(),
+                    // React's learnFileRequests — null while the envelope
+                    // does not carry them (absence, never a guessed []).
+                    "indexRequests": detail.index_requests.as_ref().map(|requests| {
+                        requests
+                            .iter()
+                            .map(|r| json!({
+                                "id": r.id,
+                                "requestedAt": r.requested_at,
+                                "user": {"name": r.user_name, "email": r.user_email},
+                            }))
+                            .collect::<Vec<_>>()
+                    }),
                 }),
                 None => Value::Null,
             },
@@ -12242,14 +12254,27 @@ impl AppInteractions {
         let Some(detail) = &self.tag_detail else {
             return Vec::new();
         };
-        (0..detail.files.len()).map(TagDetailRow::File).collect()
+        let mut rows: Vec<TagDetailRow> = (0..detail.files.len()).map(TagDetailRow::File).collect();
+        // React renders the requests card only while the list is non-empty.
+        if let Some(requests) = detail.index_requests.as_ref().filter(|r| !r.is_empty()) {
+            rows.push(TagDetailRow::RequestsLabel);
+            rows.extend((0..requests.len()).map(TagDetailRow::Request));
+        }
+        rows
     }
 
-    /// The entity a detail row stands for (a file's id), when it has one.
+    /// The entity a detail row stands for (a file's or a request's id),
+    /// when it has one.
     fn tag_detail_row_id(&self, row: TagDetailRow) -> Option<String> {
         let detail = self.tag_detail.as_ref()?;
         match row {
             TagDetailRow::File(index) => detail.files.get(index).map(|file| file.id.clone()),
+            TagDetailRow::Request(index) => detail
+                .index_requests
+                .as_ref()?
+                .get(index)
+                .map(|request| request.id.clone()),
+            TagDetailRow::RequestsLabel => None,
         }
     }
 
@@ -21539,6 +21564,50 @@ impl AppInteractions {
                             Z_OVERLAY + 42,
                         ));
                     }
+                    TagDetailRow::RequestsLabel => {
+                        // The card's title in the compiled section-label
+                        // style, centered on its row's band.
+                        let label_x = match &donors.label {
+                            SceneNode::Text { x, .. } => *x,
+                            _ => title_x,
+                        };
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Index File Requests".to_string(),
+                            Some(label_x),
+                            Some(row_y + 1.0),
+                            None,
+                            Z_OVERLAY + 41,
+                        ));
+                    }
+                    TagDetailRow::Request(index) => {
+                        let Some(request) = detail
+                            .index_requests
+                            .as_ref()
+                            .and_then(|requests| requests.get(index))
+                        else {
+                            continue;
+                        };
+                        let stamp = en_us_locale_string(&request.requested_at).unwrap_or_default();
+                        let stamp_width = self.measure_width(&stamp).max(1.0);
+                        let stamp_x = (stamp_right_x - stamp_width).max(18.0);
+                        nodes.push(clone_text_node(
+                            &donors.title,
+                            request.display_name(),
+                            Some(title_x),
+                            Some(row_y),
+                            Some((stamp_x - 8.0 - title_x).max(40.0)),
+                            Z_OVERLAY + 41,
+                        ));
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            stamp,
+                            Some(stamp_x),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
                 }
                 self.tag_detail_targets
                     .push((row, (control_x, row_y, control_w, donors.pitch)));
@@ -28274,6 +28343,32 @@ struct TagDetail {
     created_at: Option<String>,
     modified_at: Option<String>,
     files: Vec<TagFile>,
+    /// React's `tag.learnFileRequests` (the Index File Requests card's
+    /// rows). None when the envelope does not carry them — the getTag
+    /// action on dev-alec queries the requests but does not return them
+    /// yet — so absence stays absence.
+    index_requests: Option<Vec<TagIndexRequest>>,
+}
+
+/// One index request (React's card row reads `request.user.name ||
+/// request.user.email` and `request.requestedAt`).
+#[derive(Clone)]
+struct TagIndexRequest {
+    id: String,
+    requested_at: String,
+    user_name: Option<String>,
+    user_email: Option<String>,
+}
+
+impl TagIndexRequest {
+    /// React's `request.user.name || request.user.email`.
+    fn display_name(&self) -> String {
+        self.user_name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.user_email.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// One painted row of the open tag detail, in paint order — the layout
@@ -28282,14 +28377,97 @@ struct TagDetail {
 enum TagDetailRow {
     /// A files-table row: React's Link to /dev/drive/{file.id}.
     File(usize),
+    /// The Index File Requests card's title.
+    RequestsLabel,
+    /// One of the card's request rows (plain cells, not links).
+    Request(usize),
 }
 
 impl TagDetailRow {
     fn kind(self) -> &'static str {
         match self {
             TagDetailRow::File(_) => "file",
+            TagDetailRow::RequestsLabel => "requests-label",
+            TagDetailRow::Request(_) => "request",
         }
     }
+}
+
+/// React's `new Date(iso).toLocaleString()` for an en-US server render
+/// ("12/1/2026, 10:05:00 AM"), read in UTC — the server-rendered page's
+/// locale and zone are the shell's one documented assumption here. None
+/// when the timestamp is not an ISO instant.
+fn en_us_locale_string(iso: &str) -> Option<String> {
+    let field = |range: std::ops::Range<usize>| -> Option<u32> {
+        let text = iso.get(range)?;
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    };
+    let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if separators
+        .iter()
+        .any(|(index, byte)| iso.as_bytes().get(*index) != Some(byte))
+    {
+        return None;
+    }
+    let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
+    let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let (hour12, suffix) = match hour {
+        0 => (12, "AM"),
+        1..=11 => (hour, "AM"),
+        12 => (12, "PM"),
+        _ => (hour - 12, "PM"),
+    };
+    Some(format!(
+        "{month}/{day}/{year}, {hour12}:{minute:02}:{second:02} {suffix}"
+    ))
+}
+
+/// Parse the detail envelope's optional `learnFileRequests` (React's own
+/// field name). Absent is None; anything but an array is not the page's
+/// contract and rejects the envelope; rows without an id, an ISO
+/// timestamp, or a name/email to render are skipped.
+fn parse_tag_index_requests(
+    object: &serde_json::Map<String, Value>,
+) -> Result<Option<Vec<TagIndexRequest>>, String> {
+    let Some(value) = object.get("learnFileRequests") else {
+        return Ok(None);
+    };
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "tag detail's learnFileRequests is not an array".to_string())?;
+    let requests = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())?;
+            let requested_at = row.get("requestedAt").and_then(Value::as_str)?;
+            en_us_locale_string(requested_at)?;
+            let user = row.get("user")?.as_object()?;
+            let text = |key: &str| user.get(key).and_then(Value::as_str).map(str::to_string);
+            let request = TagIndexRequest {
+                id: id.to_string(),
+                requested_at: requested_at.to_string(),
+                user_name: text("name"),
+                user_email: text("email"),
+            };
+            (!request.display_name().is_empty()).then_some(request)
+        })
+        .collect();
+    Ok(Some(requests))
 }
 
 /// The DriveRow a tag's file opens as — the getTag files fields only. The
@@ -28434,6 +28612,7 @@ fn parse_tag_detail(json: &str) -> Result<TagDetail, String> {
         .get("fileCount")
         .and_then(Value::as_i64)
         .unwrap_or(files.len() as i64);
+    let index_requests = parse_tag_index_requests(object)?;
     Ok(TagDetail {
         id: id.to_string(),
         name: name.to_string(),
@@ -28453,6 +28632,7 @@ fn parse_tag_detail(json: &str) -> Result<TagDetail, String> {
             .and_then(Value::as_str)
             .map(str::to_string),
         files,
+        index_requests,
     })
 }
 
