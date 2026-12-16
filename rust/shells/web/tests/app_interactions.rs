@@ -27768,3 +27768,106 @@ fn the_model_and_cad_panes_are_mutually_exclusive() {
         .count();
     assert_eq!(pane_count, 1, "exactly one pane surface paints the frame");
 }
+
+// The parity proof's producer: the model pane's composed frames dump as
+// scene documents when LUVATRIX_MODEL_PROOF_DIR is set (the CAD lane's
+// LUVATRIX_CAD_PROOF_DIR pattern). The assertions always run — the dump is
+// the same composed truth the pane's tests pin, so the proof can never drift
+// from the painted behavior. tools/model_pane_proof.py consumes these.
+#[test]
+fn model_pane_proof_frames_dump_when_the_proof_env_is_set() {
+    let dir = match std::env::var("LUVATRIX_MODEL_PROOF_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => return,
+    };
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+
+    let mut ix = desktop();
+    register_test_font(&mut ix);
+    let base = mapped_desktop_base();
+
+    // The at-rest base itself: the frame the pane states compose over. The
+    // Python capture drives the real surface over this base, so it must be
+    // the shell's own at-rest paint, not a composed frame with the pane
+    // nodes stripped back out.
+    let mut rest = desktop();
+    register_test_font(&mut rest);
+    let at_rest = rest
+        .compose(mapped_desktop_base())
+        .expect("the at-rest frame composes");
+    assert!(
+        !composed_nodes(&at_rest)
+            .iter()
+            .any(|n| n["z_index"].as_i64() == Some(9000)),
+        "the at-rest base carries no pane surface"
+    );
+
+    // Ready: the pane with the bound raster (the primary side-by-side).
+    model_pane_ready(&mut ix, true);
+    let ready = ix.compose(base.clone()).expect("the ready frame composes");
+    let ready_nodes = composed_nodes(&ready);
+    let pane = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .expect("the ready frame carries the pane surface");
+    assert_eq!(pane["x"].as_f64().unwrap(), 256.0);
+    assert_eq!(pane["width"].as_f64().unwrap(), 1664.0);
+    let raster = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-m1")
+        .expect("the ready frame carries the bound raster");
+    // 512x384 aspect-fit into the 1664x1045 viewport, height-constrained.
+    assert_eq!(raster["height"].as_f64().unwrap(), 1045.0);
+    let expected_w = 1045.0 / 384.0 * 512.0;
+    assert!(
+        (raster["width"].as_f64().unwrap() - expected_w).abs() < 1e-6,
+        "the raster paints at the viewport's fit width"
+    );
+
+    // Loading: the adopt is the open intent — the label paints until the
+    // source resolves.
+    let mut loading = desktop();
+    register_test_font(&mut loading);
+    loading
+        .apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    let loading_frame = loading.compose(base.clone()).expect("the loading frame");
+    assert!(
+        node_texts(&composed_nodes(&loading_frame))
+            .iter()
+            .any(|t| t == "Loading model…"),
+        "the loading frame carries the viewer's loader label"
+    );
+
+    // Unavailable: the null source url's copy.
+    let mut unavailable = desktop();
+    register_test_font(&mut unavailable);
+    unavailable
+        .apply_model_info_native("f-m1", &model_info_envelope())
+        .expect("the document opens");
+    unavailable
+        .apply_model_source_native("fv-1", "unavailable")
+        .expect("the source resolves unavailable");
+    let unavailable_frame = unavailable
+        .compose(base.clone())
+        .expect("the unavailable frame");
+    assert!(
+        node_texts(&composed_nodes(&unavailable_frame))
+            .iter()
+            .any(|t| t == "This model is unavailable"),
+        "the unavailable frame carries the headline"
+    );
+
+    let write = |name: &str, composed: &str| {
+        let value: serde_json::Value = serde_json::from_str(composed).expect("composed parses");
+        std::fs::write(
+            dir.join(name),
+            serde_json::to_string_pretty(&value).expect("the frame serializes"),
+        )
+        .expect("the proof frame writes");
+    };
+    write("model-pane-ready.json", &ready);
+    write("model-pane-loading.json", &loading_frame);
+    write("model-pane-unavailable.json", &unavailable_frame);
+    write("model-pane-at-rest.json", &at_rest);
+}

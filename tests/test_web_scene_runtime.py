@@ -4876,3 +4876,125 @@ console.log(JSON.stringify({{
     assert result["caps"]["maxTriangles"] > 0
     assert result["caps"]["maxBytes"] > 0
     assert result["huge"], "an absurd declared triangle count is refused"
+
+
+# ── the 3D model pane's proof tool (tools/model_pane_proof.py) ──────────────
+# The proof's browser half needs Chrome and the wasm toolchain, so these
+# gates pin the half that decides what the browser is SHOWN: the STL fixture
+# the raster comes from, and the document surgery that narrows the composed
+# frame to the one image node carrying real pixels. A drift there would make
+# the D6 comparison vacuous (an empty frame passes every band), which is the
+# failure mode worth a test rather than a screenshot.
+
+
+def _model_proof_module():
+    import importlib.util as _importlib_util
+
+    spec = _importlib_util.spec_from_file_location(
+        "model_pane_proof_under_test", ROOT / "tools" / "model_pane_proof.py"
+    )
+    module = _importlib_util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_model_proof_stl_fixture_parses_through_the_shipped_parser():
+    """The proof's own mesh must be a real mesh: the shipped parser reads it,
+    it carries the triangles the fixture intends, and its stored normals are
+    zeros — so the raster's shading provably comes from the geometry, not
+    from normals the fixture handed over."""
+    import struct
+
+    stl = _model_proof_module()._bracket_stl()
+    assert stl[:5] != b"solid", "the fixture is binary, not ASCII"
+    declared = struct.unpack("<I", stl[80:84])[0]
+    assert declared == 12, f"the bracket carries 12 facets, got {declared}"
+    assert len(stl) == 84 + declared * 50, "the fixture is exactly one record per facet"
+    # Every stored normal triple is zero: the parser must derive shading.
+    for index in range(declared):
+        base = 84 + index * 50
+        normal = struct.unpack("<3f", stl[base : base + 12])
+        assert normal == (0.0, 0.0, 0.0), f"facet {index} stores a normal"
+
+    script = f"""
+import {{ parseStlMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const stl = Uint8Array.from([{", ".join(str(b) for b in stl)}]);
+const mesh = parseStlMesh(stl);
+console.log(JSON.stringify({{
+  parsed: mesh !== null,
+  triangles: mesh ? mesh.triangleCount : 0,
+  bounds: mesh ? mesh.bounds : null,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["parsed"], "the shipped parser reads the proof's STL"
+    assert result["triangles"] == 12
+    # The bracket spans 8 units in x and 7 in y — a mesh with real extent, so
+    # the raster's framing has something to fit (a degenerate cloud would
+    # produce an empty bitmap and a vacuous comparison).
+    bounds = result["bounds"]
+    assert bounds["max"][0] - bounds["min"][0] == pytest.approx(8.0)
+    assert bounds["max"][1] - bounds["min"][1] == pytest.approx(7.0)
+
+
+def test_model_proof_frame_surgery_keeps_only_the_bound_raster():
+    """The proof narrows the composed frame to the single image node carrying
+    payload bytes. Payload-less image nodes must drop (the wire-prep rule),
+    the bound one must survive, and every non-image node must keep its
+    original ORDER — painter order is list order, so a reorder would change
+    the pixels the D6 lanes compare."""
+    module = _model_proof_module()
+    document = {
+        "frame": {
+            "nodes": [
+                {"type": "clear"},
+                {"type": "image", "image_id": "pin-icon-1", "z_index": 3},
+                {"type": "rect", "z_index": 9000},
+                {"type": "text", "text": "Bracket.stl"},
+                {"type": "image", "image_id": "asset-m1", "z_index": 9004},
+                {"type": "image", "image_id": "avatar", "z_index": 1},
+                {"type": "rect", "z_index": 9005},
+            ]
+        }
+    }
+    narrowed = module._bind_raster_into_frame(document, "asset-m1")
+    kept = narrowed["frame"]["nodes"]
+    assert [node["type"] for node in kept] == [
+        "clear",
+        "rect",
+        "text",
+        "image",
+        "rect",
+    ], f"only the bound image survives, in place: {kept}"
+    assert kept[3]["image_id"] == "asset-m1"
+    # The source document is untouched (the proof reuses the dumps).
+    assert len(document["frame"]["nodes"]) == 7
+
+
+def test_model_proof_frame_surgery_refuses_a_frame_with_no_bound_raster():
+    """A frame that never bound the raster would render as an empty viewport
+    and pass every differential band — the vacuous-comparison failure. The
+    proof must refuse it loudly instead."""
+    module = _model_proof_module()
+    document = {
+        "frame": {
+            "nodes": [
+                {"type": "clear"},
+                {"type": "image", "image_id": "some-other-asset"},
+            ]
+        }
+    }
+    with pytest.raises(RuntimeError, match="asset-m1"):
+        module._bind_raster_into_frame(document, "asset-m1")
+
+
+def test_model_proof_reports_environment_gaps_instead_of_claiming_a_pass():
+    """The PM's rule: a missing Chrome or wasm-bindgen is an environment gap
+    that must be REPORTED, never scored as the bar passing."""
+    module = _model_proof_module()
+    gaps = module._environment_gaps()
+    assert isinstance(gaps, list)
+    for gap in gaps:
+        assert isinstance(gap, str) and gap.strip()
+        assert "not installed" in gap, f"a gap names what is missing: {gap}"
