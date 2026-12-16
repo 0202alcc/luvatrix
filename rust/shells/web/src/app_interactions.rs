@@ -878,6 +878,23 @@ const MOBILE_SPEC: FrameSpec = FrameSpec {
     expand_rect: (4.0, 12.0, 26.0, 26.0),
     controls: MOBILE_CONTROLS,
 };
+/// The standalone 2D viewer's window spec (Alec's Dec 16 direction: the
+/// same viewer runnable on its own, outside the full Nomic shell). No
+/// sidebar, no chat controls — the viewer pane IS the window; the boot
+/// page owns the start surface (the base scene) and the file picker.
+const VIEWER_SPEC: FrameSpec = FrameSpec {
+    name: "viewer",
+    width: 1280.0,
+    height: 800.0,
+    sidebar_width: 0.0,
+    header_bottom: 56.0,
+    dock_bottom_margin: 96.0,
+    card: (240.0, 640.0, 800.0, 92.0),
+    placeholder: (252.0, 652.0),
+    chip_rect: (1040.0, 700.0, 82.0, 24.0),
+    expand_rect: (4.0, 12.0, 26.0, 26.0),
+    controls: &[],
+};
 const DESKTOP_SPEC: FrameSpec = FrameSpec {
     name: "desktop",
     width: 1920.0,
@@ -1377,6 +1394,10 @@ struct RenderedPage {
     url: Option<String>,
     desc: Option<String>,
     raster: Option<PdfRaster>,
+    /// The 2D viewer's drawing-sheet size (drawing units) when the page
+    /// is a DXF sheet — the card's aspect and the geometry's mapping
+    /// frame; `None` for the PDF route's raster pages.
+    sheet: Option<(f64, f64)>,
 }
 
 /// The decoded raster bound to a page: the synthetic asset id the
@@ -1828,6 +1849,12 @@ struct PdfDocument {
     view: Option<String>,
     open: bool,
     pages: Vec<RenderedPage>,
+    /// The 2D viewer's DXF content (Alec's Dec 16 direction: one 2D
+    /// document viewer for PDF and DXF): the parsed drawing's sheets
+    /// when the open document is a DXF file, `None` for the PDF route's
+    /// raster pages. The sheet cards paint the drawing's real geometry;
+    /// the markup, zoom, and pan machinery treat them like any page.
+    dxf: Option<Vec<crate::dxf::DxfSheet>>,
     /// The pane's pipeline state (the React ViewerStatus analog): the
     /// bridge reports loading/ready/failed through its own fetch phases;
     /// a fresh document starts loading.
@@ -2212,6 +2239,14 @@ const COLOR_SAVE_DISABLED_WASH: Rgba = Rgba(163, 163, 154, 128);
 struct CadLayout {
     panel: (f64, f64, f64, f64),
     save: Option<(f64, f64, f64, f64)>,
+    close: (f64, f64, f64, f64),
+}
+
+/// The 3D model pane's shared layout (the paint and the tap hit-testing's
+/// one source): the full-bleed panel rect and the Close control (React's
+/// model viewer header carries no Save — the shell cannot edit a mesh).
+struct ModelLayout {
+    panel: (f64, f64, f64, f64),
     close: (f64, f64, f64, f64),
 }
 
@@ -2626,6 +2661,12 @@ pub struct AppInteractions {
     /// not-ready adopt): the file page paints React's not-ready copy for
     /// it until the same file's adopt names a version.
     cad_not_ready: Option<String>,
+    /// 3D viewer parity (PG-05): the pending model request (the
+    /// cadRequest seq pattern) and the open model pane's data (None
+    /// until a file-info adopt names one).
+    model_request: Option<ModelRequest>,
+    model_seq: u64,
+    model: Option<ModelDocument>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -2908,6 +2949,9 @@ pub struct AppInteractions {
     /// Misc parity: the full-frame screen owner (the React routes served
     /// outside the dashboard layout). None = the dashboard owns the frame.
     misc_screen: Option<MiscScreen>,
+    /// The welcome stepper's one-shot invite commit (React's
+    /// `inviteMembers` call, published once for the bridge's observer).
+    welcome_step_invite_committed: Option<(Vec<String>, String)>,
     // ── Admin parity (LPM-15): the admin route group's surfaces ─────────────
     /// The screen flag: the admin route group owns the main column
     /// topmost of the screen chain (React's (admin) group replaces the
@@ -4420,7 +4464,14 @@ impl AppInteractions {
     /// search field when the search box is open, to the composer
     /// otherwise.
     pub fn insert_text(&mut self, text: String) -> TapOutcome {
-        if let Some(rename) = self.rename.as_mut() {
+        if let Some(invite) = self.welcome_invite_mut() {
+            // The stepper's Invite modal owns the keyboard while it is open
+            // (React's autoFocus textarea): the composer draft stays
+            // untouched.
+            invite.emails.push_str(&text);
+            invite.invalid.clear();
+            self.last_action = "welcome-step-invite-type".to_string();
+        } else if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
         } else if let Some(edit) = self.queue_edit.as_mut() {
@@ -4518,7 +4569,13 @@ impl AppInteractions {
 
     /// Replace the active field's text (the hidden input's full value).
     pub fn set_text(&mut self, text: String) -> TapOutcome {
-        if let Some(rename) = self.rename.as_mut() {
+        if let Some(invite) = self.welcome_invite_mut() {
+            // The Invite modal's textarea takes the hidden input's full value
+            // (React's controlled `value={emails}`).
+            invite.emails = text;
+            invite.invalid.clear();
+            self.last_action = "welcome-step-invite-type".to_string();
+        } else if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
         } else if let Some(edit) = self.queue_edit.as_mut() {
@@ -4659,6 +4716,14 @@ impl AppInteractions {
     /// glue sends the returned draft (launch on the first turn, followup
     /// after).
     pub fn submit(&mut self) -> TapOutcome {
+        // The stepper's Invite modal owns Enter while it is open (React's
+        // Send Invites), never the composer. The previous commit is consumed
+        // by the next submit (the one-shot rule).
+        self.welcome_step_invite_committed.take();
+        if self.welcome_invite_mut().is_some() {
+            self.commit_welcome_invite();
+            return self.outcome(1);
+        }
         // Round 7: an open rename owns Enter — the commit, never a send.
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
@@ -6202,6 +6267,7 @@ impl AppInteractions {
             "chat"
         };
         let misc_page_state = self.misc_state_json();
+        let welcome_step_state_json = self.welcome_step_state_json();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
             selection.insert(key.clone(), value.clone());
@@ -6644,6 +6710,7 @@ impl AppInteractions {
             "taskCommitted": self.onboarding_task_committed,
         });
         let workflows_gallery_json = self.workflows_gallery_json_value();
+        let pdf_layout_json = self.pdf_layout_json();
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -7090,6 +7157,15 @@ impl AppInteractions {
             // object carries every screen's adopted fields beside its
             // key (null while no screen is open).
             "misc": misc_page_state,
+            // The /welcome/[step] stepper's own block (null while another
+            // full-frame page or the dashboard owns the frame).
+            "welcomeStep": welcome_step_state_json,
+            // The invite step's one-shot commit (React's inviteMembers
+            // call: the split addresses and the role).
+            "welcomeStepInviteCommitted": match &self.welcome_step_invite_committed {
+                Some((emails, role)) => json!({ "emails": emails, "role": role }),
+                None => Value::Null,
+            },
             "onboarding": onboarding_block,
             // The destinations-exclusive rule's own observable: the chain
             // above resolves the admin slot first, so `screen` alone can
@@ -7359,6 +7435,9 @@ impl AppInteractions {
                         }),
                     "scroll": pdf_scroll_value,
                     "scrollX": pdf_scroll_x_value,
+                    // The pane's published geometry (the proofs' tap
+                    // source — see pdf_layout_json).
+                    "layout": pdf_layout_json,
                     "zoom": pdf_zoom_value,
                     "currentPage": pdf_current_page_value,
                     "loaderPhase": self.pdf_loader_phase,
@@ -7379,9 +7458,34 @@ impl AppInteractions {
                                         "dpi": raster.dpi,
                                     })
                                 }),
+                                "sheet": p.sheet.map(|(width, height)| {
+                                    json!({
+                                        "width": width,
+                                        "height": height,
+                                    })
+                                }),
                             })
                         })
                         .collect::<Vec<_>>(),
+                    // The 2D viewer's DXF content (Alec's Dec 16
+                    // direction): the parsed drawing's sheets — names,
+                    // extents, and the geometry's counts (the paint
+                    // carries the coordinates; the state stays lean).
+                    "dxf": pdf.dxf.as_ref().map(|sheets| {
+                        json!({
+                            "sheets": sheets.iter().map(|sheet| {
+                                json!({
+                                    "name": sheet.name,
+                                    "width": sheet.width,
+                                    "height": sheet.height,
+                                    "strokeCount": sheet.strokes.len(),
+                                    "circleCount": sheet.circles.len(),
+                                    "textCount": sheet.texts.len(),
+                                    "truncated": sheet.truncated,
+                                })
+                            }).collect::<Vec<_>>(),
+                        })
+                    }),
                     "comparison": match &self.pdf_comparison {
                         Some(comparison) => {
                             let shown = if comparison.status == "ready" {
@@ -7454,6 +7558,31 @@ impl AppInteractions {
                     "phase": cad.phase.as_str(),
                     "canSave": cad.can_save,
                     "preview": cad.preview.as_ref().map(|preview| {
+                        json!({
+                            "assetId": preview.asset_id,
+                            "width": preview.width,
+                            "height": preview.height,
+                        })
+                    }),
+                })
+            }),
+            // 3D viewer parity: the pending model request and the open
+            // model pane's data (None until a file-info adopt names one).
+            "modelRequest": match &self.model_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "model": self.model.as_ref().map(|model| {
+                json!({
+                    "fileId": model.file_id,
+                    "fileName": model.file_name,
+                    "fileVersionId": model.file_version_id,
+                    "open": model.open,
+                    "phase": model.phase.as_str(),
+                    "preview": model.preview.as_ref().map(|preview| {
                         json!({
                             "assetId": preview.asset_id,
                             "width": preview.width,
@@ -8233,6 +8362,21 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// The 2D viewer's DXF lane: the drawing's raw source bytes (the
+    /// presigned url's fetch, the same lane the drawing pane's preview
+    /// rides) parse into the open document's sheets — the bounded 2D
+    /// geometry the pane paints. A parse for a version other than the
+    /// open document's is a stale race; a failed parse marks the
+    /// pipeline failed (the pane's retry card) and errors.
+    pub fn apply_dxf_source(
+        &mut self,
+        file_version_id: String,
+        bytes: &[u8],
+    ) -> Result<u32, JsValue> {
+        self.apply_dxf_source_core(&file_version_id, bytes)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Close the open pages screen (the panel's Close affordance, and the
     /// shell's navigation paths as they land). The document's DATA stays
     /// published (open=false) so a producer re-open shows the already
@@ -8321,6 +8465,66 @@ impl AppInteractions {
     pub fn close_cad(&mut self) -> TapOutcome {
         if self.close_cad_core() {
             self.last_action = "cad-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Request the 3D model pane (the model lane's producer contract): the
+    /// request publishes as `modelRequest` {fileId, seq} — the cadRequest
+    /// seq pattern, never touching lastAction, erroring only on a blank
+    /// file id. Returns the request's seq.
+    pub fn request_model(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_model_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the model slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the source lane keys
+    /// on and the name the chrome paints. The adopt IS the open intent; a
+    /// new version clears the bound raster. Returns 1 when the document
+    /// changed, 0 when identical.
+    pub fn apply_model_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_model_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one source-lane outcome for the open model (React's viewer
+    /// load states): `ready` (a presigned source url resolved),
+    /// `unavailable` (the action returned null, or the mesh did not parse),
+    /// `error` (the action threw). A response for a version other than the
+    /// open document's is a stale race and errors.
+    pub fn apply_model_source(
+        &mut self,
+        file_version_id: String,
+        status: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_model_source_core(&file_version_id, &status)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one rasterized mesh (the bridge's asset-table entry) to the
+    /// open model: the paint emits the asset's image node, aspect-fit into
+    /// the viewport, and the loading label yields. A bind for another
+    /// version is a stale race and errors.
+    pub fn bind_model_preview(
+        &mut self,
+        file_version_id: String,
+        asset_id: String,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_model_preview_core(&file_version_id, &asset_id, width, height)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open model pane (the pane's Close affordance). The
+    /// document's DATA stays published (open=false) so a producer re-open
+    /// shows the already bound raster — never a blank slate.
+    pub fn close_model(&mut self) -> TapOutcome {
+        if self.close_model_core() {
+            self.last_action = "model-close".to_string();
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -8973,6 +9177,20 @@ impl AppInteractions {
     /// True when the open welcome card took it.
     pub fn ack_welcome_continue(&mut self) -> bool {
         self.ack_welcome_continue_native()
+    }
+
+    /// Open React's `/welcome/[step]` stepper at one step (the welcome
+    /// card's Continue hand-off — React's `getStepUrl` pushes
+    /// `/welcome/<stepId>`, never the /onboarding hub). False when the step
+    /// sits outside the set the page's own props serve (React 404s there).
+    pub fn open_welcome_step(&mut self, step: String) -> bool {
+        self.open_welcome_step_native(&step)
+    }
+
+    /// The stepper's complete ack (React's `isCompleting` settle). True
+    /// when the open stepper took it.
+    pub fn ack_welcome_step_complete(&mut self) -> bool {
+        self.ack_welcome_step_complete_native()
     }
 
     /// Adopt the overview page's scanned six cards (the bridge's
@@ -9684,9 +9902,10 @@ impl AppInteractions {
         let spec = match frame {
             "mobile" => &MOBILE_SPEC,
             "desktop" => &DESKTOP_SPEC,
+            "viewer" => &VIEWER_SPEC,
             other => {
                 return Err(format!(
-                    "unknown frame `{other}`: expected 'mobile' or 'desktop'"
+                    "unknown frame `{other}`: expected 'mobile', 'desktop', or 'viewer'"
                 ))
             }
         };
@@ -9855,6 +10074,9 @@ impl AppInteractions {
         // (the clear-before-paint rule covers both panes — one pane is
         // open at a time, the destinations-exclusive lifecycle).
         let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
+        // 3D viewer parity: the model pane masks exactly like the cad pane
+        // (same FileViewerContainer geometry).
+        let model_screen_open = self.model.as_ref().is_some_and(|model| model.open);
         for node in document.frame.nodes.iter() {
             // Developer parity: the /dev page replaces the app chrome
             // ENTIRELY (React's own layout — the dev route group renders
@@ -9869,7 +10091,9 @@ impl AppInteractions {
             if misc_full_frame && !matches!(node, SceneNode::Clear { .. }) {
                 continue;
             }
-            if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
+            if (pdf_screen_open || cad_screen_open || model_screen_open)
+                && !matches!(node, SceneNode::Clear { .. })
+            {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
                 }
@@ -10230,6 +10454,9 @@ impl AppInteractions {
             cad_seq: 0,
             cad: None,
             cad_not_ready: None,
+            model_request: None,
+            model_seq: 0,
+            model: None,
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -10315,6 +10542,7 @@ impl AppInteractions {
             pdf_menu_open: false,
             pdf_edit: None,
             misc_screen: None,
+            welcome_step_invite_committed: None,
             admin_screen: false,
             admin_nav: None,
             admin_settings_tab: None,
@@ -10686,6 +10914,15 @@ impl AppInteractions {
         self.apply_render_pages_core(file_version_id, results_json)
     }
 
+    /// The DXF source parse with plain error text, for the native tests.
+    pub fn apply_dxf_source_native(
+        &mut self,
+        file_version_id: &str,
+        bytes: &[u8],
+    ) -> Result<u32, String> {
+        self.apply_dxf_source_core(file_version_id, bytes)
+    }
+
     /// The cad request with plain error text, for the native tests.
     pub fn request_cad_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_cad_core(file_id)
@@ -10734,6 +10971,46 @@ impl AppInteractions {
     /// The cad close with a plain boolean, for the native tests.
     pub fn close_cad_native(&mut self) -> bool {
         self.close_cad_core()
+    }
+
+    /// The model request with plain error text, for the native tests.
+    pub fn request_model_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_model_core(file_id)
+    }
+
+    /// The model file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_model_info_native(
+        &mut self,
+        file_id: &str,
+        info_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_model_info_core(file_id, info_json)
+    }
+
+    /// The model source adopt with plain error text, for the native tests.
+    pub fn apply_model_source_native(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        self.apply_model_source_core(file_version_id, status)
+    }
+
+    /// The model raster bind with plain error text, for the native tests.
+    pub fn bind_model_preview_native(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_model_preview_core(file_version_id, asset_id, width, height)
+    }
+
+    /// The model close with a plain boolean, for the native tests.
+    pub fn close_model_native(&mut self) -> bool {
+        self.close_model_core()
     }
 
     /// The project detail parse with plain error text, for the native
@@ -12744,17 +13021,30 @@ impl AppInteractions {
             self.pdf_comparison = None;
             Vec::new()
         };
+        // The DXF content belongs to the version it parsed from: the
+        // same document keeps its sheets (the render cache's rule); a
+        // new version's drawing is unknown until the source parses. The
+        // same rule holds the sheet count's page count: a DXF file-info
+        // envelope carries no pageCount, and a re-open of a parsed
+        // drawing must not un-name it.
+        let (dxf_kept, existing_page_count) = if same_document {
+            let existing = self.pdf.as_ref().expect("checked above");
+            (existing.dxf.clone(), existing.page_count)
+        } else {
+            (None, None)
+        };
         let next = PdfDocument {
             file_id: parsed.file_id,
             file_name: parsed.file_name,
             file_version_id: parsed.file_version_id,
-            page_count: parsed.page_count,
+            page_count: parsed.page_count.or(existing_page_count),
             view: parsed.view,
             // The adopt IS the open intent: the fetch happened because a
             // producer asked to view this document.
             open: true,
             load_state: "loading".to_string(),
             pages: pages_kept,
+            dxf: dxf_kept,
         };
         let changed = match &self.pdf {
             Some(existing) => {
@@ -12782,6 +13072,10 @@ impl AppInteractions {
             self.pdf_request = None;
             if let Some(cad) = &mut self.cad {
                 cad.open = false;
+            }
+            // One file page, one viewer: the 3D model pane yields too.
+            if let Some(model) = &mut self.model {
+                model.open = false;
             }
             self.pdf = Some(next);
         }
@@ -12824,6 +13118,52 @@ impl AppInteractions {
         if adopted > 0 {
             document.load_state = "ready".to_string();
         }
+        Ok(adopted)
+    }
+
+    /// The portable core behind `apply_dxf_source` (String errors): the
+    /// 2D viewer's DXF lane — the drawing's raw bytes parse into
+    /// bounded 2D geometry (the sheets) that replace the document's
+    /// pages, the way the render route's results replace a PDF's. The
+    /// parse failure is the pipeline's failed state (the retry card).
+    fn apply_dxf_source_core(
+        &mut self,
+        file_version_id: &str,
+        bytes: &[u8],
+    ) -> Result<u32, String> {
+        let document = self
+            .pdf
+            .as_mut()
+            .ok_or_else(|| "dxf source arrived with no open viewer document".to_string())?;
+        if document.file_version_id != file_version_id {
+            return Err(format!(
+                "dxf source is for a different file version (open {}, source {file_version_id})",
+                document.file_version_id
+            ));
+        }
+        let parsed = match crate::dxf::parse_dxf_sheets(bytes) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                document.load_state = "failed".to_string();
+                return Err(err);
+            }
+        };
+        let mut pages = Vec::with_capacity(parsed.sheets.len());
+        for (index, sheet) in parsed.sheets.iter().enumerate() {
+            pages.push(RenderedPage {
+                page: index as u64 + 1,
+                status: "rendered".to_string(),
+                url: None,
+                desc: None,
+                raster: None,
+                sheet: Some((sheet.width, sheet.height)),
+            });
+        }
+        let adopted = pages.len() as u32;
+        document.pages = pages;
+        document.page_count = Some(parsed.sheets.len() as u64);
+        document.dxf = Some(parsed.sheets);
+        document.load_state = "ready".to_string();
         Ok(adopted)
     }
 
@@ -12985,6 +13325,10 @@ impl AppInteractions {
             if let Some(pdf) = &mut self.pdf {
                 pdf.open = false;
             }
+            // One file page, one viewer: the 3D model pane yields too.
+            if let Some(model) = &mut self.model {
+                model.open = false;
+            }
             self.cad = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -13118,6 +13462,166 @@ impl AppInteractions {
         }
     }
 
+    /// The portable core behind `request_model_core` (String errors): the
+    /// request publishes as `modelRequest` {fileId, seq} — deliberately NOT
+    /// a selection key, so a re-tap of the same model after a close
+    /// retriggers the fetch. Never touches lastAction.
+    fn request_model_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("model request needs a file id".to_string());
+        }
+        self.model_seq += 1;
+        self.model_request = Some(ModelRequest {
+            file_id: id.to_string(),
+            seq: self.model_seq,
+        });
+        Ok(self.model_seq as u32)
+    }
+
+    /// The portable core behind `apply_model_info` (String errors): the
+    /// file-info adopt IS the open intent (the cad lane's rule). A new
+    /// version clears the bound preview (its raster belongs to the old
+    /// mesh); re-adopting the SAME version keeps it (the preview is the
+    /// cache the re-open shows).
+    fn apply_model_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        let same_document = matches!(
+            &self.model,
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let preview_kept = if same_document {
+            self.model.as_ref().expect("checked above").preview.clone()
+        } else {
+            None
+        };
+        let next = ModelDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            open: true,
+            phase: ModelPhase::Loading,
+            preview: preview_kept,
+        };
+        let changed = match &self.model {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || !existing.open
+            }
+            None => true,
+        };
+        if changed {
+            // The surface switched: open menus and the chat's search dialog
+            // are the previous surface's transient state (the cad adopt's
+            // rule). A landing document also FULFILS whatever producer
+            // request was pending and closes the cad and pdf panes — one
+            // file page carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_dialog = None;
+            self.model_request = None;
+            if let Some(cad) = &mut self.cad {
+                cad.open = false;
+            }
+            if let Some(pdf) = &mut self.pdf {
+                pdf.open = false;
+            }
+            self.model = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_model_source` (String errors): the
+    /// source response carries React's model viewer load state — a presigned
+    /// url resolved (`ready`), a null one (`unavailable`), a thrown fetch
+    /// (`error`). Keyed to the open document's version: a response for
+    /// another version is a stale race and errors.
+    fn apply_model_source_core(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        let document = self.model.as_mut().ok_or_else(|| {
+            "a model source response arrived with no open model document".to_string()
+        })?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "the model source response is for a different file version (open {}, response {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let phase = match status.trim() {
+            "ready" => ModelPhase::Ready,
+            "unavailable" => ModelPhase::Unavailable,
+            "error" => ModelPhase::Error,
+            other => return Err(format!("unknown model source status: {other}")),
+        };
+        if document.phase == phase {
+            return Ok(0);
+        }
+        document.phase = phase;
+        Ok(1)
+    }
+
+    /// The portable core behind `bind_model_preview` (String errors): the
+    /// cad bind's guards — a non-blank asset id, positive finite raster
+    /// dimensions, and the open document's version key. A rebind replaces
+    /// the raster (a re-render's own asset).
+    fn bind_model_preview_core(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a model preview bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a model preview bind requires positive finite dimensions".to_string());
+        }
+        let document = self.model.as_mut().ok_or_else(|| {
+            "a model preview bind arrived with no open model document".to_string()
+        })?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "a model preview bind is for a different file version (open {}, bind {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let preview = ModelPreview {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+        };
+        if document.preview.as_ref() == Some(&preview) {
+            return Ok(0);
+        }
+        document.preview = Some(preview);
+        Ok(1)
+    }
+
+    /// The portable core behind `close_model` (a plain boolean). The
+    /// document's DATA stays published (the render-cache rule) so a producer
+    /// re-open shows the already bound raster.
+    fn close_model_core(&mut self) -> bool {
+        match &mut self.model {
+            Some(model) if model.open => {
+                model.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The open pane's full-bleed panel rect (the geometry that needs no
     /// measurement): desktop takes the main column beside the sidebar
     /// (the React split view), mobile the whole frame.
@@ -13156,6 +13660,46 @@ impl AppInteractions {
             )
         } else {
             (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open model pane's full-bleed panel rect (the cad lane's geometry,
+    /// read off the model document — both panes paint the same React
+    /// FileViewerContainer, so they share its chrome constants).
+    fn model_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let model = self.model.as_ref()?;
+        if !model.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        Some(if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
+            )
+        } else {
+            (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open model pane's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect and the Close
+    /// control (the row's rightmost action — the model viewer has no Save).
+    fn model_layout(&self) -> Option<ModelLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.model_panel_rect()?;
+        let _ = panel_h;
+        let action_y = panel_y + (CAD_HEADER_H - CAD_BUTTON_H) / 2.0;
+        let close = (
+            panel_x + panel_w - CAD_HEADER_INSET - CAD_CLOSE_W,
+            action_y,
+            CAD_CLOSE_W,
+            CAD_BUTTON_H,
+        );
+        Some(ModelLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            close,
         })
     }
 
@@ -13414,6 +13958,41 @@ impl AppInteractions {
         })
     }
 
+    /// The open pane's published geometry — the rendered-pixels proofs'
+    /// tap source: the panel rect, the thumbnails toggle, and the
+    /// current page's sheet box. Null while the pane is closed: a closed
+    /// pane has no geometry to tap, and a stale rect is worse than none.
+    fn pdf_layout_json(&mut self) -> Value {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return Value::Null;
+        };
+        let Some(layout) = self.pdf_layout() else {
+            return Value::Null;
+        };
+        let rect =
+            |r: (f64, f64, f64, f64)| json!({"x": r.0, "y": r.1, "width": r.2, "height": r.3});
+        // One stack walk for both answers (the same source the paint
+        // uses), rather than the two that `pdf_current_page` and
+        // `pdf_page_box` would each take on their own.
+        let (cards, _, max_scroll) = self.pdf_stack(panel);
+        let sheet_box =
+            current_page_in(&cards, panel, self.pdf_scroll, max_scroll).and_then(|page| {
+                let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, ..)| *p == page)?;
+                let (box_w, box_h) = self
+                    .pdf
+                    .as_ref()
+                    .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
+                    .map(page_box_dims)
+                    .unwrap_or(DEFAULT_PAGE_BOX);
+                Some(rect(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h)))
+            });
+        json!({
+            "panel": rect(layout.panel),
+            "thumbsToggle": rect(layout.thumbs_toggle),
+            "sheetBox": sheet_box,
+        })
+    }
+
     /// The open stack's page cards in frame coordinates
     /// `(page, x, y, w, h)`, scroll-applied and in page order, plus
     /// `(stack_height, max_scroll)`. The card width is the viewport's
@@ -13446,6 +14025,9 @@ impl AppInteractions {
                 .raster
                 .as_ref()
                 .map(|raster| raster.width / raster.height)
+                // The 2D viewer's drawing sheets: the card takes the
+                // drawing extents' aspect when no raster binds.
+                .or_else(|| page.sheet.map(|(width, height)| width / height))
                 .unwrap_or(PDF_PAGE_ASPECT);
             let height = card_w / aspect;
             cards.push((
@@ -13476,17 +14058,7 @@ impl AppInteractions {
     fn pdf_current_page(&mut self) -> Option<u64> {
         let panel = self.pdf_panel_rect()?;
         let (cards, _, max_scroll) = self.pdf_stack(panel);
-        let at_end = max_scroll > 0.0 && (self.pdf_scroll - max_scroll).abs() <= f64::EPSILON;
-        if at_end {
-            return cards.last().map(|(page, ..)| *page);
-        }
-        let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
-        cards
-            .iter()
-            .rev()
-            .find(|(_, _, y, ..)| *y <= viewport_top)
-            .or_else(|| cards.first())
-            .map(|(page, ..)| *page)
+        current_page_in(&cards, panel, self.pdf_scroll, max_scroll)
     }
 
     /// The portable core behind `scroll_pdf` (a plain boolean): the
@@ -14075,22 +14647,17 @@ impl AppInteractions {
 
     /// The page's raster box (the aspect-fit rect inside its card): the
     /// markup coordinates' frame anchor. A bound raster carries its own
-    /// aspect; an unanswered page keeps the letter card's.
+    /// aspect; a drawing sheet carries the extents'; an unanswered page
+    /// keeps the letter card's.
     fn pdf_page_box(&self, panel: (f64, f64, f64, f64), page: u64) -> Option<(f64, f64, f64, f64)> {
         let (cards, _, _) = self.pdf_stack(panel);
         let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, _, _, _, _)| *p == page)?;
-        let (box_w, box_h) = match self
+        let page_row = self
             .pdf
             .as_ref()
-            .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
-            .and_then(|p| p.raster.as_ref())
-        {
-            Some(raster) => (raster.width, raster.height),
-            None => (612.0, 792.0),
-        };
-        let scale = (cw / box_w).min(ch / box_h);
-        let (w, h) = (box_w * scale, box_h * scale);
-        Some((cx + (cw - w) / 2.0, cy + (ch - h) / 2.0, w, h))
+            .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page));
+        let (box_w, box_h) = page_row.map(page_box_dims).unwrap_or(DEFAULT_PAGE_BOX);
+        Some(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h))
     }
 
     /// The page card a frame point falls on, with its raster box.
@@ -15451,19 +16018,32 @@ impl AppInteractions {
     /// surface never throwing on a valid id; a non-viewable id would
     /// fetch file-info and fail at the viewer lane, so only the mimes
     /// React's own viewer routing matches dispatch: application/pdf the
-    /// PDF lane, CAD mimes (`application/acad`, `image/vnd.dxf` —
-    /// React's mimeInfo isCad) the CAD drawing lane.
+    /// 2D viewer, DXF (`image/vnd.dxf`) the same 2D viewer (Alec's Dec
+    /// 16 direction: one 2D viewer for PDF and DXF, not separate PDF and
+    /// CAD viewers), and the DWG mime (`application/acad`) the CAD
+    /// drawing pane (the embedded-preview lane V1 keeps).
     fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
         let mime = entry
             .mime_type
             .as_deref()
             .map(|mime| mime.trim().to_ascii_lowercase());
         match mime.as_deref() {
-            Some("application/pdf") => {
+            Some("application/pdf") | Some("image/vnd.dxf") => {
                 let _ = self.request_pdf_core(&entry.id);
             }
-            Some("application/acad") | Some("image/vnd.dxf") => {
+            Some("application/acad") => {
                 let _ = self.request_cad_core(&entry.id);
+            }
+            // 3D viewer parity (PG-05): only the formats the bridge can
+            // actually parse open the model lane — STL, OBJ, and
+            // glTF-binary. The rest of React's isModel set (FBX, PLY, 3MF,
+            // 3DS, USDZ, 3DM, VRML, Collada, glTF-JSON) stays on the
+            // existing path: the file page opens, no viewer mounts, and
+            // nothing claims support the parser does not have. BIM types
+            // are their own category with their own dedicated route and
+            // must not be swallowed here.
+            Some(mime) if model_mime_supported(mime) => {
+                let _ = self.request_model_core(&entry.id);
             }
             _ => {}
         }
@@ -18665,6 +19245,20 @@ impl AppInteractions {
         if self.misc_screen.is_some() {
             return self.misc_overlay_nodes();
         }
+        // 3D viewer parity (PG-05): the open model pane replaces the chat
+        // overlays wholesale (the cad pane's rule — the pane is the surface
+        // now). Painted BEFORE the cad pane for the same one-pane reason:
+        // the destinations-exclusive lifecycle keeps at most one open, so
+        // the order only matters for a frame mid-transition.
+        if let Some(layout) = self.model_layout() {
+            let model = self
+                .model
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
+            return model_overlay_nodes(&model, &layout);
+        }
+
         // CAD viewers parity: the open drawing pane replaces the chat
         // overlays wholesale (the pdf pane's rule — the pane is the
         // surface now, and the chat's transient overlays return when the
@@ -18858,6 +19452,16 @@ impl AppInteractions {
                 .clone();
             let panel = layout.panel;
             let (px, py, pw, ph) = layout.panel;
+            // The page rows indexed once per paint, not scanned per card:
+            // a linear `pages.iter().find()` inside the per-page loops is
+            // quadratic in the page count — the same shape the
+            // `pdf_page_box` hoist removed from the stack walk.
+            let page_index: std::collections::HashMap<u64, usize> = pdf
+                .pages
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (row.page, i))
+                .collect();
             // The pane surface: the React split pane's own
             // bg-background — full-bleed, square corners, no floating
             // shadow (the pane docks; it does not float).
@@ -18914,12 +19518,10 @@ impl AppInteractions {
                     PDF_THUMBS_RAIL_Z,
                 ));
                 let current = self.pdf_current_page();
-                let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
-                ordered.sort_by_key(|page| page.page);
                 let rows = self.pdf_thumb_rows(&layout);
                 for (page, mx, my, mw_, mh) in &rows {
                     let is_current = current == Some(*page);
-                    let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                    let page_data = page_index.get(page).map(|i| &pdf.pages[*i]);
                     let stroke = if is_current { COLOR_RING } else { COLOR_BORDER };
                     let stroke_w = if is_current { 2.0 } else { 1.0 };
                     nodes.push(rounded(
@@ -18945,16 +19547,38 @@ impl AppInteractions {
                             });
                         }
                         None => {
-                            nodes.push(centered_text(
-                                &format!("{page}"),
-                                *mx,
-                                *my,
-                                *mw_,
-                                *mh,
-                                11.0,
-                                COLOR_MUTED,
-                                PDF_THUMBS_MINI_Z + 1,
-                            ));
+                            // A drawing sheet's mini carries the
+                            // drawing's own ink at the rail's scale (a
+                            // small segment budget — the mini reads as
+                            // the sheet's shape); a raster-less pdf
+                            // page keeps its page label.
+                            let sheet = pdf.dxf.as_ref().and_then(|sheets| {
+                                sheets.get((*page - 1).min(sheets.len() as u64) as usize)
+                            });
+                            match sheet {
+                                Some(sheet) => {
+                                    let mini = crate::dxf::sheet_nodes(
+                                        sheet,
+                                        (*mx, *my, *mw_, *mh),
+                                        PDF_THUMBS_MINI_Z + 1,
+                                        FONT_FAMILY,
+                                        256,
+                                    );
+                                    nodes.extend(mini);
+                                }
+                                None => {
+                                    nodes.push(centered_text(
+                                        &format!("{page}"),
+                                        *mx,
+                                        *my,
+                                        *mw_,
+                                        *mh,
+                                        11.0,
+                                        COLOR_MUTED,
+                                        PDF_THUMBS_MINI_Z + 1,
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -19328,9 +19952,17 @@ impl AppInteractions {
             // stack position (the WebViewer continuous layout), the
             // canvas clipping what falls outside the frame. A
             // raster-bound page paints its raster aspect-fit into its
-            // card; until then the card carries the page's own status
-            // text.
+            // card; a 2D viewer's drawing sheet paints the drawing's
+            // real geometry (Alec's Dec 16 direction — the DXF side of
+            // the one 2D viewer); until then the card carries the
+            // page's own status text.
             let (cards, _, _) = self.pdf_stack(layout.panel);
+            // The stack is computed ONCE per paint; each page reads its own
+            // card from it. Resolving each sheet's box through
+            // `pdf_page_box` inside this loop rebuilt the whole stack
+            // (clone + sort of every page) per page, so one paint became
+            // quadratic in the page count on the pan/zoom hot path.
+            let dxf_sheets = pdf.dxf.clone();
             for (page, cx, cy, cw, ch) in &cards {
                 nodes.push(rounded(
                     *cx,
@@ -19343,7 +19975,7 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 2,
                 ));
-                let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                let page_data = page_index.get(page).map(|i| &pdf.pages[*i]);
                 match page_data.and_then(|candidate| candidate.raster.as_ref()) {
                     Some(raster) => {
                         let scale = (*cw / raster.width).min(*ch / raster.height);
@@ -19358,22 +19990,58 @@ impl AppInteractions {
                         });
                     }
                     None => {
-                        let label = match page_data.map(|candidate| candidate.status.as_str()) {
-                            Some("error") => page_data
-                                .and_then(|candidate| candidate.desc.clone())
-                                .unwrap_or_else(|| format!("Page {page} failed to render")),
-                            _ => format!("Page {page}"),
-                        };
-                        nodes.push(centered_text(
-                            &label,
-                            *cx,
-                            *cy,
-                            *cw,
-                            *ch,
-                            14.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 5,
-                        ));
+                        // The sheet's geometry: the document's DXF
+                        // content paints the page's own drawing (the
+                        // empty-viewport wound's fix); a sheet-less
+                        // status page keeps its status text. The box comes
+                        // from the card already in hand — the aspect-fit
+                        // rule `pdf_page_box` applies, without re-walking
+                        // the stack.
+                        let sheet = dxf_sheets.as_ref().and_then(|sheets| {
+                            sheets
+                                .get((*page - 1).min(sheets.len() as u64) as usize)
+                                .map(|sheet| {
+                                    (
+                                        fitted_box_in_card(
+                                            (*cx, *cy, *cw, *ch),
+                                            sheet.width,
+                                            sheet.height,
+                                        ),
+                                        sheet,
+                                    )
+                                })
+                        });
+                        match sheet {
+                            Some((box_, sheet)) => {
+                                nodes.extend(crate::dxf::sheet_nodes(
+                                    sheet,
+                                    box_,
+                                    Z_OVERLAY + 4,
+                                    FONT_FAMILY,
+                                    usize::MAX,
+                                ));
+                            }
+                            None => {
+                                let label = match page_data
+                                    .map(|candidate| candidate.status.as_str())
+                                {
+                                    Some("error") => page_data
+                                        .and_then(|candidate| candidate.desc.clone())
+                                        .unwrap_or_else(|| format!("Page {page} failed to render")),
+                                    _ => format!("Page {page}"),
+                                };
+                                nodes.push(centered_text(
+                                    &label,
+                                    *cx,
+                                    *cy,
+                                    *cw,
+                                    *ch,
+                                    14.0,
+                                    COLOR_MUTED,
+                                    Z_OVERLAY + 5,
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -19395,12 +20063,21 @@ impl AppInteractions {
                 let Some((bx, by, bw, bh)) = self.pdf_page_box(layout.panel, markup.page) else {
                     continue;
                 };
-                let page_pt_w = pdf
+                let page_row = pdf
                     .pages
                     .iter()
-                    .find(|candidate| candidate.page == markup.page)
+                    .find(|candidate| candidate.page == markup.page);
+                let page_pt_w = page_row
                     .and_then(|candidate| candidate.raster.as_ref())
                     .map(|raster| raster.width * 72.0 / raster.dpi)
+                    // A drawing sheet's "page width" is its drawing-unit
+                    // extent: the markup's pt width scales against the
+                    // sheet the way it scales against a pdf page.
+                    .or_else(|| {
+                        page_row
+                            .and_then(|candidate| candidate.sheet)
+                            .map(|(w, _)| w)
+                    })
                     .unwrap_or(612.0);
                 let px_per_pt = bw / page_pt_w;
                 let stroke_px = (markup.width * px_per_pt).max(1.0);
@@ -25265,6 +25942,64 @@ struct ErrorPageData {
     details_open: bool,
 }
 
+/// One /welcome/[step] login-rules domain badge (React's DomainBadge row:
+/// the domain and whether WorkOS reports it verified).
+#[derive(Clone, Debug)]
+struct WelcomeStepDomain {
+    domain: String,
+    verified: bool,
+}
+
+/// React's InviteMembersModal local state (the modal is the invite step's
+/// only child state; the shell keeps it beside the screen it belongs to).
+#[derive(Clone, Debug)]
+struct WelcomeInvite {
+    /// The controlled textarea's value (React's `emails`).
+    emails: String,
+    /// React's `role` (a membership role slug; 'member' is the default).
+    role: String,
+    /// The addresses the last Send rejected (React toasts and keeps the
+    /// modal open; the shell paints the same names).
+    invalid: Vec<String>,
+    /// React's Select open state (the role menu).
+    role_menu_open: bool,
+}
+
+impl WelcomeInvite {
+    fn new() -> WelcomeInvite {
+        WelcomeInvite {
+            emails: String::new(),
+            role: "member".to_string(),
+            invalid: Vec::new(),
+            role_menu_open: false,
+        }
+    }
+}
+
+/// The /welcome/[step] stepper's adopted page (the invoker's
+/// getWelcomeStepPageData shape: React's `currentStepId` plus the flags and
+/// step contents the page resolves before it renders the stepper).
+#[derive(Clone, Debug)]
+struct WelcomeStepData {
+    /// React's `currentStepId` (one of the four step ids).
+    step: String,
+    is_admin: bool,
+    setup_completed: bool,
+    /// The Business plan launches without SSO (React's `ssoIncluded`).
+    sso_included: bool,
+    /// The login-rules step's verified/pending domain badges.
+    domains: Vec<WelcomeStepDomain>,
+    /// The login-rules step's connected provider (type + whether active).
+    sso_provider: Option<(String, bool)>,
+    /// The connect step's per-user sign-in rows (integration slugs, in
+    /// React's map order).
+    integrations: Vec<String>,
+    /// The invite modal, while it is open.
+    invite: Option<WelcomeInvite>,
+    /// React's `<Stepper>` useTransition (`isCompleting`).
+    completing: bool,
+}
+
 /// The full-frame screen owner. The variants mirror React's routes;
 /// the data variants carry exactly what the invoker's page scans adopt.
 #[derive(Clone, Debug)]
@@ -25287,6 +26022,8 @@ enum MiscScreen {
         copy_index: usize,
     },
     Error(ErrorPageData),
+    /// React's `(welcome)/welcome/[step]` — the OnboardingStepper.
+    WelcomeStep(WelcomeStepData),
 }
 
 impl MiscScreen {
@@ -25303,6 +26040,7 @@ impl MiscScreen {
             MiscScreen::Setup => "setup",
             MiscScreen::NotFound { .. } => "not-found",
             MiscScreen::Error(_) => "error",
+            MiscScreen::WelcomeStep(_) => "welcome-step",
         }
     }
 }
@@ -25388,7 +26126,215 @@ const NOT_FOUND_COPY: [(&str, &str); 28] = [
 const WELCOME_TERMS_URL: &str = "https://www.nomic.ai/terms-of-service";
 const WELCOME_PRIVACY_URL: &str = "https://www.nomic.ai/privacy-policy";
 
+/// The welcome stepper's step ids (React's own arrays: the admin initial
+/// setup walks three steps, everyone else one).
+const WELCOME_STEP_ADMIN: [&str; 3] = ["login-rules", "invite-members", "integrations"];
+const WELCOME_STEP_CONNECT: [&str; 1] = ["connect-integrations"];
+
+/// The connect step's sign-in intro when a lone row carries no config
+/// override (React's `signInIntro` singular fallback, verbatim).
+const WELCOME_SIGN_IN_INTRO: &str = "Your admin has already connected this service to Nomic. Sign in with your own account so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account.";
+/// The plural variant (React's, verbatim — always this text for 2+ rows).
+const WELCOME_SIGN_IN_INTRO_PLURAL: &str = "Your admin has already connected these services to Nomic. Sign in with your own account for each one so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account.";
+/// The skip note under the rows (React's, verbatim).
+const WELCOME_SIGN_IN_SKIP: &str =
+    "You can skip this and sign in later from Settings → Integrations.";
+
+/// One integration config's sign-in copy (React's `IntegrationConfigs`
+/// `title` per slug). SharePoint is the only config carrying a
+/// `userSignIn.welcomeIntro` override, so it is the only row whose lone-list
+/// intro differs from the generic sentence; it is also the only config with
+/// an `accountName` (Microsoft).
+const WELCOME_INTEGRATION_TITLES: [(&str, &str); 14] = [
+    ("upload", "Direct Upload"),
+    ("google-drive", "Google Drive"),
+    ("sharepoint", "SharePoint"),
+    ("egnyte", "Egnyte"),
+    ("autodesk-construction-cloud", "Autodesk"),
+    ("fieldwire", "Fieldwire"),
+    ("bentley-projectwise", "Bentley ProjectWise"),
+    ("trimble-projectsight", "Trimble ProjectSight"),
+    ("procore", "Procore"),
+    ("aconex", "Oracle Aconex"),
+    ("microsoft-teams", "Microsoft Teams"),
+    ("outlook", "Outlook"),
+    ("gmail", "Gmail"),
+    ("dropbox", "Dropbox"),
+];
+
+/// SharePoint's `userSignIn` pair (the account's connect label + its
+/// lone-list intro).
+const WELCOME_SHAREPOINT_CONNECT_LABEL: &str = "Sign in with Microsoft";
+const WELCOME_SHAREPOINT_INTRO: &str = "Your admin has already connected SharePoint to Nomic. Sign in with your Microsoft account so Nomic shows you only what you already have access to. This doesn't add, move, or share any of your files.";
+const WELCOME_SHAREPOINT_DESCRIPTION: &str =
+    "Sign in with your Microsoft account so Nomic can match your SharePoint access.";
+
+/// One sign-in row's resolved copy (React's IntegrationCard in the
+/// `sign-in` presentation).
+struct WelcomeSignInRow<'a> {
+    /// React's `config.title` (the row's CardTitle).
+    title: &'a str,
+    /// React's `config.userSignIn?.description ?? "Sign in with your
+    /// <title> account."`.
+    description: String,
+    /// React's `config.userSignIn ? "Sign in with <accountName>" : "Sign in"`.
+    connect_label: &'static str,
+    /// The config's own `welcomeIntro`, when it declares one.
+    intro: Option<&'static str>,
+}
+
+/// Resolve one slug's row copy. A slug outside React's own config table
+/// renders the raw slug as its title (React's `asIntegrationSlug` falls back
+/// to the string itself, and the config lookup is then undefined).
+fn welcome_sign_in_row(slug: &str) -> WelcomeSignInRow<'_> {
+    let known = WELCOME_INTEGRATION_TITLES
+        .iter()
+        .find(|(row_slug, _)| *row_slug == slug);
+    let title = match known {
+        Some((_, title)) => *title,
+        None => slug,
+    };
+    if slug == "sharepoint" {
+        WelcomeSignInRow {
+            title,
+            description: WELCOME_SHAREPOINT_DESCRIPTION.to_string(),
+            connect_label: WELCOME_SHAREPOINT_CONNECT_LABEL,
+            intro: Some(WELCOME_SHAREPOINT_INTRO),
+        }
+    } else {
+        WelcomeSignInRow {
+            title,
+            description: format!("Sign in with your {title} account."),
+            connect_label: "Sign in",
+            intro: None,
+        }
+    }
+}
+
+/// Parses the bridge's welcome-step page payload into a stepper, or `None`
+/// when the served step belongs to a set React would 404 on.
+fn welcome_step_from_page(parsed: &Value) -> Option<WelcomeStepData> {
+    // React's page resolves its valid set from the same props and 404s an id
+    // outside it — the adopt refuses the same way, so an unserved step never
+    // opens a blank card.
+    let candidate = WelcomeStepData {
+        step: parsed["step"].as_str().unwrap_or_default().to_string(),
+        is_admin: parsed["isAdmin"].as_bool().unwrap_or(false),
+        setup_completed: parsed["setupCompleted"].as_bool().unwrap_or(false),
+        sso_included: parsed["ssoIncluded"].as_bool().unwrap_or(false),
+        domains: parsed["domains"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let domain = row["domain"].as_str().filter(|d| !d.is_empty())?;
+                        Some(WelcomeStepDomain {
+                            domain: domain.to_string(),
+                            verified: row["verified"].as_bool().unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        sso_provider: parsed["ssoProvider"].as_object().and_then(|provider| {
+            let kind = provider["type"].as_str().filter(|k| !k.is_empty())?;
+            Some((
+                kind.to_string(),
+                provider["active"].as_bool().unwrap_or(false),
+            ))
+        }),
+        integrations: parsed["integrations"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| row.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        invite: None,
+        completing: false,
+    };
+    candidate.index()?;
+    Some(candidate)
+}
+
+impl WelcomeStepData {
+    /// React's step set from the page's own props: a first-time admin
+    /// walks the three admin steps, everyone else the single connect step.
+    fn steps(&self) -> &'static [&'static str] {
+        if self.is_admin && !self.setup_completed {
+            &WELCOME_STEP_ADMIN
+        } else {
+            &WELCOME_STEP_CONNECT
+        }
+    }
+
+    /// React's `completeLabel`: Complete only for the initial admin setup
+    /// (the else-branch is the stepper's own 'Complete' default, but the
+    /// connect step passes 'Continue').
+    fn is_initial_setup(&self) -> bool {
+        self.is_admin && !self.setup_completed
+    }
+
+    /// The 0-based index of the current step inside the resolved set;
+    /// None when the page's step id is not in the set (React's validSteps
+    /// 404s, so the adopt never produces one — the -1 paint is the shell's
+    /// belt).
+    fn index(&self) -> Option<usize> {
+        self.steps().iter().position(|id| *id == self.step)
+    }
+
+    /// The current step's title (React's OnboardingStepper titles, with the
+    /// login-rules `ssoIncluded` ternary).
+    fn title(&self) -> &'static str {
+        match self.step.as_str() {
+            "login-rules" => {
+                if self.sso_included {
+                    "Set up login and SSO rules"
+                } else {
+                    "Set up login rules"
+                }
+            }
+            "invite-members" => "Invite users to your Nomic instance",
+            "integrations" => "Connect your data sources and applications to Nomic",
+            _ => "Sign in to your work accounts",
+        }
+    }
+}
+
 impl AppInteractions {
+    /// The welcome stepper's published state (React's OnboardingStepper +
+    /// Stepper locals): the current step with its 1-based counter, the
+    /// completing transition, and the invite modal's own fields. Null while
+    /// no stepper owns the frame.
+    fn welcome_step_state_json(&self) -> Value {
+        let Some(MiscScreen::WelcomeStep(data)) = &self.misc_screen else {
+            return Value::Null;
+        };
+        let invite = match &data.invite {
+            Some(invite) => json!({
+                "open": true,
+                "emails": invite.emails.clone(),
+                "role": invite.role.clone(),
+                "invalid": invite.invalid.clone(),
+                "roleMenuOpen": invite.role_menu_open,
+            }),
+            None => Value::Null,
+        };
+        json!({
+            "step": data.step.clone(),
+            // React's counter is 1-based; a step outside the resolved set
+            // publishes 0 (the shell never opens one — the adopt refuses).
+            "index": data.index().map(|index| index + 1).unwrap_or(0),
+            "total": data.steps().len(),
+            "completing": data.completing,
+            "initialSetup": data.is_initial_setup(),
+            "ssoIncluded": data.sso_included,
+            "title": data.title(),
+            "invite": invite,
+        })
+    }
+
     /// The full-frame page's own state object (the flat per-screen shape
     /// the bridge and the harnesses read).
     fn misc_state_json(&self) -> Value {
@@ -25467,6 +26413,13 @@ impl AppInteractions {
                 json["detailsOpen"] = Value::from(data.details_open);
                 json["timestamp"] = Value::from(data.timestamp.clone());
             }
+            MiscScreen::WelcomeStep(data) => {
+                json["step"] = Value::from(data.step.clone());
+                json["isAdmin"] = Value::from(data.is_admin);
+                json["setupCompleted"] = Value::from(data.setup_completed);
+                json["ssoIncluded"] = Value::from(data.sso_included);
+                json["completing"] = Value::from(data.completing);
+            }
         }
         json
     }
@@ -25517,6 +26470,17 @@ impl AppInteractions {
                 details: None,
                 timestamp: self.misc_iso_timestamp(),
                 details_open: true,
+            })),
+            "welcome-step" => Some(MiscScreen::WelcomeStep(WelcomeStepData {
+                step: WELCOME_STEP_ADMIN[0].to_string(),
+                is_admin: true,
+                setup_completed: false,
+                sso_included: false,
+                domains: Vec::new(),
+                sso_provider: None,
+                integrations: Vec::new(),
+                invite: None,
+                completing: false,
             })),
             _ => None,
         };
@@ -25685,6 +26649,10 @@ impl AppInteractions {
                 })
             }
             "setup" => MiscScreen::Setup,
+            "welcome-step" => match welcome_step_from_page(&parsed) {
+                Some(data) => MiscScreen::WelcomeStep(data),
+                None => return Ok(0),
+            },
             _ => return Ok(0),
         };
         self.misc_screen = Some(opened);
@@ -25718,6 +26686,58 @@ impl AppInteractions {
         }) = &mut self.misc_screen
         {
             *continue_loading = false;
+            return true;
+        }
+        false
+    }
+
+    /// Open React's `/welcome/[step]` stepper at one step (the welcome
+    /// card's hand-off — React's `getStepUrl` pushes `/welcome/<stepId>`,
+    /// so the card's Continue lands on the stepper and NOT on the
+    /// /onboarding hub). The step must sit in the set the page's own props
+    /// resolve (React's `validSteps` 404s otherwise), so an id the current
+    /// flags do not serve fails closed and no screen changes. True when the
+    /// stepper opened.
+    pub fn open_welcome_step_native(&mut self, step: &str) -> bool {
+        let mut candidate = WelcomeStepData {
+            step: step.trim().to_string(),
+            is_admin: false,
+            setup_completed: false,
+            sso_included: false,
+            domains: Vec::new(),
+            sso_provider: None,
+            integrations: Vec::new(),
+            invite: None,
+            completing: false,
+        };
+        // An existing stepper keeps its adopted props (the hand-off from a
+        // welcome card carries none), so the step set is resolved against
+        // them; a fresh open starts from the connect set, which is the
+        // only set every viewer is served.
+        if let Some(MiscScreen::WelcomeStep(current)) = &self.misc_screen {
+            candidate.is_admin = current.is_admin;
+            candidate.setup_completed = current.setup_completed;
+            candidate.sso_included = current.sso_included;
+            candidate.domains = current.domains.clone();
+            candidate.sso_provider = current.sso_provider.clone();
+            candidate.integrations = current.integrations.clone();
+        } else {
+            candidate.is_admin = true;
+            candidate.setup_completed = false;
+        }
+        if candidate.index().is_none() {
+            return false;
+        }
+        self.misc_screen = Some(MiscScreen::WelcomeStep(candidate));
+        self.clear_other_screens_for_misc();
+        true
+    }
+
+    /// The stepper's complete ack (React's `isCompleting` settles when the
+    /// onComplete transition ends). True when the open stepper took it.
+    pub fn ack_welcome_step_complete_native(&mut self) -> bool {
+        if let Some(MiscScreen::WelcomeStep(data)) = &mut self.misc_screen {
+            data.completing = false;
             return true;
         }
         false
@@ -25810,6 +26830,7 @@ impl AppInteractions {
             Some(MiscScreen::Setup) => self.setup_overlay_nodes(),
             Some(MiscScreen::NotFound { .. }) => self.not_found_overlay_nodes(),
             Some(MiscScreen::Error(_)) => self.error_overlay_nodes(),
+            Some(MiscScreen::WelcomeStep(_)) => self.welcome_step_paint().0,
             None => Vec::new(),
         }
     }
@@ -25827,6 +26848,7 @@ impl AppInteractions {
             Some(MiscScreen::Setup) => None,
             Some(MiscScreen::NotFound { .. }) => self.not_found_tap(x, y),
             Some(MiscScreen::Error(_)) => self.error_tap(x, y),
+            Some(MiscScreen::WelcomeStep(_)) => self.welcome_step_tap(x, y),
             None => None,
         }
     }
@@ -27825,6 +28847,1130 @@ impl AppInteractions {
     }
 }
 
+// ── Misc parity: the /welcome/[step] stepper ────────────────────────────────
+
+/// React's `Stepper` chrome (packages/components/src/ui/stepper.tsx): the
+/// `max-w-4xl` column and its Card, the `Step {n} of {m}` counter, the
+/// progress track, the `text-2xl` title, and the footer's Back/Continue pair.
+/// The content column's own geometry is the step body's (each step paints
+/// inside it).
+struct WelcomeStepLayout {
+    card: (f64, f64, f64, f64),
+    /// The content column's left edge and width (CardContent's p-6 inset).
+    inner_x: f64,
+    inner_w: f64,
+    /// The content's top and available height (between the header and the
+    /// footer).
+    content_y: f64,
+    content_h: f64,
+    /// The footer's Back and next rects.
+    back: (f64, f64, f64, f64),
+    next: (f64, f64, f64, f64),
+    /// The header's counter/progress/title rows.
+    counter_y: f64,
+    progress: (f64, f64, f64, f64),
+    title_y: f64,
+}
+
+/// The stepper's geometry from the frame (React's `max-w-4xl` = 896px and
+/// `h-[95vh]`, the CardHeader/Content/Footer stack, and the footer's
+/// `justify-between` pair).
+fn welcome_step_layout(frame: &FrameSpec) -> WelcomeStepLayout {
+    let card_w = 896.0_f64.min(frame.width - 112.0);
+    let card_h = (frame.height * 0.95).min(frame.height - 48.0);
+    let card_x = (frame.width - card_w) / 2.0;
+    let card_y = (frame.height - card_h) / 2.0;
+    let body_pad = 24.0;
+    let inner_x = card_x + body_pad;
+    let inner_w = card_w - body_pad * 2.0;
+    // The footer's row: the 32px buttons seated on the card's bottom inset.
+    let footer_h = 24.0 + MISC_BUTTON_H + 24.0;
+    let footer_y = card_y + card_h - footer_h;
+    let back = (inner_x, footer_y + 24.0, 88.0, MISC_BUTTON_H);
+    let next_w = 120.0;
+    let next = (
+        card_x + card_w - body_pad - next_w,
+        footer_y + 24.0,
+        next_w,
+        MISC_BUTTON_H,
+    );
+    let counter_y = card_y + 24.0;
+    let progress = (inner_x, counter_y + 24.0, inner_w, 8.0);
+    let title_y = counter_y + 24.0 + 8.0 + 24.0;
+    let content_y = title_y + 40.0 + 16.0;
+    let content_h = (footer_y - content_y).max(0.0);
+    WelcomeStepLayout {
+        card: (card_x, card_y, card_w, card_h),
+        inner_x,
+        inner_w,
+        content_y,
+        content_h,
+        back,
+        next,
+        counter_y,
+        progress,
+        title_y,
+    }
+}
+
+impl AppInteractions {
+    /// The open stepper's data, borrowed for the paint passes (the taps take
+    /// a clone first so the paint can run on a shared borrow).
+    fn welcome_step_data(&self) -> Option<WelcomeStepData> {
+        match &self.misc_screen {
+            Some(MiscScreen::WelcomeStep(data)) => Some(data.clone()),
+            _ => None,
+        }
+    }
+
+    /// React's `signInIntro`: the plural sentence for 2+ rows; for a lone
+    /// row, that row's own `userSignIn.welcomeIntro` when its config carries
+    /// one (SharePoint is the only config that does), else the generic
+    /// singular sentence.
+    fn welcome_sign_in_intro(integrations: &[String]) -> String {
+        if integrations.len() == 1 {
+            if let Some(intro) = welcome_sign_in_row(&integrations[0]).intro {
+                return intro.to_string();
+            }
+            return WELCOME_SIGN_IN_INTRO.to_string();
+        }
+        WELCOME_SIGN_IN_INTRO_PLURAL.to_string()
+    }
+
+    /// The stepper's whole-frame paint: React's Stepper chrome plus the
+    /// current step's body. Each body reports the taps it laid out.
+    #[allow(clippy::too_many_lines)]
+    fn welcome_step_paint(&mut self) -> (Vec<SceneNode>, MiscTapRects) {
+        let Some(data) = self.welcome_step_data() else {
+            return (Vec::new(), Vec::new());
+        };
+        let layout = welcome_step_layout(self.spec);
+        let (card_x, card_y, card_w, card_h) = layout.card;
+        let mut nodes = vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: self.spec.width,
+                height: self.spec.height,
+                color_rgba: COLOR_PAGE_BG,
+                z_index: MISC_Z,
+            },
+            // React's Card is `border-none shadow-none` on the page's own
+            // background, so the column reads as a bare stack.
+            rounded(
+                card_x,
+                card_y,
+                card_w,
+                card_h,
+                MISC_CARD_RADIUS,
+                COLOR_PAGE_BG,
+                Rgba(0, 0, 0, 0),
+                0.0,
+                MISC_Z + 1,
+            ),
+        ];
+        let mut taps: MiscTapRects = Vec::new();
+
+        // The header: the counter, the progress track, the title.
+        let index = data.index().unwrap_or(0);
+        let total = data.steps().len();
+        nodes.push(text_node(
+            &format!("Step {} of {}", index + 1, total),
+            layout.inner_x,
+            layout.counter_y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            None,
+        ));
+        let (px, py, pw, ph) = layout.progress;
+        nodes.push(rounded(
+            px,
+            py,
+            pw,
+            ph,
+            ph / 2.0,
+            COLOR_DISABLED_FILL,
+            Rgba(0, 0, 0, 0),
+            0.0,
+            MISC_Z + 2,
+        ));
+        // React's Progress value = ((index + 1) / length) * 100.
+        let filled = pw * ((index + 1) as f64 / total as f64);
+        if filled > 0.0 {
+            nodes.push(rounded(
+                px,
+                py,
+                filled,
+                ph,
+                ph / 2.0,
+                COLOR_PRIMARY,
+                Rgba(0, 0, 0, 0),
+                0.0,
+                MISC_Z + 3,
+            ));
+        }
+        nodes.push(text_node_weighted(
+            data.title(),
+            layout.inner_x,
+            layout.title_y,
+            24.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+            Some(layout.inner_w),
+            500,
+        ));
+
+        // The step's body.
+        match data.step.as_str() {
+            "login-rules" => {
+                self.login_rules_body(&data, &layout, &mut nodes, &mut taps);
+            }
+            "invite-members" => {
+                self.invite_members_body(&layout, &mut nodes, &mut taps);
+            }
+            "integrations" => {
+                self.integrations_body(&layout, &mut nodes, &mut taps);
+            }
+            _ => {
+                self.connect_integrations_body(&data, &layout, &mut nodes, &mut taps);
+            }
+        }
+
+        // The footer: Back (disabled on the first step and while
+        // completing) and the next action (a spinner while completing, the
+        // complete label on the last step, else Continue).
+        let back_variant = if index == 0 || data.completing {
+            MiscButtonVariant::Disabled
+        } else {
+            MiscButtonVariant::Outline
+        };
+        nodes.extend(misc_button_nodes(
+            "Back",
+            layout.back,
+            back_variant,
+            MISC_Z + 4,
+        ));
+        taps.push(("back".to_string(), layout.back));
+        let next_label = if data.completing {
+            "…"
+        } else if index + 1 == total {
+            if data.is_initial_setup() {
+                "Complete"
+            } else {
+                "Continue"
+            }
+        } else {
+            "Continue"
+        };
+        let next_variant = if data.completing {
+            MiscButtonVariant::Disabled
+        } else {
+            MiscButtonVariant::Default
+        };
+        nodes.extend(misc_button_nodes(
+            next_label,
+            layout.next,
+            next_variant,
+            MISC_Z + 4,
+        ));
+        taps.push(("next".to_string(), layout.next));
+
+        // The invite modal rides above the body (React's Dialog is a portal
+        // over the card; the chrome stays painted underneath).
+        if let Some(invite) = &data.invite {
+            self.invite_modal_paint(invite, &layout, &mut nodes, &mut taps);
+        }
+        (nodes, taps)
+    }
+
+    /// The verify-domain card: heading, the length-driven button label, and
+    /// each domain's badge (React's DomainBadge = the domain span plus the
+    /// CheckCircle/Info icon as separate children).
+    fn login_rules_domain_card(
+        &mut self,
+        data: &WelcomeStepData,
+        card: (f64, f64, f64, f64),
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        nodes.push(rounded(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            8.0,
+            COLOR_MUTED_WELL,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 3,
+        ));
+        nodes.push(text_node_weighted(
+            "Verify your domain",
+            card.0 + 16.0,
+            card.1 + 16.0,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 4,
+            None,
+            500,
+        ));
+        // The domain button's label follows verifiedDomains.length.
+        let domain_label = if data.domains.is_empty() {
+            "Verify domain"
+        } else {
+            "Add domain"
+        };
+        let domain_btn = (
+            card.0 + card.2 - 16.0 - 120.0,
+            card.1 + 12.0,
+            120.0,
+            MISC_BUTTON_H,
+        );
+        nodes.push(rounded(
+            domain_btn.0,
+            domain_btn.1,
+            domain_btn.2,
+            domain_btn.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 4,
+        ));
+        nodes.push(centered_text(
+            domain_label,
+            domain_btn.0,
+            domain_btn.1,
+            domain_btn.2,
+            domain_btn.3,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 5,
+        ));
+        taps.push(("verify-domain".to_string(), domain_btn));
+        let mut by = card.1 + 16.0 + MISC_BUTTON_H + 16.0;
+        for badge in &data.domains {
+            let badge_w = (badge.domain.len() as f64 * 8.0 + 44.0).min(card.2 - 32.0);
+            nodes.push(rounded(
+                card.0 + 16.0,
+                by,
+                badge_w,
+                24.0,
+                12.0,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 4,
+            ));
+            let domain_w = self.measure_width_at(&badge.domain, 14.0);
+            nodes.push(text_node(
+                &badge.domain,
+                card.0 + 24.0,
+                by + 4.0,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 5,
+                None,
+            ));
+            nodes.push(text_node(
+                if badge.verified { "✓" } else { "!" },
+                card.0 + 24.0 + domain_w + 8.0,
+                by + 4.0,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 5,
+                None,
+            ));
+            by += 30.0;
+        }
+    }
+
+    /// The SSO card beside the domain card: the provider button label follows
+    /// whether a provider exists, and the badge shows its type plus an
+    /// active/inactive glyph (React's Badge = the type paragraph + the icon).
+    fn login_rules_sso_card(
+        &mut self,
+        data: &WelcomeStepData,
+        card: (f64, f64, f64, f64),
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        nodes.push(rounded(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            8.0,
+            COLOR_MUTED_WELL,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 3,
+        ));
+        nodes.push(text_node_weighted(
+            "Connect SSO provider",
+            card.0 + 16.0,
+            card.1 + 16.0,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 4,
+            None,
+            500,
+        ));
+        let provider = data.sso_provider.as_ref();
+        let sso_label = if provider.is_some() {
+            "Edit provider settings"
+        } else {
+            "Connect provider"
+        };
+        let sso_btn = (
+            card.0 + card.2 - 16.0 - 150.0,
+            card.1 + 12.0,
+            150.0,
+            MISC_BUTTON_H,
+        );
+        nodes.push(rounded(
+            sso_btn.0,
+            sso_btn.1,
+            sso_btn.2,
+            sso_btn.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 4,
+        ));
+        nodes.push(centered_text(
+            sso_label,
+            sso_btn.0,
+            sso_btn.1,
+            sso_btn.2,
+            sso_btn.3,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 5,
+        ));
+        taps.push(("sso-portal".to_string(), sso_btn));
+        let Some((kind, active)) = provider else {
+            return;
+        };
+        let badge_y = card.1 + 16.0 + MISC_BUTTON_H + 16.0;
+        let badge_w = (kind.len() as f64 * 8.0 + 44.0).min(card.2 - 32.0);
+        nodes.push(rounded(
+            card.0 + 16.0,
+            badge_y,
+            badge_w,
+            24.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 4,
+        ));
+        let kind_w = self.measure_width_at(kind, 14.0);
+        nodes.push(text_node(
+            kind,
+            card.0 + 24.0,
+            badge_y + 4.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 5,
+            None,
+        ));
+        nodes.push(text_node(
+            if *active { "✓" } else { "!" },
+            card.0 + 24.0 + kind_w + 8.0,
+            badge_y + 4.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 5,
+            None,
+        ));
+    }
+
+    /// The login-rules body: React's OnboardSso (the heading and copy by
+    /// `ssoIncluded`, the verify-domain card with its badges, and the
+    /// conditional SSO-provider card).
+    fn login_rules_body(
+        &mut self,
+        data: &WelcomeStepData,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w;
+        let y = layout.content_y;
+        // The OnboardSso card's own border + p-4.
+        let card_h = (layout.content_h - 8.0).max(120.0);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            card_h,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 2,
+        ));
+        let pad = 16.0;
+        let sx = x + pad;
+        let sw = w - pad * 2.0;
+        let mut sy = y + pad;
+        nodes.push(text_node_weighted(
+            if data.sso_included {
+                "Enable single sign-on (SSO) for your team"
+            } else {
+                "Verify your company domain"
+            },
+            sx,
+            sy,
+            18.0,
+            COLOR_TEXT,
+            MISC_Z + 3,
+            Some(sw),
+            600,
+        ));
+        sy += 26.0;
+        let copy = if data.sso_included {
+            "To setup SSO, please verify your domain and connect your SSO provider. Once your SSO connection is active, your users will be required to sign in with SSO."
+        } else {
+            "Colleagues who sign up with your domain join this organization."
+        };
+        let copy_h = self.misc_wrapped_lines(copy, sw, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            copy,
+            sx,
+            sy,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 3,
+            Some(sw),
+        ));
+        sy += copy_h + 16.0;
+
+        // The two cards share the row (React's flex-1 pair).
+        let gap = 16.0;
+        let card_w = if data.sso_included {
+            (sw - gap) / 2.0
+        } else {
+            sw
+        };
+        let box_h = (card_h - (sy - y) - pad).max(96.0);
+        self.login_rules_domain_card(data, (sx, sy, card_w, box_h), nodes, taps);
+        if data.sso_included {
+            self.login_rules_sso_card(data, (sx + card_w + gap, sy, card_w, box_h), nodes, taps);
+        }
+    }
+
+    /// The invite-members body: React's trigger card (the paragraph and the
+    /// Invite teammates button) that opens the modal.
+    fn invite_members_body(
+        &mut self,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w.min(560.0);
+        let mut y = layout.content_y;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            112.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 2,
+        ));
+        nodes.push(text_node(
+            "Invite teammates to this instance organization.",
+            x + 16.0,
+            y + 16.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 3,
+            Some(w - 32.0),
+        ));
+        y += 16.0 + 20.0 + 12.0;
+        let button = (x + 16.0, y, 136.0, MISC_BUTTON_H);
+        nodes.extend(misc_button_nodes(
+            "Invite teammates",
+            button,
+            MiscButtonVariant::Default,
+            MISC_Z + 3,
+        ));
+        taps.push(("invite-open".to_string(), button));
+    }
+
+    /// The integrations body: React's `<GroupedIntegrations/>` is the admin
+    /// area's own component, so the shell paints the step's title (already in
+    /// the chrome) and a row that hands off to the shell's Admin →
+    /// Integrations surface rather than forking the grid.
+    fn integrations_body(
+        &mut self,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w.min(560.0);
+        let y = layout.content_y;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            96.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 2,
+        ));
+        nodes.push(text_node(
+            "Open Admin → Integrations to review and connect each data source.",
+            x + 16.0,
+            y + 16.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 3,
+            Some(w - 32.0),
+        ));
+        let button = (x + 16.0, y + 48.0, 168.0, MISC_BUTTON_H);
+        nodes.extend(misc_button_nodes(
+            "Open Integrations",
+            button,
+            MiscButtonVariant::Outline,
+            MISC_Z + 3,
+        ));
+        taps.push(("integrations-handoff".to_string(), button));
+    }
+
+    /// The connect-integrations body: React's signInIntro, one sign-in card
+    /// per integration, and the skip note.
+    fn connect_integrations_body(
+        &mut self,
+        data: &WelcomeStepData,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w;
+        let mut y = layout.content_y;
+        let intro = Self::welcome_sign_in_intro(&data.integrations);
+        let intro_h = self.misc_wrapped_lines(&intro, w, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            &intro,
+            x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            Some(w),
+        ));
+        y += intro_h + 16.0;
+        for slug in &data.integrations {
+            let row = welcome_sign_in_row(slug);
+            let row_h = 72.0;
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                row_h,
+                12.0,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 2,
+            ));
+            nodes.push(text_node_weighted(
+                row.title,
+                x + 16.0,
+                y + 12.0,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                Some(w - 200.0),
+                500,
+            ));
+            nodes.push(text_node(
+                &row.description,
+                x + 16.0,
+                y + 34.0,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 3,
+                Some(w - 200.0),
+            ));
+            let button = (x + w - 16.0 - 168.0, y + 20.0, 168.0, MISC_BUTTON_H);
+            nodes.push(rounded(
+                button.0,
+                button.1,
+                button.2,
+                button.3,
+                8.0,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 3,
+            ));
+            nodes.push(centered_text(
+                row.connect_label,
+                button.0,
+                button.1,
+                button.2,
+                button.3,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 4,
+            ));
+            // The whole card is the row's target (React's card carries the
+            // sign-in link).
+            taps.push((format!("integration:{slug}"), (x, y, w, row_h)));
+            y += row_h + 16.0;
+        }
+        nodes.push(text_node(
+            WELCOME_SIGN_IN_SKIP,
+            x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            Some(w),
+        ));
+    }
+
+    /// The modal's Role select: the current value on its trigger, and the two
+    /// options painted only while the menu is open (React mounts
+    /// SelectContent on open).
+    fn invite_modal_role_select(
+        invite: &WelcomeInvite,
+        x: f64,
+        y: f64,
+        width: f64,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        nodes.push(text_node(
+            "Role",
+            x,
+            y,
+            14.0,
+            COLOR_TEXT,
+            Z_DIALOG_BAND + 1,
+            None,
+        ));
+        let role_label = if invite.role == "admin" {
+            "Admin"
+        } else {
+            "Member"
+        };
+        let trigger = (x, y + 20.0, width.min(200.0), MISC_BUTTON_H);
+        nodes.push(rounded(
+            trigger.0,
+            trigger.1,
+            trigger.2,
+            trigger.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            Z_DIALOG_BAND + 1,
+        ));
+        nodes.push(text_node(
+            role_label,
+            trigger.0 + 10.0,
+            trigger.1 + 8.0,
+            14.0,
+            COLOR_TEXT,
+            Z_DIALOG_BAND + 2,
+            None,
+        ));
+        taps.push(("invite-role-trigger".to_string(), trigger));
+        if !invite.role_menu_open {
+            return;
+        }
+        let mut option_y = y + 20.0 + MISC_BUTTON_H + 8.0;
+        for option in ["member", "admin"] {
+            let label = if option == "admin" { "Admin" } else { "Member" };
+            let rect = (x, option_y, trigger.2, 28.0);
+            let active = invite.role == option;
+            nodes.push(rounded(
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                6.0,
+                if active {
+                    COLOR_MUTED_WELL
+                } else {
+                    COLOR_WHITE
+                },
+                COLOR_PAGE_BORDER,
+                0.5,
+                Z_DIALOG_BAND + 1,
+            ));
+            nodes.push(text_node(
+                label,
+                rect.0 + 10.0,
+                rect.1 + 6.0,
+                14.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                None,
+            ));
+            taps.push((format!("invite-role:{option}"), rect));
+            option_y += 28.0;
+        }
+    }
+
+    /// The modal's email field and, when Send rejected some addresses, the
+    /// invalid-address copy below it (React toasts and keeps the modal open).
+    /// Returns the y below the field or the error copy.
+    fn invite_modal_field(
+        &mut self,
+        invite: &WelcomeInvite,
+        x: f64,
+        y: f64,
+        width: f64,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) -> f64 {
+        // The textarea (React's rows={3}); the typed value is the draft the
+        // shell's insert_text owns while the modal is open.
+        let field = (x, y, width, 72.0);
+        nodes.push(rounded(
+            field.0,
+            field.1,
+            field.2,
+            field.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            Z_DIALOG_BAND + 1,
+        ));
+        let shown = if invite.emails.is_empty() {
+            "email1@example.com, email2@example.com"
+        } else {
+            invite.emails.as_str()
+        };
+        let color = if invite.emails.is_empty() {
+            COLOR_DISABLED_TEXT
+        } else {
+            COLOR_TEXT
+        };
+        nodes.push(text_node(
+            shown,
+            field.0 + 12.0,
+            field.1 + 12.0,
+            14.0,
+            color,
+            Z_DIALOG_BAND + 2,
+            Some(field.2 - 24.0),
+        ));
+        taps.push(("invite-field".to_string(), field));
+        let mut y = y + 72.0 + 12.0;
+        if invite.invalid.is_empty() {
+            return y;
+        }
+        let copy = format!(
+            "Please fix {} invalid email address{}: {}",
+            if invite.invalid.len() > 1 {
+                "these"
+            } else {
+                "this"
+            },
+            if invite.invalid.len() > 1 { "es" } else { "" },
+            invite.invalid.join(", ")
+        );
+        let invalid_h = self.misc_wrapped_lines(&copy, width, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            &copy,
+            x,
+            y,
+            14.0,
+            Rgba(180, 60, 40, 255),
+            Z_DIALOG_BAND + 2,
+            Some(width),
+        ));
+        y += invalid_h + 8.0;
+        y
+    }
+
+    /// React's InviteMembersModal (the Dialog over the stepper): the title,
+    /// the description, the textarea, the role select, and Cancel/Send.
+    fn invite_modal_paint(
+        &mut self,
+        invite: &WelcomeInvite,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let (_, card_y, card_w, card_h) = layout.card;
+        let modal_w = 448.0_f64.min(card_w - 48.0);
+        let modal_h = 360.0_f64.min(card_h - 48.0);
+        let modal_x = layout.card.0 + (card_w - modal_w) / 2.0;
+        let modal_y = card_y + (card_h - modal_h) / 2.0;
+        let z = Z_DIALOG_BAND;
+        nodes.push(rounded(
+            modal_x,
+            modal_y,
+            modal_w,
+            modal_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            z,
+        ));
+        let x = modal_x + 24.0;
+        let w = modal_w - 48.0;
+        let mut y = modal_y + 24.0;
+        nodes.push(text_node_weighted(
+            "Invite New Members",
+            x,
+            y,
+            18.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w),
+            600,
+        ));
+        y += 26.0;
+        let desc = "Enter email addresses separated by commas or newlines to invite multiple members at once.";
+        let desc_h = self.misc_wrapped_lines(desc, w, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            desc,
+            x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            z + 1,
+            Some(w),
+        ));
+        y += desc_h + 16.0;
+        nodes.push(text_node(
+            "Email addresses",
+            x,
+            y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+        ));
+        y += 20.0;
+        let y = self.invite_modal_field(invite, x, y, w, nodes, taps);
+        Self::invite_modal_role_select(invite, x, y, w, nodes, taps);
+        // Cancel / Send Invites (React's footer pair).
+        let footer_y = modal_y + modal_h - 24.0 - MISC_BUTTON_H;
+        let send = (
+            modal_x + modal_w - 24.0 - 120.0,
+            footer_y,
+            120.0,
+            MISC_BUTTON_H,
+        );
+        let cancel = (send.0 - 12.0 - 88.0, footer_y, 88.0, MISC_BUTTON_H);
+        nodes.extend(misc_button_nodes(
+            "Cancel",
+            cancel,
+            MiscButtonVariant::Outline,
+            z + 1,
+        ));
+        taps.push(("invite-cancel".to_string(), cancel));
+        nodes.extend(misc_button_nodes(
+            "Send Invites",
+            send,
+            MiscButtonVariant::Default,
+            z + 1,
+        ));
+        taps.push(("invite-send".to_string(), send));
+    }
+
+    /// The open stepper's invite modal, when one is showing (the keyboard's
+    /// owner while React's Dialog is open).
+    fn welcome_invite_mut(&mut self) -> Option<&mut WelcomeInvite> {
+        match &mut self.misc_screen {
+            Some(MiscScreen::WelcomeStep(data)) => data.invite.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// React's `handleInvite` (the modal's Send): split on `/[\s,]+/`, then
+    /// the empty and invalid-address gates that keep the modal open. A clean
+    /// commit closes the modal and publishes the one-shot observable the
+    /// bridge's `inviteMembers` observer reads.
+    fn commit_welcome_invite(&mut self) {
+        let Some(MiscScreen::WelcomeStep(mut data)) = self.misc_screen.take() else {
+            return;
+        };
+        let Some(mut invite) = data.invite.take() else {
+            return;
+        };
+        let emails: Vec<String> = invite
+            .emails
+            .split([' ', '\t', '\n', '\r', ','])
+            .filter(|address| !address.is_empty())
+            .map(str::to_string)
+            .collect();
+        if emails.is_empty() {
+            // React toasts and keeps the modal open.
+            data.invite = Some(invite);
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-empty".to_string();
+            return;
+        }
+        let invalid: Vec<String> = emails
+            .iter()
+            .filter(|address| !email_is_plausible(address))
+            .cloned()
+            .collect();
+        if !invalid.is_empty() {
+            invite.invalid = invalid;
+            data.invite = Some(invite);
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-invalid".to_string();
+            return;
+        }
+        let role = invite.role.clone();
+        // React clears the form and closes only when nothing failed.
+        data.invite = None;
+        self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+        self.welcome_step_invite_committed = Some((emails, role));
+        self.last_action = "welcome-step-invite-commit".to_string();
+    }
+
+    /// The stepper's tap routing (the modal's regions rank above the body's
+    /// while it is open — React's Dialog takes the pointer).
+    #[allow(clippy::too_many_lines)]
+    fn welcome_step_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (_, taps) = self.welcome_step_paint();
+        let mut hit = None;
+        // The LAST matching region wins: the modal's regions are pushed after
+        // the body's, so an overlap resolves to the top layer.
+        for (id, rect) in &taps {
+            if Self::rect_contains(*rect, x, y) {
+                hit = Some(id.clone());
+            }
+        }
+        let id = hit?;
+        let mut data = self.welcome_step_data()?;
+        if id == "back" {
+            let index = data.index()?;
+            if index == 0 || data.completing {
+                self.last_action = "welcome-step-back-disabled".to_string();
+                return Some(self.outcome(0));
+            }
+            let prev = data.steps()[index - 1].to_string();
+            data.step = prev.clone();
+            data.invite = None;
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = format!("welcome-step-back:{prev}");
+            return Some(self.outcome(1));
+        }
+        if id == "next" {
+            if data.completing {
+                self.last_action = "welcome-step-next-disabled".to_string();
+                return Some(self.outcome(0));
+            }
+            let index = data.index()?;
+            if index + 1 == data.steps().len() {
+                // React's handleNext on the last step: the onComplete
+                // transition (the spinner until the bridge's ack).
+                data.completing = true;
+                data.invite = None;
+                self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+                self.last_action = "welcome-step-complete".to_string();
+                return Some(self.outcome(1));
+            }
+            let next = data.steps()[index + 1].to_string();
+            data.step = next.clone();
+            data.invite = None;
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = format!("welcome-step-next:{next}");
+            return Some(self.outcome(1));
+        }
+        if id == "verify-domain" {
+            self.last_action = "welcome-step-verify-domain".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "sso-portal" {
+            self.last_action = "welcome-step-sso-portal".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "integrations-handoff" {
+            self.last_action = "welcome-step-integrations-handoff".to_string();
+            return Some(self.outcome(1));
+        }
+        if let Some(slug) = id.strip_prefix("integration:") {
+            self.last_action = format!("welcome-step-integration:{slug}");
+            return Some(self.outcome(1));
+        }
+        if id == "invite-open" {
+            data.invite = Some(WelcomeInvite::new());
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-open".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "invite-role-trigger" {
+            if let Some(invite) = data.invite.as_mut() {
+                invite.role_menu_open = !invite.role_menu_open;
+            }
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-role-menu".to_string();
+            return Some(self.outcome(1));
+        }
+        if let Some(role) = id.strip_prefix("invite-role:") {
+            if let Some(invite) = data.invite.as_mut() {
+                invite.role = role.to_string();
+                invite.role_menu_open = false;
+            }
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = format!("welcome-step-invite-role:{role}");
+            return Some(self.outcome(1));
+        }
+        if id == "invite-cancel" {
+            data.invite = None;
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-cancel".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "invite-send" {
+            self.commit_welcome_invite();
+            return Some(self.outcome(1));
+        }
+        if id == "invite-field" {
+            // React's autoFocus textarea: the field takes the keyboard (the
+            // shell's insert_text routes here while the modal is open).
+            self.last_action = "welcome-step-invite-focus".to_string();
+            return Some(self.outcome(1));
+        }
+        None
+    }
+}
+
+/// A plausible email for React's `z.email()` gate: one `@`, a non-empty local
+/// part, and a dotted domain with non-empty labels. Zod's parser accepts more
+/// than this, but the shell only needs the same decision on the addresses an
+/// invite list carries — a stricter shell gate would reject addresses React
+/// accepts, so the extra rules stay off.
+fn email_is_plausible(address: &str) -> bool {
+    let mut parts = address.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if local.is_empty() || domain.is_empty() || address.contains(char::is_whitespace) {
+        return false;
+    }
+    let mut labels = domain.split('.');
+    let count = labels.clone().count();
+    count >= 2 && labels.all(|label| !label.is_empty())
+}
+
 /// The org chooser's body kind (React's three content states).
 enum OrgBody {
     Memberships,
@@ -27870,6 +30016,55 @@ fn dev_count_text(number: f64) -> String {
     } else {
         format!("{number}")
     }
+}
+
+/// The letter page's box, the fallback for a page that publishes neither
+/// a raster nor a sheet extent.
+const DEFAULT_PAGE_BOX: (f64, f64) = (612.0, 792.0);
+
+/// A page's own box dimensions: its raster's, else its sheet's extent,
+/// else the letter default.
+fn page_box_dims(row: &RenderedPage) -> (f64, f64) {
+    match (row.raster.as_ref(), row.sheet) {
+        (Some(raster), _) => (raster.width, raster.height),
+        (None, Some((width, height))) => (width, height),
+        (None, None) => DEFAULT_PAGE_BOX,
+    }
+}
+
+/// The page currently in view (the WebViewer getCurrentPage analog): the
+/// last card whose top sits at or above the viewport's top edge — in the
+/// stack's gaps, the page scrolled just past — except at the stack's END,
+/// where the viewport cannot scroll further and the LAST page is the one
+/// in view. Pure over an already-computed stack, so callers that hold one
+/// do not walk it again.
+fn current_page_in(
+    cards: &[(u64, f64, f64, f64, f64)],
+    panel: (f64, f64, f64, f64),
+    scroll: f64,
+    max_scroll: f64,
+) -> Option<u64> {
+    let at_end = max_scroll > 0.0 && (scroll - max_scroll).abs() <= f64::EPSILON;
+    if at_end {
+        return cards.last().map(|(page, ..)| *page);
+    }
+    let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
+    cards
+        .iter()
+        .rev()
+        .find(|(_, _, y, ..)| *y <= viewport_top)
+        .or_else(|| cards.first())
+        .map(|(page, ..)| *page)
+}
+
+/// The aspect-fit box a box of `(box_w, box_h)` occupies when centered in
+/// a card (the WebViewer's own rule). Shared by the pane's tap source and
+/// its paint so a proof taps exactly where the page was drawn.
+fn fitted_box_in_card(card: (f64, f64, f64, f64), box_w: f64, box_h: f64) -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, ch) = card;
+    let scale = (cw / box_w).min(ch / box_h);
+    let (w, h) = (box_w * scale, box_h * scale);
+    (cx + (cw - w) / 2.0, cy + (ch - h) / 2.0, w, h)
 }
 
 // The node constructors mirror the scene fields one-to-one; packing them
@@ -28083,8 +30278,150 @@ fn centered_text(
         box_height_px: Some(h),
     }
 }
-// ── Phase 1 (PLT-4026): the data-layer helpers ──────────────────────────────
+// ── 3D viewer parity (PG-05): the model pane's paint ────────────────────────
 
+/// The open model pane's node set. The layout READS the React file viewer's
+/// container (the CAD lane's reads, shared chrome): a full-bleed white
+/// surface, a 36px header band (h-9, px-3) with the model's name as a 12px
+/// text-xs label at the left and the Close control at the right, then a
+/// full-bleed viewport beneath a pt-[35px] top inset. The viewport's content
+/// is the phase: the loader label, the mesh raster the bridge produced
+/// (aspect-fit and centered — the same fit rule as the pdf rasters), or the
+/// unavailable headline block.
+///
+/// The raster is a plain `Image` node. That is deliberately the whole point
+/// of the design: the composed frame carries no 3D node, so every D6 lane
+/// sees an identical document and the only lane-dependent step in the
+/// comparison is `present_scene` itself.
+fn model_overlay_nodes(model: &ModelDocument, layout: &ModelLayout) -> Vec<SceneNode> {
+    let mut nodes: Vec<SceneNode> = Vec::new();
+    let (px, py, pw, ph) = layout.panel;
+    // The pane surface: the React FileViewerContainer's own bg-background —
+    // full-bleed, square corners, no floating shadow (the pane docks).
+    nodes.push(SceneNode::Rect {
+        x: px,
+        y: py,
+        width: pw,
+        height: ph,
+        color_rgba: COLOR_WHITE,
+        z_index: Z_OVERLAY,
+    });
+    // The header band's border-b.
+    nodes.push(SceneNode::Rect {
+        x: px,
+        y: py + CAD_HEADER_H,
+        width: pw,
+        height: 1.0,
+        color_rgba: COLOR_BORDER,
+        z_index: Z_OVERLAY + 1,
+    });
+    // The name: the header's text-xs label at the left, truncating before
+    // the actions.
+    let name_max = (layout.close.0 - CAD_ACTION_GAP) - (px + CAD_HEADER_INSET) - CAD_HEADER_INSET;
+    nodes.push(text_node(
+        model.file_name.as_deref().unwrap_or("Model"),
+        px + CAD_HEADER_INSET,
+        py + (CAD_HEADER_H - 17.0) / 2.0,
+        12.0,
+        COLOR_TEXT,
+        Z_OVERLAY + 4,
+        Some(name_max),
+    ));
+    // The Close control: the row's rightmost action (the model viewer has
+    // no Save — the shell cannot edit a mesh).
+    {
+        let (bx, by, bw, bh) = layout.close;
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            Z_OVERLAY + 3,
+        ));
+        nodes.push(centered_text(
+            "Close",
+            bx,
+            by,
+            bw,
+            bh,
+            13.0,
+            COLOR_TEXT,
+            Z_OVERLAY + 4,
+        ));
+    }
+    let viewport = (px, py + CAD_VIEWPORT_TOP, pw, ph - CAD_VIEWPORT_TOP);
+    match model.phase {
+        ModelPhase::Loading => {
+            let (vx, vy, vw, vh) = viewport;
+            nodes.push(centered_text(
+                "Loading model…",
+                vx,
+                vy,
+                vw,
+                vh,
+                14.0,
+                COLOR_MUTED,
+                Z_OVERLAY + 5,
+            ));
+        }
+        ModelPhase::Ready => {
+            // The bridge's rasterized mesh, aspect-fit and centered in the
+            // viewport. A ready pane without a raster paints the empty
+            // viewport (the unsupported-sub-format case — reported).
+            if let Some(preview) = &model.preview {
+                let (vx, vy, vw, vh) = viewport;
+                let scale = (vw / preview.width).min(vh / preview.height);
+                let (dw, dh) = (preview.width * scale, preview.height * scale);
+                nodes.push(SceneNode::Image {
+                    image_id: preview.asset_id.clone(),
+                    x: vx + (vw - dw) / 2.0,
+                    y: vy + (vh - dh) / 2.0,
+                    width: dw,
+                    height: dh,
+                    z_index: Z_OVERLAY + 4,
+                });
+            }
+        }
+        ModelPhase::Unavailable | ModelPhase::Error => {
+            // React's load-state copy: the centered block — the icon (the
+            // documented glyph gap), the headline, and the state's sub copy.
+            let (vx, vy, vw, vh) = viewport;
+            let sub = match model.phase {
+                ModelPhase::Unavailable => "This model format cannot be previewed here.",
+                _ => "An unexpected error stopped us from opening this model.",
+            };
+            let block_h = 20.0 + 12.0 + 20.0;
+            let block_top = vy + (vh - block_h) / 2.0;
+            nodes.push(centered_text(
+                "This model is unavailable",
+                vx,
+                block_top,
+                vw,
+                20.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 5,
+            ));
+            nodes.push(centered_text(
+                sub,
+                vx,
+                block_top + 32.0,
+                vw,
+                20.0,
+                14.0,
+                COLOR_MUTED,
+                Z_OVERLAY + 5,
+            ));
+        }
+    }
+    nodes
+}
+
+// ── Phase 1 (PLT-4026): the data-layer helpers ──────────────────────────────
 /// One adopted v0 `list_agents` row, pre-subtitle.
 struct ParsedAgent {
     id: String,
@@ -28437,6 +30774,7 @@ fn parse_render_pages(json: &str) -> Result<Vec<RenderedPage>, String> {
             url,
             desc,
             raster: None,
+            sheet: None,
         });
     }
     Ok(pages)
@@ -37086,6 +39424,63 @@ struct CadRequest {
     file_id: String,
     seq: u64,
 }
+
+// 3D viewer parity (PG-05). React mounts a 3D viewer for a model file's
+// page (the drive file explorer's model branch: kind file + mimeInfo.isModel
+// + a latestFileVersionId). The shell's composed scene vocabulary carries no
+// 3D tier (luvatrix-scene's node enum has none by design), so the bridge
+// software-rasterizes the parsed mesh and the pane paints the result as an
+// Image node bound through the asset table — the same seam the CAD preview
+// proved. The phase enum is React's model viewer load state; "loading" until
+// a source adopt lands.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelPhase {
+    Loading,
+    Ready,
+    Unavailable,
+    Error,
+}
+
+impl ModelPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            ModelPhase::Loading => "loading",
+            ModelPhase::Ready => "ready",
+            ModelPhase::Unavailable => "unavailable",
+            ModelPhase::Error => "error",
+        }
+    }
+}
+
+/// One rasterized mesh bound to the open model: the asset-table entry and
+/// the raster's dimensions (the paint aspect-fits with them).
+#[derive(Clone, PartialEq)]
+struct ModelPreview {
+    asset_id: String,
+    width: f64,
+    height: f64,
+}
+
+/// The open model — the file the Drive surface named (fileId), the version
+/// the source lane keyed on, and the load phase. `open` is the data-driven
+/// surface state (the tag-detail pattern: the producer decides what to view;
+/// the data decides when the surface appears).
+#[derive(Clone)]
+struct ModelDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    open: bool,
+    phase: ModelPhase,
+    preview: Option<ModelPreview>,
+}
+
+/// The pending model request (the cadRequest seq pattern).
+struct ModelRequest {
+    file_id: String,
+    seq: u64,
+}
 /// The server's `capabilities.download` kinds (drive-next
 /// downloadCapabilitySchema): `allowed` = the stored original's bytes,
 /// `connect` = the viewer must connect the owning source first (offered
@@ -37318,6 +39713,17 @@ fn mime_category(mime: &str) -> Option<MimeCategory> {
     };
     Some(category)
 }
+/// The model formats the shell's bridge can actually parse and rasterize.
+/// React's `isModel` set is wider (FBX, PLY, 3MF, 3DS, USDZ, 3DM, VRML,
+/// Collada, glTF-JSON); those stay on the existing path rather than opening
+/// a pane that would report itself unavailable. Fail closed, honestly.
+fn model_mime_supported(mime: &str) -> bool {
+    matches!(
+        mime,
+        "model/stl" | "model/x-stl" | "model/obj" | "model/gltf-binary" | "model/glb"
+    )
+}
+
 /// Whether a type opens in a viewer (React's `isDisplayable`) or — like
 /// BIM models — is still openable through its dedicated route (React's
 /// `isFileContextReady`: openable OR BIM OR CAD).
