@@ -19787,7 +19787,7 @@ fn the_welcome_continue_hands_off_to_the_stepper_not_the_onboarding_hub() {
 }
 
 #[test]
-fn the_stepper_titles_follow_ssoIncluded_like_react() {
+fn the_stepper_titles_follow_sso_included_like_react() {
     // React: ssoIncluded ? 'Set up login and SSO rules' : 'Set up login
     // rules' — the Business plan launches without SSO.
     let mut d = desktop();
@@ -20058,12 +20058,30 @@ fn an_invalid_invite_keeps_the_modal_and_names_the_bad_emails() {
         "nothing commits while an address is invalid"
     );
 
-    // The role picker changes the committed role (React's Member/Admin).
+    // The role picker changes the committed role (React's Select: the
+    // trigger opens the menu, then the option commits — the options do not
+    // paint until it opens).
     let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
-    let (role_x, role_y) = find_text_center(&nodes, "Admin").expect("the role picker paints");
+    assert!(
+        find_text_center(&nodes, "Admin").is_none(),
+        "the Select's options stay unmounted until the trigger opens the menu"
+    );
+    let (trigger_x, trigger_y) =
+        find_text_center(&nodes, "Member").expect("the role trigger paints");
+    assert_eq!(
+        d.tap(trigger_x, trigger_y).last_action(),
+        "welcome-step-invite-role-menu"
+    );
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (role_x, role_y) = find_text_center(&nodes, "Admin").expect("the option paints once open");
     assert_eq!(
         d.tap(role_x, role_y).last_action(),
         "welcome-step-invite-role:admin"
+    );
+    assert_eq!(
+        state(&mut d)["welcomeStep"]["invite"]["role"],
+        "admin",
+        "the picker's selection rides the modal"
     );
     // Cancel closes without committing.
     let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
@@ -20077,7 +20095,12 @@ fn an_invalid_invite_keeps_the_modal_and_names_the_bad_emails() {
 
 #[test]
 fn the_connect_step_lists_the_sign_in_rows_and_the_skip_note() {
-    // React's signInIntro: singular for one integration, plural otherwise.
+    // React's signInIntro: singular for one integration, plural otherwise —
+    // and a singular list prefers that integration's own
+    // `userSignIn.welcomeIntro` when its config carries one. SharePoint is
+    // the only config with the override, so its lone row paints the
+    // SharePoint/Microsoft copy; Egnyte alone falls back to the generic
+    // sentence (the override is absent from its config).
     let mut d = desktop();
     register_test_font(&mut d);
     d.apply_misc_page_data_native(
@@ -20089,10 +20112,10 @@ fn the_connect_step_lists_the_sign_in_rows_and_the_skip_note() {
     assert!(
         find_text_center(
             &nodes,
-            "Your admin has already connected this service to Nomic. Sign in with your own account so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account."
+            "Your admin has already connected SharePoint to Nomic. Sign in with your Microsoft account so Nomic shows you only what you already have access to. This doesn't add, move, or share any of your files."
         )
         .is_some(),
-        "the singular intro paints"
+        "the single row's own welcomeIntro paints (React's per-integration override)"
     );
     assert!(
         find_text_center(&nodes, "SharePoint").is_some(),
@@ -20110,6 +20133,29 @@ fn the_connect_step_lists_the_sign_in_rows_and_the_skip_note() {
     assert_eq!(
         d.tap(row_x, row_y).last_action(),
         "welcome-step-integration:sharepoint"
+    );
+
+    // Egnyte alone: no `userSignIn.welcomeIntro` override, so the generic
+    // singular sentence stands.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"connect-integrations","isAdmin":false,"integrations":["egnyte"]}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(
+            &nodes,
+            "Your admin has already connected this service to Nomic. Sign in with your own account so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account."
+        )
+        .is_some(),
+        "the generic singular intro paints when the config carries no override"
+    );
+    assert!(
+        find_text_center(&nodes, "Egnyte").is_some(),
+        "the Egnyte row paints"
     );
 
     // Two or more: the plural intro.
