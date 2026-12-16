@@ -22231,9 +22231,8 @@ impl AppInteractions {
         // rides React's muted-foreground ink otherwise.
         // Projects second pass: the filters trigger beside the search
         // input (React's toolbar row) — an outline button with the
-        // "Filters" label and the active dot when a filter is set. The
-        // funnel glyph is NOT in the icon register (reported): the label
-        // is the documented interim.
+        // funnel glyph (px-3), the "Filters" label after React's gap-1.5,
+        // and the active dot (gap-1.5 + ml-1) when a filter is set.
         if projects_list_owns {
             let (tx, ty, tw, th) = PROJECTS_FILTER_TRIGGER;
             nodes.push(rounded(
@@ -22247,18 +22246,26 @@ impl AppInteractions {
                 1.0,
                 Z_OVERLAY + 44,
             ));
+            nodes.push(SceneNode::Image {
+                image_id: "icon-funnel".to_string(),
+                x: tx + 12.0,
+                y: ty + (th - 16.0) / 2.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 45,
+            });
             nodes.push(text_node(
                 "Filters",
-                tx + 16.0,
+                tx + 34.0,
                 ty + 10.0,
                 14.0,
                 COLOR_TEXT,
                 Z_OVERLAY + 45,
-                Some(tw - 24.0),
+                Some(tw - 46.0),
             ));
             if self.projects_has_active_filters() {
                 nodes.push(SceneNode::Circle {
-                    cx: tx + 16.0 + self.measure_width("Filters") + 8.0,
+                    cx: tx + 34.0 + self.measure_width("Filters") + 13.0,
                     cy: ty + th / 2.0,
                     radius: 3.0,
                     fill_rgba: COLOR_PRIMARY,
@@ -22357,6 +22364,16 @@ impl AppInteractions {
                 Z_OVERLAY + 53,
                 Some(sw2 - 40.0),
             ));
+            // The SelectTrigger's CaretDownIcon (size-4 opacity-50) at the
+            // trigger's px-3 right edge.
+            nodes.push(SceneNode::Image {
+                image_id: "icon-caret-down-faint".to_string(),
+                x: sx2 + sw2 - 28.0,
+                y: sy2 + (sh2 - 16.0) / 2.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 53,
+            });
             nodes.push(text_node(
                 "Created on",
                 dx + 16.0,
@@ -22404,6 +22421,15 @@ impl AppInteractions {
                     Some(diw - 48.0),
                 ));
             }
+            // The input's CalendarIcon (absolute right-3, muted).
+            nodes.push(SceneNode::Image {
+                image_id: "icon-calendar-muted".to_string(),
+                x: dix + diw - 28.0,
+                y: diy + (dih - 16.0) / 2.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 53,
+            });
             if self.projects_has_active_filters() {
                 let (cx, cy, cw, ch) = PROJECTS_CLEAR_BUTTON;
                 nodes.push(rounded(
@@ -22757,6 +22783,32 @@ impl AppInteractions {
                     Z_OVERLAY + 43,
                     Some(bw - 48.0),
                 ));
+                // React's StackIcon tile (p-3 rounded-md border bg-surface,
+                // the w-5 h-5 text-primary glyph) centered mb-6 above the
+                // woven headline.
+                if let SceneNode::Text { y: headline_y, .. } = donor {
+                    let tile_x = bx + bw / 2.0 - 22.0;
+                    let tile_y = headline_y - 24.0 - 44.0;
+                    nodes.push(rounded(
+                        tile_x,
+                        tile_y,
+                        44.0,
+                        44.0,
+                        8.0,
+                        COLOR_WHITE,
+                        Rgba(225, 225, 225, 255),
+                        1.0,
+                        Z_OVERLAY + 41,
+                    ));
+                    nodes.push(SceneNode::Image {
+                        image_id: "icon-stack-primary".to_string(),
+                        x: tile_x + 12.0,
+                        y: tile_y + 12.0,
+                        width: 20.0,
+                        height: 20.0,
+                        z_index: Z_OVERLAY + 42,
+                    });
+                }
             }
         }
 
@@ -38916,6 +38968,16 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-headset",
     "icon-question",
     "icon-user-minus",
+    // The chrome's remaining stand-ins (@phosphor-icons/core 2.1.1; a
+    // color suffix names the baked ink when it is not the foreground:
+    // -muted #a3a39a, -faint #c0c2c1 (the select caret's 50%-opacity
+    // muted), -primary #699a89, -white, -success #48816d, -warning
+    // #a16207). Projects: the filters trigger, the drawer's fields, the
+    // empty hero's tile.
+    "icon-funnel",
+    "icon-calendar-muted",
+    "icon-caret-down-faint",
+    "icon-stack-primary",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
