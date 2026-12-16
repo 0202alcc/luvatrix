@@ -2815,17 +2815,17 @@ def test_data_bridge_carries_the_parse_lanes():
         r"catch \(error\) \{\s*\n\s*if \(", bridge
     ) or "console.warn(`parse failed" in bridge, "the parse lane fails soft"
 
-
 def test_interaction_glue_focus_branches_own_their_bodies():
     """The seam gate (the Codes worker's wound class): every focus
     branch in the interaction glue owns its own body — a branch's lines
     never drift into the next branch's tail (the ladder's interleaving
     stranded the search-dialog branch's body inside the pdf-edit
-    branch's tail, where the parse lane's own insertion then inherited
-    it; the branch shipped with an empty body while its lines acted on
-    the wrong context). The gate pins the branch structure: the
-    search-dialog branch carries its input lines, and the
-    searchDialog/query read appears exactly once — inside it."""
+    branch's tail, where the branch shipped with an empty body while
+    its lines acted on the wrong context). The gate pins the branch
+    structure: the search-dialog branch carries its input lines, and
+    the searchDialog/query read appears exactly once — inside it. The
+    parse-edit assertions restore with the Parse PR's own lanes (the
+    partial pick carries the glue repair, not the parse state)."""
     glue = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
     ).read_text(encoding="utf-8")
@@ -2924,6 +2924,127 @@ def test_pointer_wiring_ships_the_drag_model_hooks():
     ):
         assert marker in source, f"the shipped glue lacks {marker}"
 
+
+def test_every_bridge_dial_is_a_wasm_export():
+    """The broad seam gate: every method the shipped bridge and glue dial
+    on ``interactions.`` must be exported by the generated wasm glue — the
+    glue exports only ``#[wasm_bindgen]`` impl blocks' methods, so a dial
+    whose implementation sits in a plain impl block throws (swallowed) at
+    runtime and the surface silently never adopts, with every test green
+    (the ladder's Move hand-off wound: begin_session_move and
+    fill_move_session_uploads shipped in a plain block and the
+    delete-flow's move hand-off could never run; the #453 drag trio
+    shipped the same way).
+
+    The gate binds the source's structure with a string/comment-aware
+    brace walk and reads EVERY ``#[wasm_bindgen] impl AppInteractions``
+    block, not just the first: the file carries several such blocks, and
+    a first-block-only walk reports exported dials as missing (the
+    search/palette lanes live in a later block).
+
+    Kept separate from the CAD lane's scoped gate of the same class so
+    both survive a merge: this one covers the whole dialled surface."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    # The dials live in BOTH shipped JS files: the data bridge's lanes
+    # and the interaction glue's keyboard/blur/Escape routing. The
+    # glue's search dials (move_search_cursor, dismiss_search_suggestions,
+    # cancel_search_capture) were the seam gate's second catch — the
+    # bridge-only scan missed them.
+    dialed = set()
+    for js in (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js",
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js",
+    ):
+        dialed.update(re.findall(r"interactions\.(\w+)\(", js.read_text(encoding="utf-8")))
+    dialed = sorted(dialed)
+    assert dialed, "the bridge dials the interactions surface"
+
+    def skip_atom(src: str, i: int, n: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``i`` — None when ``src[i]`` is none of them (structure)."""
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", i)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = i - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : i]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', i + 1)
+                    return n if end < 0 else end + 2
+                j = i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    n = len(src)
+    spans = []
+    cursor = 0
+    while True:
+        at = src.find(marker, cursor)
+        if at < 0:
+            break
+        start = at + len(marker)
+        i = start
+        depth = 1
+        while i < n and depth > 0:
+            atom = skip_atom(src, i, n)
+            if atom is not None:
+                i = atom
+                continue
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+            i += 1
+        spans.append(src[start : i - 1])
+        cursor = i
+    assert spans, "the interactions source carries a #[wasm_bindgen] impl"
+    # Every wasm block contributes exports: the glue exports methods from all
+    # of them, so the dialled surface is the union of their spans.
+    span = "\n".join(spans)
+    missing = [name for name in dialed if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, (
+        "the bridge dials methods the generated glue never exports "
+        f"(they sit outside every #[wasm_bindgen] impl): {missing}"
+    )
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
 @pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")

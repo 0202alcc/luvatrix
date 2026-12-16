@@ -4530,22 +4530,8 @@ impl AppInteractions {
         // Drive slice 7: the list-level create capture owns Enter the same
         // way — the commit (an empty draft cancels), the one-shot
         // observable carrying the viewed folder as the parent.
-        self.drive_create_committed.take();
-        if let Some(draft) = self.drive_create_draft.take() {
-            let name = draft.trim().to_string();
-            self.focus = false;
-            if name.is_empty() {
-                self.last_action = "drive-create-cancel".to_string();
-                return self.outcome(1);
-            }
-            let parent = self
-                .drive_target
-                .as_ref()
-                .map(|target| target.id.clone())
-                .unwrap_or_default();
-            self.drive_create_committed = Some((parent, name));
-            self.last_action = "drive-create-commit".to_string();
-            return self.outcome(1);
+        if self.drive_create_draft.is_some() {
+            return self.commit_drive_create();
         }
         // Drive slice 3: the share panel's invite capture owns Enter the
         // same way — the commit (an empty draft cancels), the one-shot
@@ -4727,8 +4713,10 @@ impl AppInteractions {
             self.last_action = "search-row-menu-close".to_string();
             return self.outcome(1);
         }
-        if self.search_screen && self.spec.name == "desktop" && y >= SEARCH_ROWS_TOP {
-            let row = ((y - SEARCH_ROWS_TOP) / SEARCH_ROW_PITCH).floor() as usize;
+        let search_shift = self.search_content_shift();
+        if self.search_screen && self.spec.name == "desktop" && y >= SEARCH_ROWS_TOP + search_shift
+        {
+            let row = ((y - SEARCH_ROWS_TOP - search_shift) / SEARCH_ROW_PITCH).floor() as usize;
             if row < self.search_rows.len() && !self.search_row_menu_options_for(row).is_empty() {
                 self.search_row_menu = Some(SearchRowMenu {
                     file_id: self.search_rows[row].id.clone(),
@@ -6564,7 +6552,15 @@ impl AppInteractions {
             },
             "driveCreateCommitted": match &self.drive_create_committed {
                 Some((parent, name)) => json!({
-                    "parentId": parent,
+                    // The empty parent = the drive root (the /search
+                    // band's dialog passes no parent — React's rule);
+                    // it publishes as null so the bridge dials
+                    // createFolder(null, name).
+                    "parentId": if parent.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::from(parent.clone())
+                    },
                     "name": name,
                 }),
                 None => Value::Null,
@@ -7848,86 +7844,12 @@ impl AppInteractions {
         }
     }
 
-    /// The bridge reports the pipeline's phase (the React ViewerStatus
-    /// analog): loading (a fetch in flight), ready (the pages adopted),
-    /// failed (the resolve or the render failed). An unknown value never
-    /// enters the state.
-    pub fn set_pdf_load_state(&mut self, state: String) {
-        if !matches!(state.as_str(), "loading" | "ready" | "failed") {
-            return;
-        }
-        if let Some(pdf) = self.pdf.as_mut() {
-            pdf.load_state = state;
-        }
-    }
-
-    /// The glue's fullscreenchange listener sets the pane's fullscreen
-    /// state (the React pressed-look source; the harnesses observe it).
-    pub fn set_pdf_fullscreen(&mut self, fullscreen: bool) {
-        if self.pdf_fullscreen != fullscreen {
-            self.pdf_fullscreen = fullscreen;
-        }
-    }
-
-    /// The Escape path over the pane's overlays (the glue's Escape
-    /// chain's first pdf branch): the shortcuts dialog first, then the
-    /// tools menu; nothing open is a no-op (the React dialogs' Escape
-    /// rules).
-    pub fn pdf_close_overlay(&mut self) -> TapOutcome {
-        if self.pdf_close_overlay_core() {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// The wheel over the open tools menu (the React dropdown's
-    /// overflow-y-auto); a closed menu never scrolls.
-    pub fn pdf_menu_scroll(&mut self, dy: f64) -> TapOutcome {
-        if self.pdf_menu_scroll_core(dy) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
     /// Choose the pane's active tool (the pill's taps, the menu's rows,
     /// and the hotkey lane's shared core): a MarkupTool id sets the
     /// markup tool; `select`/`pan` take the pointer mode; unknown ids
     /// are blocked dispatches.
     pub fn pdf_tool(&mut self, tool: String) -> TapOutcome {
         if self.pdf_tool_core(&tool) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// Begin a markup draw (the glue's pointerdown with a markup tool
-    /// active); a press off every page card or on the pane's chrome is
-    /// not a draw.
-    pub fn pdf_markup_begin(&mut self, x: f64, y: f64) -> TapOutcome {
-        if self.pdf_markup_begin_core(x, y) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// Extend the in-flight draw (the glue's pointermove); no draw in
-    /// flight is a blocked dispatch.
-    pub fn pdf_markup_extend(&mut self, x: f64, y: f64) -> TapOutcome {
-        if self.pdf_markup_extend_core(x, y) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// End the in-flight draw (the glue's pointerup), placing the
-    /// markup; a zero-span drag-tool draw cancels.
-    pub fn pdf_markup_end(&mut self) -> TapOutcome {
-        if self.pdf_markup_end_core() {
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -7997,15 +7919,6 @@ impl AppInteractions {
         }
     }
 
-    /// Delete the selected markup (WebViewer's own Delete key).
-    pub fn pdf_delete_selected(&mut self) -> TapOutcome {
-        if self.pdf_delete_selected_core() {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
     /// Adopt one page comparison (the citation lane's producer shape —
     /// the React `PageComparison`): the overlay loads alongside the
     /// base, the palette opens with the React view's defaults. A
@@ -8053,36 +7966,6 @@ impl AppInteractions {
         }
     }
 
-    /// The bridge reports the overlay's phase (the React
-    /// PageComparisonStatus): loading (a fetch in flight), ready (the
-    /// raster bound), error (the render failed). An unknown value never
-    /// enters the state.
-    pub fn set_pdf_comparison_status(&mut self, status: String) {
-        if !matches!(status.as_str(), "loading" | "ready" | "error") {
-            return;
-        }
-        if let Some(comparison) = self.pdf_comparison.as_mut() {
-            comparison.status = status;
-        }
-    }
-
-    /// The loading sheet's sweep tick (the glue's interval while a
-    /// loader shows; the caret-blink's pattern).
-    pub fn pdf_loader_tick(&mut self) -> TapOutcome {
-        if self.pdf_loader_tick_core() {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// The download flight's busy flag (the React exporting ||
-    /// isDownloading): the glue sets it around its route fetch; the
-    /// busy control paints the spinner and absorbs its taps.
-    pub fn set_pdf_download_busy(&mut self, busy: bool) {
-        self.pdf_download_busy = busy;
-    }
-
     /// End the comparison (the palette's close; the React onExit).
     pub fn pdf_comparison_exit(&mut self) -> TapOutcome {
         if self.pdf_comparison.is_some() {
@@ -8104,35 +7987,6 @@ impl AppInteractions {
         }
     }
 
-    /// Scroll the open pane's page stack (the glue's wheel lane). A
-    /// closed or absent pane never scrolls; the offset clamps to the
-    /// stack's extent.
-    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
-        if self.scroll_pdf_core(dy) {
-            self.last_action = "pdf-scroll".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// Resize the thumbnails rail (the glue's divider-drag lane — the
-    /// React Resizer). The width clamps to [64, 240]; a closed rail
-    /// never resizes.
-    pub fn pdf_thumbs_resize(&mut self, dx: f64) -> TapOutcome {
-        if !self.pdf_thumbs_open {
-            return self.outcome(0);
-        }
-        let next = (self.pdf_thumbs_width + dx).clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX);
-        let changed = (next - self.pdf_thumbs_width).abs() > f64::EPSILON;
-        if changed {
-            self.pdf_thumbs_width = next;
-            self.last_action = "pdf-thumbs-resize".to_string();
-            return self.outcome(1);
-        }
-        self.outcome(0)
-    }
-
     /// The dev page's wheel scroll (React's document scroll): clamped
     /// at the content's bottom and at the top; true when the offset
     /// changed (the glue re-presents only then).
@@ -8150,40 +8004,6 @@ impl AppInteractions {
         }
         changed
     }
-
-    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
-    /// the WebViewer pan over a zoomed document). A pane whose cards fit
-    /// (no overflow) never pans.
-    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
-        if self.scroll_pdf_x_core(dx) {
-            self.last_action = "pdf-pan".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// The glue's deferred-jump lane: once a fetch-more window lands, the
-    /// glue completes a step's pending intent by jumping to the now-
-    /// answered page. The page must be a whole 1-based number — anything
-    /// else is a blocked dispatch (observable, the view never moves).
-    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
-        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
-            self.last_action = "pdf-page-blocked".to_string();
-            return self.outcome(0);
-        }
-        let page = page as u64;
-        let before = self.pdf_scroll;
-        self.pdf_go_to_page_core(page);
-        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
-        if moved {
-            self.last_action = format!("pdf-page:{page}");
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
     /// Bind one decoded page raster (the bridge's asset-table entry) to
     /// its page: the paint emits the asset's image node, aspect-fit into
     /// the page card, and the placeholder yields. A bind for another
@@ -8591,6 +8411,275 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Adopt the typeahead's hits (React's suggestions state; the debounced
+    /// limit-10 read). Returns the adopted count.
+    pub fn apply_search_suggestions(
+        &mut self,
+        suggestions_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_search_suggestions_core(&suggestions_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Adopt one /api/files/search response (React's performSearch
+    /// continuation). The pending request decides replace-vs-append
+    /// (React's setFiles with the dedupe-by-id set on append); the
+    /// response's hasMore/nextOffset become the pagination state; the
+    /// consumed request clears; and the sentinel's chain publishes the
+    /// next page while the painted list has room and hasMore stands
+    /// (React's IntersectionObserver latch). Returns the adopted row
+    /// count.
+    pub fn apply_search_page(&mut self, results_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_search_page_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Adopt the available integrations (the Drive lane's published
+    /// `driveIntegrations` set — the same rows React's provider holds).
+    /// Malformed rows drop; a changed set re-runs the page's search when
+    /// the scope's resolution changed (React's effect dependency rule).
+    /// Returns the adopted count.
+    pub fn apply_search_integrations(&mut self, integrations_json: String) -> Result<u32, JsValue> {
+        self.apply_search_integrations_core(&integrations_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Remove ids from the selection (the bridge's per-id delete rule:
+    /// only the succeeded ids leave, React's setFiles filter).
+    pub fn remove_search_selection_ids(&mut self, ids_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&ids_json) else {
+            return false;
+        };
+        let Some(ids) = value.as_array() else {
+            return false;
+        };
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let before = self.search_selected.len();
+        self.search_selected
+            .retain(|selected| !ids.iter().any(|id| id == selected));
+        if self.search_selected.len() != before {
+            if self.search_selected.is_empty() {
+                self.search_bar_confirm = false;
+            }
+            return true;
+        }
+        false
+    }
+    /// A failed or non-ok fetch: React's finally clears the loading state
+    /// whatever the fetch did; the rows stay as they were.
+    pub fn search_fetch_failed(&mut self) -> bool {
+        let had = self.search_loading || self.search_loading_more;
+        self.search_loading = false;
+        self.search_loading_more = false;
+        self.search_request = None;
+        had
+    }
+    /// React's refreshFiles({ background: true }) → refreshVersion++ →
+    /// performSearch(0, false): the first page re-runs as a replace.
+    pub fn refresh_search(&mut self) -> bool {
+        if !self.search_screen || !self.search_runs() {
+            return false;
+        }
+        self.publish_search_request(false, 0);
+        true
+    }
+    /// Leave the results page (React's navigation away unmounts it). The
+    /// page's state block stays published — the one-shot intents
+    /// (`searchOpenHit` / `searchOpenSession`) must stay readable for the
+    /// bridge — and the next open resets it.
+    pub fn leave_search_screen(&mut self) -> bool {
+        if !self.search_screen {
+            return false;
+        }
+        self.search_screen = false;
+        self.search_bar_open = false;
+        self.search_type_menu_open = false;
+        self.search_status_menu_open = false;
+        self.search_bar_filters_open = false;
+        self.search_row_menu = None;
+        self.search_bar_confirm = false;
+        self.search_status_watch = None;
+        self.search_status_overlay.clear();
+        if self.search_rename.is_some() {
+            self.search_rename = None;
+        }
+        true
+    }
+    /// The scoped entry (the producer's TAB-suffix intent:
+    /// `drive-search-submit:<query>\t<slug>`). An empty slug degrades to
+    /// the unscoped page.
+    pub fn open_search_screen_scoped(&mut self, query: String, slug: String) -> bool {
+        let trimmed_slug = slug.trim().to_string();
+        self.open_search_screen_core(&query, Some(trimmed_slug).filter(|s| !s.is_empty()))
+    }
+    /// Open the /search results page with a seeded query (React's
+    /// `/search?q=…` contract; the bridge consumes the Drive slice's
+    /// `drive-search-submit:<query>` intent here). The page mounts fresh —
+    /// no rows, no selection, offset 0 — and immediately runs React's first
+    /// performSearch when a query or a filter stands (an empty page mounts
+    /// without a fetch: React's "empty query alone is not a search").
+    /// Returns whether the screen changed.
+    pub fn open_search_screen(&mut self, query: String) -> bool {
+        self.open_search_screen_core(&query, None)
+    }
+    /// Fill the pending session move with the session's uploads (the
+    /// bridge's getSessionUploads output). Returns the number of files
+    /// carried; rows without an id are skipped (an upload without its
+    /// identity is not one the dialog can move). A malformed envelope
+    /// adopts nothing and errors.
+    pub fn fill_move_session_uploads(&mut self, uploads_json: String) -> Result<u32, JsValue> {
+        self.fill_move_session_uploads_core(&uploads_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Open the move picker for a SESSION's uploads (the Assistant area's
+    /// delete dialog handing off — React's delete-session dialog routing
+    /// the move choice to the Drive area's move-files surface). The
+    /// picker opens pending: the request publishes as
+    /// driveMove.sessionMove {sessionId, seq} (the pdfRequest seq
+    /// pattern — deliberately NOT a selection key), and the bridge fills
+    /// the carried files through the uploads lane. Returns the request's
+    /// seq.
+    pub fn begin_session_move(&mut self, session_id: String) -> Result<u32, JsValue> {
+        self.begin_session_move_core(&session_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Pointer down: capture the source under the point (0 when none).
+    pub fn drag_begin(&mut self, x: f64, y: f64) -> u32 {
+        if self.drag.is_some() {
+            return 0;
+        }
+        let Some(source) = self.drag_sources.iter().find(|r| r.contains(x, y)) else {
+            return 0;
+        };
+        self.drag = Some(DragSession {
+            source_id: source.id.clone(),
+            x,
+            y,
+            over_id: None,
+        });
+        1
+    }
+
+    /// Pointer move: track the pointer; report the drop zone under it.
+    /// Returns 1 while over a zone, 0 otherwise (the hover clears).
+    pub fn drag_move(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.as_mut() else {
+            return 0;
+        };
+        drag.x = x;
+        drag.y = y;
+        drag.over_id = self
+            .drop_zones
+            .iter()
+            .find(|zone| zone.contains(x, y))
+            .map(|zone| zone.id.clone());
+        u32::from(drag.over_id.is_some())
+    }
+
+    /// Pointer up: drop onto the zone under the point — the
+    /// `drop:{source}:{target}` intent — and close the session; a
+    /// release nowhere cancels silently (0, no intent).
+    pub fn drag_end(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.take() else {
+            return 0;
+        };
+        let Some(zone) = self.drop_zones.iter().find(|zone| zone.contains(x, y)) else {
+            return 0;
+        };
+        self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
+        1
+    }
+    /// The glue's deferred-jump lane: once a fetch-more window lands, the
+    /// glue completes a step's pending intent by jumping to the now-
+    /// answered page. The page must be a whole 1-based number — anything
+    /// else is a blocked dispatch (observable, the view never moves).
+    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            self.last_action = "pdf-page-blocked".to_string();
+            return self.outcome(0);
+        }
+        let page = page as u64;
+        let before = self.pdf_scroll;
+        self.pdf_go_to_page_core(page);
+        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
+        if moved {
+            self.last_action = format!("pdf-page:{page}");
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Move the typeahead's keyboard highlight (React's combobox rules:
+    /// ArrowDown clamps at the last row, ArrowUp from the first clears).
+    /// Positive is down. Returns whether the highlight changed.
+    pub fn move_search_cursor(&mut self, delta: i64) -> bool {
+        if self.search_suggestions.is_empty() {
+            return false;
+        }
+        let count = self.search_suggestions.len() as i64;
+        let next = match self.search_cursor {
+            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
+            Some(current) if delta < 0 => {
+                if current as i64 + delta < 0 {
+                    return self.search_cursor.take().is_some();
+                }
+                (current as i64 + delta) as usize
+            }
+            Some(current) => current,
+            None if delta > 0 => 0,
+            None => return false,
+        };
+        let changed = self.search_cursor != Some(next);
+        self.search_cursor = Some(next);
+        changed
+    }
+    /// Close the typeahead's dropdown without touching the query or the
+    /// cached suggestions (React's Escape: the dropdown closes while the
+    /// field keeps its focus and value).
+    pub fn dismiss_search_suggestions(&mut self) -> bool {
+        if !self.search_suggestions_open && self.search_cursor.is_none() {
+            return false;
+        }
+        self.search_suggestions_open = false;
+        self.search_cursor = None;
+        self.search_suggestions_request = None;
+        true
+    }
+    /// The blur path for the page's own captures (the glue's blur handler):
+    /// the bar's suggestions close while the query stays (React's rule),
+    /// the row rename abandons like the session rename does. A no-op when
+    /// neither capture is open.
+    pub fn cancel_search_capture(&mut self) -> TapOutcome {
+        let had = self.search_bar_open || self.search_rename.is_some();
+        self.search_bar_open = false;
+        self.search_suggestions_open = false;
+        self.search_cursor = None;
+        self.search_suggestions.clear();
+        self.search_suggestions_request = None;
+        if self.search_rename.take().is_some() {
+            self.last_action = "search-rename-cancel".to_string();
+        }
+        self.outcome(if had { 1 } else { 0 })
+    }
+
+    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
+    /// the WebViewer pan over a zoomed document). A pane whose cards fit
+    /// (no overflow) never pans.
+    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
+        if self.scroll_pdf_x_core(dx) {
+            self.last_action = "pdf-pan".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
     /// Adopt the explorer page's scanned props (the bridge's
     /// `/codes?params` flight scan — the CodesQueryExplorer client
     /// component's own props). Returns the number of jurisdictions
@@ -8808,6 +8897,17 @@ impl AppInteractions {
             self.outcome(0)
         }
     }
+    /// Scroll the open pane's page stack (the glue's wheel lane). A
+    /// closed or absent pane never scrolls; the offset clamps to the
+    /// stack's extent.
+    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
+        if self.scroll_pdf_core(dy) {
+            self.last_action = "pdf-scroll".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
 
     /// Adopt the docs-session read's admin gate (React's isAdmin: the
     /// page's own `userInfo.role === 'admin'`, reported by the same
@@ -8817,6 +8917,125 @@ impl AppInteractions {
         let changed = self.parse_is_admin != admin;
         self.parse_is_admin = admin;
         changed
+    }
+
+    /// Resize the thumbnails rail (the glue's divider-drag lane — the
+    /// React Resizer). The width clamps to [64, 240]; a closed rail
+    /// never resizes.
+    pub fn pdf_thumbs_resize(&mut self, dx: f64) -> TapOutcome {
+        if !self.pdf_thumbs_open {
+            return self.outcome(0);
+        }
+        let next = (self.pdf_thumbs_width + dx).clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX);
+        let changed = (next - self.pdf_thumbs_width).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_thumbs_width = next;
+            self.last_action = "pdf-thumbs-resize".to_string();
+            return self.outcome(1);
+        }
+        self.outcome(0)
+    }
+    /// The download flight's busy flag (the React exporting ||
+    /// isDownloading): the glue sets it around its route fetch; the
+    /// busy control paints the spinner and absorbs its taps.
+    pub fn set_pdf_download_busy(&mut self, busy: bool) {
+        self.pdf_download_busy = busy;
+    }
+    /// The loading sheet's sweep tick (the glue's interval while a
+    /// loader shows; the caret-blink's pattern).
+    pub fn pdf_loader_tick(&mut self) -> TapOutcome {
+        if self.pdf_loader_tick_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The bridge reports the overlay's phase (the React
+    /// PageComparisonStatus): loading (a fetch in flight), ready (the
+    /// raster bound), error (the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_comparison_status(&mut self, status: String) {
+        if !matches!(status.as_str(), "loading" | "ready" | "error") {
+            return;
+        }
+        if let Some(comparison) = self.pdf_comparison.as_mut() {
+            comparison.status = status;
+        }
+    }
+    /// Delete the selected markup (WebViewer's own Delete key).
+    pub fn pdf_delete_selected(&mut self) -> TapOutcome {
+        if self.pdf_delete_selected_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// End the in-flight draw (the glue's pointerup), placing the
+    /// markup; a zero-span drag-tool draw cancels.
+    pub fn pdf_markup_end(&mut self) -> TapOutcome {
+        if self.pdf_markup_end_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// Extend the in-flight draw (the glue's pointermove); no draw in
+    /// flight is a blocked dispatch.
+    pub fn pdf_markup_extend(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.pdf_markup_extend_core(x, y) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// Begin a markup draw (the glue's pointerdown with a markup tool
+    /// active); a press off every page card or on the pane's chrome is
+    /// not a draw.
+    pub fn pdf_markup_begin(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.pdf_markup_begin_core(x, y) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The wheel over the open tools menu (the React dropdown's
+    /// overflow-y-auto); a closed menu never scrolls.
+    pub fn pdf_menu_scroll(&mut self, dy: f64) -> TapOutcome {
+        if self.pdf_menu_scroll_core(dy) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The Escape path over the pane's overlays (the glue's Escape
+    /// chain's first pdf branch): the shortcuts dialog first, then the
+    /// tools menu; nothing open is a no-op (the React dialogs' Escape
+    /// rules).
+    pub fn pdf_close_overlay(&mut self) -> TapOutcome {
+        if self.pdf_close_overlay_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The glue's fullscreenchange listener sets the pane's fullscreen
+    /// state (the React pressed-look source; the harnesses observe it).
+    pub fn set_pdf_fullscreen(&mut self, fullscreen: bool) {
+        if self.pdf_fullscreen != fullscreen {
+            self.pdf_fullscreen = fullscreen;
+        }
+    }
+    /// The bridge reports the pipeline's phase (the React ViewerStatus
+    /// analog): loading (a fetch in flight), ready (the pages adopted),
+    /// failed (the resolve or the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_load_state(&mut self, state: String) {
+        if !matches!(state.as_str(), "loading" | "ready" | "failed") {
+            return;
+        }
+        if let Some(pdf) = self.pdf.as_mut() {
+            pdf.load_state = state;
+        }
     }
 }
 impl AppInteractions {
@@ -10805,52 +11024,6 @@ impl AppInteractions {
         Some(regions)
     }
 
-    /// Pointer down: capture the source under the point (0 when none).
-    pub fn drag_begin(&mut self, x: f64, y: f64) -> u32 {
-        if self.drag.is_some() {
-            return 0;
-        }
-        let Some(source) = self.drag_sources.iter().find(|r| r.contains(x, y)) else {
-            return 0;
-        };
-        self.drag = Some(DragSession {
-            source_id: source.id.clone(),
-            x,
-            y,
-            over_id: None,
-        });
-        1
-    }
-
-    /// Pointer move: track the pointer; report the drop zone under it.
-    /// Returns 1 while over a zone, 0 otherwise (the hover clears).
-    pub fn drag_move(&mut self, x: f64, y: f64) -> u32 {
-        let Some(drag) = self.drag.as_mut() else {
-            return 0;
-        };
-        drag.x = x;
-        drag.y = y;
-        drag.over_id = self
-            .drop_zones
-            .iter()
-            .find(|zone| zone.contains(x, y))
-            .map(|zone| zone.id.clone());
-        u32::from(drag.over_id.is_some())
-    }
-
-    /// Pointer up: drop onto the zone under the point — the
-    /// `drop:{source}:{target}` intent — and close the session; a
-    /// release nowhere cancels silently (0, no intent).
-    pub fn drag_end(&mut self, x: f64, y: f64) -> u32 {
-        let Some(drag) = self.drag.take() else {
-            return 0;
-        };
-        let Some(zone) = self.drop_zones.iter().find(|zone| zone.contains(x, y)) else {
-            return 0;
-        };
-        self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
-        1
-    }
     /// The adopted results' painted rows (inside the dialog, below New
     /// chat; the group labels take their own bands between them).
     fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
@@ -14077,6 +14250,29 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // The destinations are exclusive (React navigates away):
+            // opening Projects leaves the other screens (the tags arm's
+            // own cross-clear is the model).
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            self.tags_screen = false;
+            self.tag_detail = None;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
         }
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
@@ -14258,6 +14454,16 @@ impl AppInteractions {
         // drawer).
         if id == "hamburger" && option == "Drive" {
             self.open_drive_root();
+            // The destinations are exclusive (React navigates away):
+            // opening Drive leaves the projects screens.
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.selected_project = None;
+            self.selected_project_session = None;
+            self.project_create = None;
+            self.project_create_committed = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
         }
         // Drive slice 1: the shell's Home (the home-pill) and a new
         // session (the hamburger) navigate back into the chat surface,
@@ -14465,29 +14671,6 @@ impl AppInteractions {
         self.drive_rename = None;
         self.drive_rename_committed = None;
         self.last_action = "drive-move-open".to_string();
-    }
-
-    /// Open the move picker for a SESSION's uploads (the Assistant area's
-    /// delete dialog handing off — React's delete-session dialog routing
-    /// the move choice to the Drive area's move-files surface). The
-    /// picker opens pending: the request publishes as
-    /// driveMove.sessionMove {sessionId, seq} (the pdfRequest seq
-    /// pattern — deliberately NOT a selection key), and the bridge fills
-    /// the carried files through the uploads lane. Returns the request's
-    /// seq.
-    pub fn begin_session_move(&mut self, session_id: String) -> Result<u32, JsValue> {
-        self.begin_session_move_core(&session_id)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
-    /// Fill the pending session move with the session's uploads (the
-    /// bridge's getSessionUploads output). Returns the number of files
-    /// carried; rows without an id are skipped (an upload without its
-    /// identity is not one the dialog can move). A malformed envelope
-    /// adopts nothing and errors.
-    pub fn fill_move_session_uploads(&mut self, uploads_json: String) -> Result<u32, JsValue> {
-        self.fill_move_session_uploads_core(&uploads_json)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// The move picker's painted rows — the layout the paint and the tap
@@ -14783,6 +14966,17 @@ impl AppInteractions {
                 self.drive_bar_menu = None;
                 self.open_move_picker_ids(ids);
             }
+            "Permissions" => {
+                let id = self.drive_selected[0].clone();
+                let is_folder = self
+                    .drive_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.kind == DriveKind::Directory)
+                    .unwrap_or(false);
+                self.drive_bar_menu = None;
+                self.open_share_panel(id, is_folder);
+            }
             "Delete" => {
                 // The confirm step re-renders INSIDE the menu (the menu's
                 // second state) — the menu stays open.
@@ -15013,6 +15207,16 @@ impl AppInteractions {
                     // Drive slice 1: the sidebar's Drive destination opens
                     // the drive area at its root — React's /drive.
                     self.open_drive_root();
+                    // The destinations are exclusive (React navigates
+                    // away): opening Drive leaves the projects screens.
+                    self.projects_screen = false;
+                    self.project_detail = None;
+                    self.selected_project = None;
+                    self.selected_project_session = None;
+                    self.project_create = None;
+                    self.project_create_committed = None;
+                    self.projects_search = String::new();
+                    self.projects_search_focus = false;
                 }
                 // Global-search parity: the sidebar's destinations are
                 // exclusive (React navigates away from /search) — every
@@ -16234,12 +16438,15 @@ impl AppInteractions {
             options.push("Open".to_string());
         }
         if let Some(url) = &row.source_url {
-            let service = row
+            // React labels the option with the integration's TITLE
+            // (IntegrationConfigs), never the raw service string.
+            let title = row
                 .source_service
-                .clone()
-                .unwrap_or_else(|| "source".into());
+                .as_deref()
+                .and_then(search_integration_title)
+                .unwrap_or("source");
             let _ = url;
-            options.push(format!("Open in {service}"));
+            options.push(format!("Open in {title}"));
         }
         if matches!(
             row.download,
@@ -16250,7 +16457,6 @@ impl AppInteractions {
         if self.drive_row_manage(row) {
             options.push("Rename".to_string());
             options.push("Move".to_string());
-            options.push("Permissions".to_string());
         }
         if row.kind == DriveKind::Directory || context_ready {
             options.push("Start session".to_string());
@@ -16268,6 +16474,10 @@ impl AppInteractions {
             _ => {}
         }
         if self.drive_row_manage(row) {
+            // React's current order: Permissions sits after the Start
+            // session/Index group (the second pass's read of the current
+            // FileListRowActionMenu).
+            options.push("Permissions".to_string());
             options.push("Delete".to_string());
         }
         options
@@ -16910,7 +17120,22 @@ impl AppInteractions {
         if self.drive_selected.is_empty() {
             return Vec::new();
         }
-        vec!["Clear", "Start session", "Move", "Delete"]
+        let mut options = vec!["Clear", "Start session", "Move"];
+        // React's bar: Permissions is a single-selection action (the
+        // share dialog acts on one file), gated by the manage
+        // capability — the second pass adds the parked option.
+        if self.drive_selected.len() == 1
+            && self
+                .drive_rows
+                .iter()
+                .find(|row| Some(&row.id) == self.drive_selected.first())
+                .map(|row| self.drive_row_manage(row))
+                .unwrap_or(false)
+        {
+            options.push("Permissions");
+        }
+        options.push("Delete");
+        options
     }
 
     /// The breadcrumb trail's crumb rows — React's header trail
@@ -24563,6 +24788,10 @@ const SEARCH_BAR_SLIDERS_ZONE: (f64, f64) = (1796.0, 1824.0);
 const SEARCH_BAR_SUBMIT_ZONE: (f64, f64) = (1828.0, 1872.0);
 /// The sticky h1 (py-2 wrapper, h-11 row, text-base font-medium).
 const SEARCH_RESULTS_TITLE_Y: f64 = 108.0;
+/// The Drive-area action band's second header row (React's
+/// FileExplorerHeader: the h-12 band row + its pb-2). While the band
+/// shows, the page's flow shifts everything below it by this height.
+const SEARCH_BAND_ROW_HEIGHT: f64 = 56.0;
 /// The filter row (the triggers' border buttons, h-9 at px-3 py-2 text-sm).
 const SEARCH_TYPE_TRIGGER: (f64, f64, f64, f64) = (296.0, 140.0, 96.0, 36.0);
 const SEARCH_STATUS_TRIGGER: (f64, f64, f64, f64) = (408.0, 140.0, 104.0, 36.0);
@@ -24577,7 +24806,6 @@ const SEARCH_ROW_PITCH: f64 = 44.0;
 /// The painted table's row capacity: the viewport-filling list a 1080 frame
 /// shows. The infinite scroll's sentinel (React's IntersectionObserver) is
 /// "visible" while the list is shorter than this and hasMore stands.
-const SEARCH_TABLE_CAPACITY: usize = 19;
 /// The checkbox column (React's w-10) and the fixed column starts the
 /// colgroup widths produce at the main column's 1620px width
 /// (name = 1620 - 40 - 136 - 216 - 104 - 80 - 96 = 948).
@@ -24942,20 +25170,6 @@ fn search_absolute_stamp(iso: &str) -> String {
 // ── Global-search parity: the /search page's state machine ──────────────────
 #[wasm_bindgen]
 impl AppInteractions {
-    /// Open the /search results page with a seeded query (React's
-    /// `/search?q=…` contract; the bridge consumes the Drive slice's
-    /// `drive-search-submit:<query>` intent here). The page mounts fresh —
-    /// no rows, no selection, offset 0 — and immediately runs React's first
-    /// performSearch when a query or a filter stands (an empty page mounts
-    /// without a fetch: React's "empty query alone is not a search").
-    /// Returns whether the screen changed.
-    pub fn open_search_screen(&mut self, query: String) -> bool {
-        self.open_search_screen_core(&query, None)
-    }
-
-    /// The scoped entry (the producer's TAB-suffix intent:
-    /// `drive-search-submit:<query>\t<slug>`). An empty slug degrades to
-    /// the unscoped page.
     // ── Developer parity: the /dev tools screen ──────────────────────────────
     /// Open the dev screen the way React mounts /dev: a fresh page view,
     /// the composer unfocused (the page has neither a sidebar nor a
@@ -25012,12 +25226,6 @@ impl AppInteractions {
         self.dev_screen = false;
         self.dev_scroll = 0.0;
     }
-
-    pub fn open_search_screen_scoped(&mut self, query: String, slug: String) -> bool {
-        let trimmed_slug = slug.trim().to_string();
-        self.open_search_screen_core(&query, Some(trimmed_slug).filter(|s| !s.is_empty()))
-    }
-
     fn open_search_screen_core(&mut self, query: &str, slug: Option<String>) -> bool {
         let trimmed = query.trim().to_string();
         if self.search_screen
@@ -25037,28 +25245,6 @@ impl AppInteractions {
         self.publish_search_suggestions_request();
         if self.search_runs() {
             self.publish_search_request(false, 0);
-        }
-        true
-    }
-
-    /// Leave the results page (React's navigation away unmounts it). The
-    /// page's state block stays published — the one-shot intents
-    /// (`searchOpenHit` / `searchOpenSession`) must stay readable for the
-    /// bridge — and the next open resets it.
-    pub fn leave_search_screen(&mut self) -> bool {
-        if !self.search_screen {
-            return false;
-        }
-        self.search_screen = false;
-        self.search_bar_open = false;
-        self.search_type_menu_open = false;
-        self.search_status_menu_open = false;
-        self.search_bar_filters_open = false;
-        self.search_row_menu = None;
-        self.search_bar_confirm = false;
-        self.search_status_watch = None;
-        if self.search_rename.is_some() {
-            self.search_rename = None;
         }
         true
     }
@@ -25282,56 +25468,6 @@ impl AppInteractions {
         true
     }
 
-    /// React's refreshFiles({ background: true }) → refreshVersion++ →
-    /// performSearch(0, false): the first page re-runs as a replace.
-    pub fn refresh_search(&mut self) -> bool {
-        if !self.search_screen || !self.search_runs() {
-            return false;
-        }
-        self.publish_search_request(false, 0);
-        true
-    }
-
-    /// A failed or non-ok fetch: React's finally clears the loading state
-    /// whatever the fetch did; the rows stay as they were.
-    pub fn search_fetch_failed(&mut self) -> bool {
-        let had = self.search_loading || self.search_loading_more;
-        self.search_loading = false;
-        self.search_loading_more = false;
-        self.search_request = None;
-        had
-    }
-
-    /// The blur path for the page's own captures (the glue's blur handler):
-    /// the bar's suggestions close while the query stays (React's rule),
-    /// the row rename abandons like the session rename does. A no-op when
-    /// neither capture is open.
-    pub fn cancel_search_capture(&mut self) -> TapOutcome {
-        let had = self.search_bar_open || self.search_rename.is_some();
-        self.search_bar_open = false;
-        self.search_suggestions_open = false;
-        self.search_cursor = None;
-        self.search_suggestions.clear();
-        self.search_suggestions_request = None;
-        if self.search_rename.take().is_some() {
-            self.last_action = "search-rename-cancel".to_string();
-        }
-        self.outcome(if had { 1 } else { 0 })
-    }
-
-    /// Close the typeahead's dropdown without touching the query or the
-    /// cached suggestions (React's Escape: the dropdown closes while the
-    /// field keeps its focus and value).
-    pub fn dismiss_search_suggestions(&mut self) -> bool {
-        if !self.search_suggestions_open && self.search_cursor.is_none() {
-            return false;
-        }
-        self.search_suggestions_open = false;
-        self.search_cursor = None;
-        self.search_suggestions_request = None;
-        true
-    }
-
     /// Close the typeahead's dropdown without touching the query or the
     /// cached suggestions (React's blur-on-click: the field blurs, the
     /// list refocus shows).
@@ -25340,59 +25476,6 @@ impl AppInteractions {
         self.search_suggestions_open = false;
         self.search_cursor = None;
         self.search_suggestions_request = None;
-    }
-
-    /// Move the typeahead's keyboard highlight (React's combobox rules:
-    /// ArrowDown clamps at the last row, ArrowUp from the first clears).
-    /// Positive is down. Returns whether the highlight changed.
-    pub fn move_search_cursor(&mut self, delta: i64) -> bool {
-        if self.search_suggestions.is_empty() {
-            return false;
-        }
-        let count = self.search_suggestions.len() as i64;
-        let next = match self.search_cursor {
-            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
-            Some(current) if delta < 0 => {
-                if current as i64 + delta < 0 {
-                    return self.search_cursor.take().is_some();
-                }
-                (current as i64 + delta) as usize
-            }
-            Some(current) => current,
-            None if delta > 0 => 0,
-            None => return false,
-        };
-        let changed = self.search_cursor != Some(next);
-        self.search_cursor = Some(next);
-        changed
-    }
-
-    /// Remove ids from the selection (the bridge's per-id delete rule:
-    /// only the succeeded ids leave, React's setFiles filter).
-    pub fn remove_search_selection_ids(&mut self, ids_json: String) -> bool {
-        let Ok(value) = serde_json::from_str::<Value>(&ids_json) else {
-            return false;
-        };
-        let Some(ids) = value.as_array() else {
-            return false;
-        };
-        let ids: Vec<String> = ids
-            .iter()
-            .filter_map(|id| id.as_str().map(str::to_string))
-            .collect();
-        if ids.is_empty() {
-            return false;
-        }
-        let before = self.search_selected.len();
-        self.search_selected
-            .retain(|selected| !ids.iter().any(|id| id == selected));
-        if self.search_selected.len() != before {
-            if self.search_selected.is_empty() {
-                self.search_bar_confirm = false;
-            }
-            return true;
-        }
-        false
     }
 
     /// The scope's slug resolved against the adopted set (React's
@@ -25405,16 +25488,6 @@ impl AppInteractions {
             .iter()
             .find(|integration| integration.service == slug)
             .map(|integration| integration.id.clone())
-    }
-
-    /// Adopt the available integrations (the Drive lane's published
-    /// `driveIntegrations` set — the same rows React's provider holds).
-    /// Malformed rows drop; a changed set re-runs the page's search when
-    /// the scope's resolution changed (React's effect dependency rule).
-    /// Returns the adopted count.
-    pub fn apply_search_integrations(&mut self, integrations_json: String) -> Result<u32, JsValue> {
-        self.apply_search_integrations_core(&integrations_json)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// The parse with plain error text, for the native error-path tests.
@@ -25944,19 +26017,6 @@ impl SearchHit {
 
 #[wasm_bindgen]
 impl AppInteractions {
-    /// Adopt one /api/files/search response (React's performSearch
-    /// continuation). The pending request decides replace-vs-append
-    /// (React's setFiles with the dedupe-by-id set on append); the
-    /// response's hasMore/nextOffset become the pagination state; the
-    /// consumed request clears; and the sentinel's chain publishes the
-    /// next page while the painted list has room and hasMore stands
-    /// (React's IntersectionObserver latch). Returns the adopted row
-    /// count.
-    pub fn apply_search_page(&mut self, results_json: String, now_ms: f64) -> Result<u32, JsValue> {
-        self.apply_search_page_core(&results_json, now_ms)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
     /// The parse with plain error text, for the native error-path tests.
     pub fn apply_search_page_native(
         &mut self,
@@ -26013,21 +26073,10 @@ impl AppInteractions {
         // The sentinel: React's IntersectionObserver fires whenever the
         // loader row is in view and no load is running. The shell's fixed
         // list shows it while the rows leave room in the painted table.
-        if self.search_has_more && self.search_rows.len() < SEARCH_TABLE_CAPACITY {
+        if self.search_has_more && self.search_rows.len() < self.search_table_capacity() {
             self.publish_search_request(true, self.search_offset);
         }
         Ok(adopted)
-    }
-
-    /// Adopt the typeahead's hits (React's suggestions state; the debounced
-    /// limit-10 read). Returns the adopted count.
-    pub fn apply_search_suggestions(
-        &mut self,
-        suggestions_json: String,
-        now_ms: f64,
-    ) -> Result<u32, JsValue> {
-        self.apply_search_suggestions_core(&suggestions_json, now_ms)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// The parse with plain error text, for the native error-path tests.
@@ -26200,8 +26249,9 @@ impl AppInteractions {
         }
         if can_manage {
             options.push(("Rename".to_string(), true));
-        }
-        if can_manage {
+            // Drive second pass: the parked Move rides the Drive slice's
+            // move picker (React's canMove = the manage capability; the
+            // same block the rename shares).
             options.push(("Move".to_string(), true));
         }
         if can_open && row.session_id.is_none() {
@@ -26211,6 +26261,8 @@ impl AppInteractions {
             options.push((action.to_string(), true));
         }
         if can_manage {
+            // The parked Permissions rides the Drive slice's share panel
+            // (React's canShare = the same manage capability).
             options.push(("Permissions".to_string(), true));
         }
         if can_manage {
@@ -26245,11 +26297,17 @@ impl AppInteractions {
                 self.search_row_menu = None;
                 self.last_action = "search-rename-open".to_string();
             }
+            // Drive second pass: the parked Move hands the row to the
+            // Drive slice's move picker; the panel/sub-screen owns the
+            // region over the page (the screen chain's drive-move key).
             "Move" => {
                 self.search_row_menu = None;
+                self.search_bar_open = false;
                 self.open_move_picker(file_id);
                 self.last_action = "search-move-open".to_string();
             }
+            // The parked Permissions hands the row to the Drive slice's
+            // share panel (the drive-share key).
             "Permissions" => {
                 let is_folder = self
                     .search_rows
@@ -26258,7 +26316,8 @@ impl AppInteractions {
                     .map(|row| row.kind == "directory")
                     .unwrap_or(false);
                 self.search_row_menu = None;
-                self.open_share_panel(file_id.clone(), is_folder);
+                self.search_bar_open = false;
+                self.open_share_panel(file_id, is_folder);
                 self.last_action = "search-share-open".to_string();
             }
             "Delete" => {
@@ -26662,6 +26721,7 @@ impl AppInteractions {
         }
         // The filter row's triggers and the Clear Filters control.
         let (type_x, type_y, type_w, type_h) = SEARCH_TYPE_TRIGGER;
+        let type_y = type_y + self.search_content_shift();
         if x >= type_x && x <= type_x + type_w && y >= type_y && y <= type_y + type_h {
             self.search_type_menu_open = !self.search_type_menu_open;
             self.search_status_menu_open = false;
@@ -26673,6 +26733,7 @@ impl AppInteractions {
             return Some(self.outcome(1));
         }
         let (status_x, status_y, status_w, status_h) = SEARCH_STATUS_TRIGGER;
+        let status_y = status_y + self.search_content_shift();
         if x >= status_x && x <= status_x + status_w && y >= status_y && y <= status_y + status_h {
             self.search_status_menu_open = !self.search_status_menu_open;
             self.search_type_menu_open = false;
@@ -26685,13 +26746,15 @@ impl AppInteractions {
         }
         if self.search_has_filters() {
             let (clear_x, clear_y, clear_w, clear_h) = SEARCH_CLEAR_FILTERS;
+            let clear_y = clear_y + self.search_content_shift();
             if x >= clear_x && x <= clear_x + clear_w && y >= clear_y && y <= clear_y + clear_h {
                 self.clear_search_filters();
                 return Some(self.outcome(1));
             }
         }
         // The table's header checkbox (the select-all).
-        if (SEARCH_TABLE_HEADER_Y..SEARCH_ROWS_TOP).contains(&y) {
+        let shift = self.search_content_shift();
+        if ((SEARCH_TABLE_HEADER_Y + shift)..(SEARCH_ROWS_TOP + shift)).contains(&y) {
             if (SEARCH_COL_CHECKBOX_X - 8.0..=SEARCH_COL_CHECKBOX_X + 24.0).contains(&x) {
                 self.toggle_search_select_all();
                 self.last_action = "search-select-all-toggle".to_string();
@@ -26700,14 +26763,72 @@ impl AppInteractions {
             return None;
         }
         // The rows.
-        if y >= SEARCH_ROWS_TOP {
-            let row = ((y - SEARCH_ROWS_TOP) / SEARCH_ROW_PITCH).floor() as usize;
+        if y >= SEARCH_ROWS_TOP + shift {
+            let row = ((y - SEARCH_ROWS_TOP - shift) / SEARCH_ROW_PITCH).floor() as usize;
             if row >= self.search_rows.len() {
                 return None;
             }
             return Some(self.dispatch_search_row_tap(row, x, is_double, modifiers));
         }
         None
+    }
+
+    /// The create capture's commit (the Enter path and the /search band's
+    /// dialog card share it): an empty draft cancels; the one-shot
+    /// observable carries the parent — the viewed folder on the drive
+    /// pages, the empty parent (the drive root, published as null) from
+    /// the /search band's dialog (React's NewFolderDialog passes no
+    /// parent there).
+    fn commit_drive_create(&mut self) -> TapOutcome {
+        self.drive_create_committed.take();
+        if let Some(draft) = self.drive_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.focus = false;
+            if name.is_empty() {
+                self.last_action = "drive-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            let parent = self
+                .drive_target
+                .as_ref()
+                .map(|target| target.id.clone())
+                .unwrap_or_default();
+            self.drive_create_committed = Some((parent, name));
+            self.last_action = "drive-create-commit".to_string();
+            return self.outcome(1);
+        }
+        self.outcome(0)
+    }
+
+    /// React's DriveHeaderBar on the /search page: the action band's row
+    /// exists in the layout whenever showUploadControls does (unscoped,
+    /// or scoped to the upload integration) — the selection bar overlays
+    /// the same row without closing it (React's absolute overlay), so the
+    /// flow shift does not depend on the selection.
+    fn search_band_layout(&self) -> bool {
+        self.search_screen
+            && self.spec.name == "desktop"
+            && (self.search_integration_slug.is_none()
+                || self.search_integration_slug.as_deref() == Some("upload"))
+    }
+
+    /// The page's content shift while the band's row is in the layout
+    /// (React's flow: the second header row sits between the title row
+    /// and the content).
+    fn search_content_shift(&self) -> f64 {
+        if self.search_band_layout() {
+            SEARCH_BAND_ROW_HEIGHT
+        } else {
+            0.0
+        }
+    }
+
+    /// The painted table's row capacity: the viewport-filling list the
+    /// frame shows, computed from the rows region's room (the band's
+    /// shift shrinks it).
+    fn search_table_capacity(&self) -> usize {
+        let room = self.spec.height - SEARCH_ROWS_TOP - self.search_content_shift();
+        ((room / SEARCH_ROW_PITCH).floor() as usize).max(1)
     }
 
     /// Whether the selection bar's band is live (a selection, or its confirm
@@ -26745,7 +26866,7 @@ impl AppInteractions {
             }
             self.search_row_menu = Some(SearchRowMenu {
                 file_id: hit.id.clone(),
-                anchor: (x, y_at_row(row)),
+                anchor: (x, y_at_row(row, self.search_content_shift())),
                 confirming_delete: false,
             });
             self.last_action = "search-row-menu-open".to_string();
@@ -26925,8 +27046,8 @@ impl AppInteractions {
 }
 
 /// A row's own mid-line y (the tap dispatch's menu anchor).
-fn y_at_row(row: usize) -> f64 {
-    SEARCH_ROWS_TOP + row as f64 * SEARCH_ROW_PITCH + 22.0
+fn y_at_row(row: usize, shift: f64) -> f64 {
+    SEARCH_ROWS_TOP + shift + row as f64 * SEARCH_ROW_PITCH + 22.0
 }
 
 // ── Global-search parity: the ui_state projection + the native shims ────────
@@ -28020,7 +28141,7 @@ impl AppInteractions {
         nodes.push(text_node(
             "Search Results",
             SEARCH_CONTENT_LEFT,
-            SEARCH_RESULTS_TITLE_Y,
+            SEARCH_RESULTS_TITLE_Y + self.search_content_shift(),
             16.0,
             COLOR_TEXT,
             z(10),
@@ -28032,6 +28153,7 @@ impl AppInteractions {
             self.paint_search_filter_row(&mut nodes, z(20));
             if self.search_has_filters() {
                 let (cx, cy, cw, ch) = SEARCH_CLEAR_FILTERS;
+                let cy = cy + self.search_content_shift();
                 nodes.push(rounded(
                     cx,
                     cy,
@@ -28243,7 +28365,8 @@ impl AppInteractions {
                 .iter()
                 .position(|row| row.id == rename.file_id)
             {
-                let row_y = SEARCH_ROWS_TOP + index as f64 * SEARCH_ROW_PITCH;
+                let row_y =
+                    SEARCH_ROWS_TOP + self.search_content_shift() + index as f64 * SEARCH_ROW_PITCH;
                 let (ex, ey, ew, eh) = (
                     SEARCH_COL_NAME_X - 4.0,
                     row_y + 2.0,
@@ -28291,6 +28414,7 @@ impl AppInteractions {
         // The Type trigger (React's button: the icon, the label, the count
         // badge, the caret).
         let (tx, ty, tw, th) = SEARCH_TYPE_TRIGGER;
+        let ty = ty + self.search_content_shift();
         nodes.push(rounded(
             tx,
             ty,
@@ -28346,6 +28470,7 @@ impl AppInteractions {
         ));
         // The Status trigger.
         let (sx, sy, sw, sh) = SEARCH_STATUS_TRIGGER;
+        let sy = sy + self.search_content_shift();
         nodes.push(rounded(
             sx,
             sy,
@@ -28402,12 +28527,12 @@ impl AppInteractions {
 
     fn paint_search_table(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
         // The column headers (React's TableHead row, muted 13px).
-        let header_y = SEARCH_TABLE_HEADER_Y + 8.0;
+        let header_y = SEARCH_TABLE_HEADER_Y + self.search_content_shift() + 8.0;
         // The select-all checkbox: React's boolean | 'indeterminate' state.
         let select_all = self.search_select_all_state();
         nodes.push(rounded(
             SEARCH_COL_CHECKBOX_X,
-            SEARCH_TABLE_HEADER_Y + 12.0,
+            SEARCH_TABLE_HEADER_Y + self.search_content_shift() + 12.0,
             16.0,
             16.0,
             4.0,
@@ -28423,7 +28548,7 @@ impl AppInteractions {
         if select_all == "indeterminate" {
             nodes.push(SceneNode::Rect {
                 x: SEARCH_COL_CHECKBOX_X + 3.0,
-                y: SEARCH_TABLE_HEADER_Y + 19.0,
+                y: SEARCH_TABLE_HEADER_Y + self.search_content_shift() + 19.0,
                 width: 10.0,
                 height: 2.0,
                 color_rgba: COLOR_RING,
@@ -28452,9 +28577,10 @@ impl AppInteractions {
             .search_rows
             .iter()
             .enumerate()
-            .take(SEARCH_TABLE_CAPACITY)
+            .take(self.search_table_capacity())
         {
-            let row_y = SEARCH_ROWS_TOP + index as f64 * SEARCH_ROW_PITCH;
+            let row_y =
+                SEARCH_ROWS_TOP + self.search_content_shift() + index as f64 * SEARCH_ROW_PITCH;
             if self.search_selected.iter().any(|id| id == &row.id) {
                 nodes.push(rounded(
                     SEARCH_PAGE_X,
@@ -28585,7 +28711,8 @@ impl AppInteractions {
         // pulse-filled placeholders (the shell paints the muted fill).
         let skeleton_fill = Rgba(229, 229, 224, 255);
         for index in 0..SEARCH_SKELETON_ROW_COUNT {
-            let row_y = SEARCH_ROWS_TOP + index as f64 * SEARCH_ROW_PITCH;
+            let row_y =
+                SEARCH_ROWS_TOP + self.search_content_shift() + index as f64 * SEARCH_ROW_PITCH;
             nodes.push(rounded(
                 SEARCH_COL_CHECKBOX_X,
                 row_y + 14.0,
@@ -28725,7 +28852,9 @@ impl AppInteractions {
     fn paint_search_page_loader(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
         // React's FileListPageLoader: a border-t row under the list; the
         // spinner while the next page loads, an empty spacer otherwise.
-        let loader_y = SEARCH_ROWS_TOP + self.search_rows.len() as f64 * SEARCH_ROW_PITCH;
+        let loader_y = SEARCH_ROWS_TOP
+            + self.search_content_shift()
+            + self.search_rows.len() as f64 * SEARCH_ROW_PITCH;
         if loader_y >= 1076.0 {
             return;
         }
@@ -28832,6 +28961,41 @@ impl AppInteractions {
                 z + 2,
                 None,
             ));
+        }
+        // Drive second pass: Move (React's bar's first action; hidden while
+        // no selected row allows the move) and Permissions (React's
+        // single-selection share action). The flat bar parks them beside
+        // the other labels; the executions carry React's exact rules.
+        let movable = self.search_selection_movable_ids();
+        if !movable.is_empty() {
+            nodes.push(text_node(
+                "Move",
+                bx + bw - 544.0,
+                by + 16.0,
+                13.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+        }
+        if count == 1 {
+            let single_manageable = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == self.search_selected[0])
+                .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                .unwrap_or(false);
+            if single_manageable {
+                nodes.push(text_node(
+                    "Permissions",
+                    bx + bw - 464.0,
+                    by + 16.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 2,
+                    None,
+                ));
+            }
         }
         // Download (a single selected row only, React's singleSelected rule)
         // and Delete (every selected item must allow it).
@@ -28985,6 +29149,39 @@ impl AppInteractions {
             self.last_action = format!("search-bar-start-session:{ids}");
             return Some(self.outcome(1));
         }
+        // Drive second pass: Move (React's allowed-items policy — the
+        // picker carries whichever selected rows allow the move) and
+        // Permissions (the single-selection share action).
+        if x >= bx + bw - 560.0 && x <= bx + bw - 496.0 {
+            let movable = self.search_selection_movable_ids();
+            if movable.is_empty() {
+                return Some(self.outcome(0));
+            }
+            self.search_bar_open = false;
+            self.open_move_picker_ids(movable);
+            return Some(self.outcome(1));
+        }
+        if count == 1 && x >= bx + bw - 480.0 && x <= bx + bw - 416.0 {
+            let single_manageable = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == self.search_selected[0])
+                .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                .unwrap_or(false);
+            if !single_manageable {
+                return Some(self.outcome(0));
+            }
+            let id = self.search_selected[0].clone();
+            let is_folder = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.kind == "directory")
+                .unwrap_or(false);
+            self.search_bar_open = false;
+            self.open_share_panel(id, is_folder);
+            return Some(self.outcome(1));
+        }
         // Download (a single selected row only).
         if count == 1 {
             if let Some(id) = single_download_target(&self.search_selected, &self.search_rows) {
@@ -29014,6 +29211,24 @@ impl AppInteractions {
                     .map(|row| row.manageable(&self.personal_uploads_folder_id))
                     .unwrap_or(false)
             })
+    }
+
+    /// React's selection Move's allowed-items policy: whichever selected
+    /// rows allow the move (the manage capability) ride the picker; the
+    /// storage-blocked ones stay behind (React's describeSkipped note has
+    /// no shell surface — the picker simply carries the movable subset).
+    fn search_selection_movable_ids(&self) -> Vec<String> {
+        self.search_selected
+            .iter()
+            .filter(|id| {
+                self.search_rows
+                    .iter()
+                    .find(|row| row.id.as_str() == id.as_str())
+                    .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
     }
 
     fn paint_search_row_menu(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {

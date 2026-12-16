@@ -6437,12 +6437,12 @@ fn the_drive_row_menu_opens_with_the_gated_options() {
             "Download",
             "Rename",
             "Move",
-            "Permissions",
             "Start session",
             "Index Document",
+            "Permissions",
             "Delete"
         ],
-        "React's item order with the capability gates — the full menu"
+        "React's item order with the capability gates — the full menu (Permissions after the Start session/Index group, React's current order)"
     );
     // The menu paints — the same card idiom as the sessions row menu.
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -6485,7 +6485,7 @@ fn the_row_menu_gates_follow_the_capability_rules() {
         labels,
         vec![
             "Open",
-            "Open in sharepoint",
+            "Open in SharePoint",
             "Download",
             "Start session",
             "Index Document"
@@ -12185,13 +12185,15 @@ fn search_rows(ix: &mut AppInteractions) -> Vec<Value> {
 }
 
 fn search_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
-    // The results table's rows: 44px pitch from y 236 in the main column.
-    (400.0, 236.0 + index as f64 * 44.0 + 22.0)
+    // The results table's rows: 44px pitch from y 292 in the main column
+    // (the Drive-area action band's second header row shifts the flow —
+    // the unscoped page's layout).
+    (400.0, 292.0 + index as f64 * 44.0 + 22.0)
 }
 
 fn search_row_checkbox_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
     // The checkbox column (React's w-10, the shell's 296..336).
-    (316.0, 236.0 + index as f64 * 44.0 + 22.0)
+    (316.0, 292.0 + index as f64 * 44.0 + 22.0)
 }
 
 fn tap_search_bar(ix: &mut AppInteractions) -> String {
@@ -12431,7 +12433,7 @@ fn the_type_menu_lists_reacts_ten_types_and_stays_open() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    assert_eq!(d.tap(341.0, 158.0).last_action(), "search-type-menu-open");
+    assert_eq!(d.tap(341.0, 214.0).last_action(), "search-type-menu-open");
 
     let s = search(&mut d);
     let options: Vec<String> = s["typeMenuOptions"]
@@ -12473,12 +12475,12 @@ fn toggling_types_researches_and_badges_react_way() {
     open_search(&mut d, "site");
     d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
-    d.tap(500.0, 242.0); // select the first row (a plain name tap)
+    d.tap(500.0, 298.0); // select the first row (a plain name tap)
     assert_eq!(search(&mut d)["selected"].as_array().unwrap().len(), 1);
 
     // The Type dropdown opens first; the toggles keep it open (React's
     // keep-open rule).
-    assert_eq!(d.tap(341.0, 158.0).last_action(), "search-type-menu-open");
+    assert_eq!(d.tap(341.0, 214.0).last_action(), "search-type-menu-open");
     d.toggle_search_filter("fileTypes", "Folder");
     d.toggle_search_filter("fileTypes", "Pdf");
 
@@ -12524,7 +12526,7 @@ fn the_status_menu_lists_reacts_four_statuses() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    assert_eq!(d.tap(452.0, 158.0).last_action(), "search-status-menu-open");
+    assert_eq!(d.tap(452.0, 214.0).last_action(), "search-status-menu-open");
     let s = search(&mut d);
     let options: Vec<Value> = s["statusMenuOptions"].as_array().unwrap().clone();
     let labels: Vec<&str> = options
@@ -12754,12 +12756,24 @@ fn a_plain_tap_selects_one_and_the_same_tap_clears() {
         .expect("the envelope parses");
 
     let (x, y) = search_row_point(&d, 0);
-    d.tap(x, y);
+    let o1 = d.tap(x, y);
+    println!(
+        "DEBUG tap1: executed={} lastAction={} selected={:?}",
+        o1.executed(),
+        o1.last_action(),
+        search(&mut d)["selected"]
+    );
     assert_eq!(
         search(&mut d)["selected"].as_array().unwrap(),
         &[Value::from("file-docx")],
     );
-    d.tap(x, y);
+    let o2 = d.tap(x, y);
+    println!(
+        "DEBUG tap2: executed={} lastAction={} selected={:?}",
+        o2.executed(),
+        o2.last_action(),
+        search(&mut d)["selected"]
+    );
     assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
 
     // A second row replaces the first.
@@ -12855,7 +12869,7 @@ fn select_all_reflects_indeterminate_and_toggles_the_selectable_rows() {
         .expect("the envelope parses");
 
     assert_eq!(search(&mut d)["selectAll"], "none");
-    d.tap(316.0, 216.0); // the header checkbox
+    d.tap(316.0, 272.0); // the header checkbox
     let selected: Vec<String> = search(&mut d)["selected"]
         .as_array()
         .unwrap()
@@ -12865,10 +12879,10 @@ fn select_all_reflects_indeterminate_and_toggles_the_selectable_rows() {
     assert_eq!(selected.len(), 3, "every selectable row joins");
     assert_eq!(search(&mut d)["selectAll"], "all");
 
-    d.tap(316.0, 216.0);
+    d.tap(316.0, 272.0);
     assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
 
-    d.tap(316.0, 216.0);
+    d.tap(316.0, 272.0);
     let (x, y) = search_row_checkbox_point(&d, 0);
     d.tap(x, y); // one drops off: indeterminate
     assert_eq!(search(&mut d)["selectAll"], "indeterminate");
@@ -13026,7 +13040,7 @@ fn the_source_cell_publishes_the_drive_navigation() {
     d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
-    d.tap(1350.0, 302.0);
+    d.tap(1350.0, 358.0);
     assert_eq!(
         state(&mut d)["lastAction"],
         "search-source-open:sharepoint",
@@ -13120,7 +13134,7 @@ fn the_clear_filters_button_follows_reacts_exit_rule() {
 
     open_search(&mut d, "site");
     d.toggle_search_filter("statuses", "READY");
-    d.tap(1820.0, 158.0); // the Clear Filters control
+    d.tap(1820.0, 214.0); // the Clear Filters control
     let s = search(&mut d);
     assert!(s["statuses"].as_array().unwrap().is_empty());
     assert_eq!(
@@ -13135,7 +13149,7 @@ fn the_clear_filters_button_follows_reacts_exit_rule() {
 
     open_search(&mut d, "");
     d.toggle_search_filter("statuses", "READY");
-    d.tap(1820.0, 158.0);
+    d.tap(1820.0, 214.0);
     assert_eq!(
         state(&mut d)["screen"],
         "chat",
