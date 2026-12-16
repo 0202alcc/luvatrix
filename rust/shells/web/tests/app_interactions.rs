@@ -4846,15 +4846,9 @@ fn the_share_dialog_paints_the_owner_block_with_react_s_layout() {
         !initials.is_empty(),
         "the avatar's single-letter fallback paints"
     );
-    // (The General access trigger's size-9 icon well shares the radius;
-    // its primary/10 fill is not an avatar color.)
     let circles: Vec<&Value> = nodes
         .iter()
-        .filter(|n| {
-            n["type"] == "circle"
-                && n["radius"].as_f64() == Some(18.0)
-                && n["fill_rgba"] != serde_json::json!([240, 245, 243, 255])
-        })
+        .filter(|n| n["type"] == "circle" && n["radius"].as_f64() == Some(18.0))
         .collect();
     assert_eq!(circles.len(), 1, "the avatar's circle paints once");
 
