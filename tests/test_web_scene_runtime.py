@@ -4830,6 +4830,172 @@ def test_data_bridge_codes_routes_match_reacts_url_flow():
     assert 'return query ? `/codes?${query}` : "/codes";' in body
 
 
+def test_interaction_glue_opens_the_codes_external_links_in_the_tap_gesture():
+    """Codes parity: the open-external lane. React's /codes external
+    anchors (the model-codes year badges, the documents' Link icons, the
+    agent view's document names) are ``<a target="_blank" rel="noopener
+    noreferrer">``; the wasm state publishes the tapped href as the
+    one-shot ``codes.openExternal`` ({seq, url}) and the interaction glue
+    performs React's navigation — ``open(url, "_blank",
+    "noopener,noreferrer")`` — inside the tap's own gesture (synchronously
+    in dispatchTap, before its first await: a deferred open meets the
+    popup blocker), deduped on the seq, http(s) hrefs only. The lane reads
+    published state and dials no wasm method (grep gate over the shipped
+    glue; the publishing taps are pinned by the wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"function openCodesExternalLink\(intent\) \{[\s\S]*?\n\}", glue)
+    assert match, "the glue carries the open-external lane"
+    lane = match.group(0)
+    assert re.search(
+        r'globalThis\.open\(\s*[\w.]+,\s*"_blank",\s*"noopener,noreferrer"\s*\)', lane
+    ), "the open is React's target=_blank with rel=noopener noreferrer"
+    assert '"https:"' in lane and '"http:"' in lane, "only http(s) hrefs open"
+    assert "interactions." not in lane, "the lane dials no wasm method"
+    dispatch = re.search(r"async function dispatchTap\(event\) \{[\s\S]*?\n  \}", glue)
+    assert dispatch, "the tap dispatch exists"
+    body = dispatch.group(0)
+    open_at = body.find("openCodesExternalLink(")
+    assert open_at >= 0, "the tap dispatch performs the open"
+    first_await = body.find("await ")
+    assert first_await < 0 or open_at < first_await, (
+        "the open runs inside the tap's gesture, before the dispatch's first await"
+    )
+    assert re.search(
+        r"codes\?\.openExternal[\s\S]{0,300}?\.seq !== codesExternalSeq", body
+    ), "the published seq dedupes the one-shot"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_interaction_glue_window_opens_the_published_codes_link():
+    """Codes parity: the shipped glue's tap path EXECUTES against a stub
+    wasm surface and canvas. A tap whose published state carries
+    ``codes.openExternal`` opens React's href once, synchronously inside
+    the pointerup (the gesture), with React's target and rel; a later tap
+    under the same seq opens nothing; a fresh seq opens again; a
+    non-http href never opens."""
+    glue = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    script = f"""
+const opened = [];
+const listeners = {{}};
+const element = () => ({{
+  style: {{}}, value: "", setAttribute() {{}}, focus() {{}}, blur() {{}},
+  select() {{}}, addEventListener() {{}},
+}});
+globalThis.document = {{
+  getElementById: () => null,
+  createElement: () => element(),
+  body: {{ appendChild() {{}} }},
+  addEventListener() {{}},
+  activeElement: null,
+  fullscreenElement: null,
+}};
+globalThis.window = {{ addEventListener() {{}} }};
+globalThis.location = {{ href: "https://drive.example/assistant" }};
+globalThis.open = (...args) => {{ opened.push(args); return null; }};
+const canvas = {{
+  addEventListener: (type, handler) => {{ listeners[type] = handler; }},
+  getBoundingClientRect: () => ({{ left: 0, top: 0, width: 1920, height: 1080 }}),
+}};
+let published = null;
+class AppInteractions {{
+  set_font_bytes() {{}}
+  drag_begin() {{ return 0; }}
+  tap() {{ return {{ executed: () => 1, last_action: () => "" }}; }}
+  ui_state_json() {{
+    return JSON.stringify({{
+      geometry: {{ frame: {{ width: 1920 }} }},
+      codes: {{ openExternal: published }},
+    }});
+  }}
+}}
+const {{ attachAppInteractions }} = await import({json.dumps(str(glue))});
+attachAppInteractions({{
+  wasm: {{ AppInteractions }},
+  frame: "desktop",
+  canvas,
+  getBaseJson: () => "{{}}",
+  repaint: async () => {{}},
+  runtime: null,
+}});
+const press = (x) => {{
+  listeners.pointerdown({{ button: 0, clientX: x, clientY: 500 }});
+  listeners.pointerup({{ button: 0, clientX: x, clientY: 500, preventDefault() {{}} }});
+  return opened.length;
+}};
+published = {{ seq: 1, url: "https://codes-index.drive-research.nomic.ai/drive/f-24" }};
+const afterFirst = press(100);
+const afterStale = press(300);
+published = {{ seq: 2, url: "https://example.org/ordinance.pdf" }};
+const afterFresh = press(600);
+published = {{ seq: 3, url: "javascript:alert(1)" }};
+const afterScript = press(900);
+console.log(JSON.stringify({{ opened, afterFirst, afterStale, afterFresh, afterScript }}));
+"""
+    result = _run_node_module_script(script)
+    assert result["afterFirst"] == 1, "the published href opens inside the pointerup"
+    assert result["opened"][0] == [
+        "https://codes-index.drive-research.nomic.ai/drive/f-24",
+        "_blank",
+        "noopener,noreferrer",
+    ], "React's href, target, and rel"
+    assert result["afterStale"] == 1, "an unrelated tap under the same seq opens nothing"
+    assert result["afterFresh"] == 2, "a fresh seq opens again (React opens a tab per click)"
+    assert result["opened"][1][0] == "https://example.org/ordinance.pdf"
+    assert result["afterScript"] == 2, "a non-http href never opens"
+
+
+def _overlay_image_ids() -> list[str]:
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    block = re.search(r"const OVERLAY_IMAGE_IDS: &\[&str\] = &\[([\s\S]*?)\];", source)
+    assert block, "the overlay glyph register exists"
+    return re.findall(r'"(icon-[a-z0-9-]+)"', block.group(1))
+
+
+def test_every_declared_overlay_glyph_ships_its_asset():
+    """The icon-asset lane's boot fetches ``runtime/icons/<id>.svg`` for
+    every id the interactions layer declares; a declared id without its
+    asset drops silently at runtime (the paint loses the glyph with every
+    text gate green). Each asset is one Phosphor path on the 256 viewBox
+    with its ink baked (the lane's capture convention)."""
+    icons = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    ids = _overlay_image_ids()
+    assert ids, "the register declares glyphs"
+    for glyph in ids:
+        path = icons / f"{glyph}.svg"
+        assert path.exists(), f"{glyph} is declared but ships no asset"
+        svg = path.read_text(encoding="utf-8")
+        assert 'viewBox="0 0 256 256"' in svg, f"{glyph}: Phosphor's 256 viewBox"
+        assert re.search(r'fill="#[0-9a-f]{6}"', svg), f"{glyph}: the ink is baked"
+        assert re.search(r'<path d="M[^"]+"/>', svg), f"{glyph}: one Phosphor path"
+
+
+def test_codes_glyph_assets_carry_reacts_phosphor_icons_at_reacts_size_and_ink():
+    """Codes parity: the three glyphs the codes lane registers, captured
+    from @phosphor-icons/core's regular set (MIT) — Link for the documents
+    table's Link cell (React's LinkIcon h-4 w-4 text-primary: the app's
+    primary #699a89), and Clock / FolderOpen for the badges' leading icons
+    (h-3 w-3 inside the colored pills: text-primary-foreground white)."""
+    icons = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    expected = {
+        "icon-link": ("16", "#699a89", "M240,88.23a54.43,54.43,0,0,1-16,37L189.25,160"),
+        "icon-clock": ("12", "#ffffff", "M128,24A104,104,0,1,0,232,128"),
+        "icon-folder-open": ("12", "#ffffff", "M245,110.64A16,16,0,0,0,232,104H216V88"),
+    }
+    ids = _overlay_image_ids()
+    for glyph, (size, ink, path_prefix) in expected.items():
+        assert glyph in ids, f"{glyph} is declared in OVERLAY_IMAGE_IDS"
+        path = icons / f"{glyph}.svg"
+        assert path.exists(), f"{glyph} ships its asset"
+        svg = path.read_text(encoding="utf-8")
+        assert f'width="{size}" height="{size}"' in svg, f"{glyph}: React's rendered size"
+        assert f'fill="{ink}"' in svg, f"{glyph}: React's ink baked"
+        assert f'<path d="{path_prefix}' in svg, f"{glyph}: Phosphor's regular path"
+
+
 def test_data_bridge_carries_the_misc_page_lanes():
     """Misc parity: the full-frame pages' lanes — the invoker's
     get*PageData scans feed the wasm state's apply_misc_page_data, each

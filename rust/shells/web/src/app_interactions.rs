@@ -446,7 +446,6 @@ const HOME_OPTIONS: &[&str] = &[
     "Notifications",
     "Workflows",
     "Tags",
-    "Tags",
     "Codes",
     "Developer",
     "Admin",
@@ -2424,6 +2423,14 @@ pub struct AppInteractions {
     /// (a seq counter — the glue writes React's clipboard payload and
     /// dedupes on the seq, the same shape the fetch triggers ride).
     codes_copy_seq: u64,
+    /// Codes parity: the external-link one-shot — React's
+    /// `target="_blank"` anchors (the model-codes year badges, the
+    /// documents' Link icons, the agent view's document names). The tap
+    /// publishes the href React would open; the glue opens it inside the
+    /// tap's gesture and dedupes on the seq, which keeps counting across
+    /// screen visits so a re-entered screen never replays a stale open.
+    codes_open_external_seq: u64,
+    codes_open_external: Option<String>,
     /// Workflows parity: the scanned /workflows page rows (the bridge's
     /// `getWorkflowsPageData()` output), last-used order as scanned.
     workflows: Vec<WorkflowRow>,
@@ -10337,6 +10344,8 @@ impl AppInteractions {
             codes_selection_request_seq: 0,
             codes_accordions_open: Vec::new(),
             codes_copy_seq: 0,
+            codes_open_external_seq: 0,
+            codes_open_external: None,
             workflows: Vec::new(),
             nomic_templates: Vec::new(),
             workflows_screen: false,
@@ -41322,6 +41331,12 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-headset",
     "icon-question",
     "icon-user-minus",
+    // The codes area's register: the documents table's Link cell (React's
+    // LinkIcon in the primary ink) and the badges' Clock / FolderOpen
+    // state icons (h-3 w-3, white inside the colored pills).
+    "icon-link",
+    "icon-clock",
+    "icon-folder-open",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
@@ -49908,6 +49923,15 @@ impl CodesEntryState {
             _ => None,
         }
     }
+    /// codes-query-explorer.tsx's getStateIcon: the state's glyph in its
+    /// color (emerald Check, amber Clock, rose WarningCircle).
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Included => "icon-check-emerald",
+            Self::Unprocessed => "icon-clock-amber",
+            Self::Missing => "icon-warning-circle-rose",
+        }
+    }
 }
 
 /// React's badge-variant maps, verbatim from the two components
@@ -49926,6 +49950,30 @@ fn codes_adoption_badge_kind(state: &str) -> &'static str {
         "ADOPTED_WITH_AMENDMENTS" => "secondary",
         _ => "outline",
     }
+}
+
+/// The codes index's drive route — model-codes-list.tsx's year badge
+/// `href={`https://codes-index.drive-research.nomic.ai/drive/${yearInfo.fileId}`}`.
+const CODES_INDEX_DRIVE_URL: &str = "https://codes-index.drive-research.nomic.ai/drive/";
+
+/// The href an external codes anchor opens, or None when it opens
+/// nothing: only absolute http(s) hrefs open (React 19 blocks
+/// `javascript:` hrefs; an empty or absent url is no link). The href
+/// passes through unencoded, as React's anchor carries it.
+fn codes_external_href(raw: &str) -> Option<String> {
+    let href = raw.trim();
+    let scheme = href.get(..8).unwrap_or(href).to_ascii_lowercase();
+    (scheme.starts_with("https://") || scheme.starts_with("http://")).then(|| href.to_string())
+}
+
+/// A year badge's href: React links every year whose folder status
+/// exists (`!isMissing` — processed, unprocessed, and empty alike) to the
+/// codes index's drive route for its fileId. A missing year is React's
+/// plain span; a status the scan carried without its fileId opens
+/// nothing rather than inventing React's `/drive/undefined`.
+fn codes_year_href(info: Option<&CodesYearInfo>) -> Option<String> {
+    let file_id = info?.file_id.as_deref()?;
+    codes_external_href(&format!("{CODES_INDEX_DRIVE_URL}{file_id}"))
 }
 
 /// One jurisdiction (React's zod-types.ts shape: slug, name, and the
@@ -49959,11 +50007,13 @@ struct CodesModelCodeHit {
     source_jurisdiction: String,
 }
 /// One legislative-document hit (RelevantLegislation reduced to the
-/// rendered fields: the hash badge, the type badge, the name link).
+/// rendered fields: the hash badge, the type badge, the name link and
+/// its href — the document's url, absent when the scan carried none).
 #[derive(Clone)]
 struct CodesLegislationHit {
     doc_hash: String,
     doc_type: String,
+    doc_url: Option<String>,
     name: String,
     state: CodesEntryState,
     inclusion_reason: String,
@@ -49999,6 +50049,9 @@ struct CodesDocument {
     effective_date: Option<String>,
     url: String,
     affected_codes: Vec<(String, i64)>,
+    /// Whether the document carries a list at all — React's empty cell
+    /// reads `doc.affectedCodes ? 'None' : 'N/A'` (JS truthiness).
+    affected_codes_listed: bool,
 }
 /// One coverage entry (getLegislativeDocCoverage's record value).
 #[derive(Clone)]
@@ -50211,6 +50264,10 @@ fn parse_codes_explorer_page_data(json: &str) -> Result<CodesExplorerData, Strin
                                     .unwrap_or_default()
                                     .trim()
                                     .to_string(),
+                                doc_url: row
+                                    .pointer("/document/url")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
                                 name: row
                                     .get("name")
                                     .and_then(Value::as_str)
@@ -50295,6 +50352,18 @@ fn parse_codes_explorer_page_data(json: &str) -> Result<CodesExplorerData, Strin
     })
 }
 
+/// JavaScript truthiness of a scanned prop (absent and null are falsy),
+/// for React's `value ? … : …` renders.
+fn js_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(_) => true,
+    }
+}
+
 /// Parse the scanned documents page (DocumentsFilter's props).
 fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, String> {
     let object = parse_json_object(json, "codes documents")?;
@@ -50358,6 +50427,7 @@ fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, Str
                                     .collect()
                             })
                             .unwrap_or_default(),
+                        affected_codes_listed: js_truthy(row.get("affectedCodes")),
                     })
                 })
                 .collect()
@@ -50541,8 +50611,10 @@ impl AppInteractions {
         self.codes_documents_select_open = false;
         self.codes_families_open = false;
         self.codes_family_search = None;
+        self.codes_family_selected.clear();
         self.codes_accordions_open.clear();
         self.codes_copy_seq = 0;
+        self.codes_open_external = None;
         self.focus = false;
         self.caret_on = false;
     }
@@ -50562,8 +50634,10 @@ impl AppInteractions {
         self.codes_documents_select_open = false;
         self.codes_families_open = false;
         self.codes_family_search = None;
+        self.codes_family_selected.clear();
         self.codes_accordions_open.clear();
         self.codes_copy_seq = 0;
+        self.codes_open_external = None;
     }
 
     /// The layout's nav tabs, measured in the main column (React's
@@ -50697,6 +50771,10 @@ const CODES_JUR_ROW_PITCH: f64 = 44.0;
 const CODES_JUR_YEARS_X: f64 = 1240.0;
 const CODES_BADGE_HEIGHT: f64 = 22.0;
 const CODES_BADGE_GAP: f64 = 4.0;
+/// A badge icon: React's 12px glyph (`[&>svg]:size-3`); its slot adds
+/// the badge's gap-1 and the icon's own 4px margin (mr-1 / ml-1).
+const CODES_BADGE_ICON: f64 = 12.0;
+const CODES_BADGE_ICON_SLOT: f64 = 20.0;
 
 impl AppInteractions {
     /// The codes destination's published state block: the open page,
@@ -50751,6 +50829,7 @@ impl AppInteractions {
                             "relevantLegislation": result.relevant_legislation.iter().map(|doc| json!({
                                 "hash": doc.doc_hash,
                                 "type": doc.doc_type,
+                                "url": doc.doc_url,
                                 "name": doc.name,
                                 "state": doc.state.as_str(),
                                 "inclusionReason": doc.inclusion_reason,
@@ -50770,6 +50849,24 @@ impl AppInteractions {
                 // The open select's options publish while it is open (the
                 // tap dispatch's menu rows; null while closed).
                 value["selectOptions"] = self.codes_select_options_json();
+                // The agent view's document-name links (the open-external
+                // seam; empty until a queried scan lands).
+                value["legislationLinks"] = json!(self
+                    .codes_legislation_links()
+                    .iter()
+                    .map(|link| {
+                        let (x, y, width, height) = link.rect;
+                        json!({
+                            "hash": link.hash,
+                            "name": link.name,
+                            "x": x,
+                            "y": y,
+                            "width": width,
+                            "height": height,
+                            "href": link.href,
+                        })
+                    })
+                    .collect::<Vec<_>>());
                 // The three selects' trigger rects (the taps' seams).
                 value["selects"] = json!(["jurisdiction", "codeYear", "codeFamily"]
                     .iter()
@@ -50942,6 +51039,24 @@ impl AppInteractions {
                     .map(|(kind, count)| json!({"type": kind, "count": count}))
                     .collect::<Vec<_>>()),
             );
+            // The visible rows' Link cells (the open-external seam).
+            documents.insert(
+                "links".to_string(),
+                json!(self
+                    .codes_document_link_cells()
+                    .iter()
+                    .map(|(hash, (x, y, width, height), href)| {
+                        json!({
+                            "hash": hash,
+                            "x": x,
+                            "y": y,
+                            "width": width,
+                            "height": height,
+                            "href": href,
+                        })
+                    })
+                    .collect::<Vec<_>>()),
+            );
         }
         let mut model_codes = match &self.codes_model_codes {
             Some(page) => json!({
@@ -51086,18 +51201,33 @@ impl AppInteractions {
                     })
                     .unwrap_or_default()),
             );
+            // Each card's year badges publish their rects and React's href
+            // (null for a missing year's span — the open-external seam).
+            let year_badges = self.codes_card_year_badges();
             model_codes.insert(
                 "cards".to_string(),
                 json!(self
                     .codes_model_card_layouts()
                     .iter()
-                    .map(|card| {
+                    .zip(year_badges.iter())
+                    .map(|(card, (_, badges))| {
                         json!({
                             "shortTitle": card.short_title,
                             "top": card.top,
                             "height": card.height,
                             "triggers": card.triggers.iter().map(|(key, label, ty, th)| {
                                 json!({"key": key, "year": label, "y": ty, "height": th})
+                            }).collect::<Vec<_>>(),
+                            "yearBadges": badges.iter().map(|badge| {
+                                let (x, y, width, height) = badge.rect;
+                                json!({
+                                    "year": badge.year,
+                                    "x": x,
+                                    "y": y,
+                                    "width": width,
+                                    "height": height,
+                                    "href": badge.href,
+                                })
                             }).collect::<Vec<_>>(),
                         })
                     })
@@ -51111,6 +51241,12 @@ impl AppInteractions {
             "jurisdictions": jurisdictions_json,
             "documents": documents,
             "modelCodes": model_codes,
+            // The external anchors' one-shot ({seq, url}; null when no
+            // open is pending) — the glue opens it in the tap's gesture.
+            "openExternal": match &self.codes_open_external {
+                Some(url) => json!({"seq": self.codes_open_external_seq, "url": url}),
+                None => Value::Null,
+            },
         })
     }
 
@@ -51199,11 +51335,18 @@ impl AppInteractions {
 /// The codes pages' React-derived state colors (the components' own
 /// tailwind tokens: emerald-500 / amber-500 / rose-500 / slate-400 for
 /// the progress bars and state badges; the compiled frame's muted track
-/// stands in for bg-muted, the shell's existing idiom).
-const CODES_COLOR_EMERALD: Rgba = Rgba(16, 185, 129, 255);
-const CODES_COLOR_AMBER: Rgba = Rgba(245, 158, 11, 255);
-const CODES_COLOR_ROSE: Rgba = Rgba(244, 63, 94, 255);
-const CODES_COLOR_SLATE: Rgba = Rgba(148, 163, 184, 255);
+/// stands in for bg-muted, the shell's existing idiom). drive-next runs
+/// Tailwind v4 with its default palette, so each is the sRGB Chrome
+/// paints for v4's oklch value (not the classic v3 hex).
+const CODES_COLOR_EMERALD: Rgba = Rgba(0, 188, 125, 255);
+const CODES_COLOR_AMBER: Rgba = Rgba(254, 154, 0, 255);
+const CODES_COLOR_ROSE: Rgba = Rgba(255, 32, 86, 255);
+const CODES_COLOR_SLATE: Rgba = Rgba(144, 161, 185, 255);
+/// The processed items' badges: bg-emerald-50, text-emerald-900,
+/// border-emerald-200 (Tailwind v4, as Chrome paints them).
+const CODES_COLOR_EMERALD_50: Rgba = Rgba(236, 253, 245, 255);
+const CODES_COLOR_EMERALD_900: Rgba = Rgba(0, 79, 59, 255);
+const CODES_COLOR_EMERALD_200: Rgba = Rgba(164, 244, 207, 255);
 const CODES_COLOR_BADGE_OUTLINE: Rgba = Rgba(220, 218, 210, 255);
 const CODES_COLOR_BADGE_SOFT: Rgba = Rgba(236, 240, 236, 255);
 
@@ -51341,6 +51484,7 @@ impl AppInteractions {
         self.codes_documents_select_open = false;
         self.codes_families_open = false;
         self.codes_family_search = None;
+        self.codes_family_selected.clear();
         self.codes_accordions_open.clear();
         self.last_action = format!("codes-page:{}", page.as_str());
     }
@@ -51393,6 +51537,18 @@ impl AppInteractions {
                 return Some(self.outcome(1));
             }
         }
+        // The agent view's document names (React's external anchors).
+        let href = self
+            .codes_legislation_links()
+            .into_iter()
+            .find(|link| {
+                let (lx, ly, lw, lh) = link.rect;
+                x >= lx && x <= lx + lw && y >= ly && y <= ly + lh
+            })
+            .and_then(|link| link.href);
+        if let Some(href) = href {
+            return Some(self.open_codes_external(href));
+        }
         None
     }
 
@@ -51425,7 +51581,8 @@ impl AppInteractions {
     }
 
     /// The documents page's own taps: the jurisdiction filter's trigger
-    /// (the select is pure client state — no refetch in React).
+    /// (the select is pure client state — no refetch in React) and the
+    /// rows' Link cells.
     fn codes_documents_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
         let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
         if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
@@ -51436,6 +51593,14 @@ impl AppInteractions {
                 "codes-documents-filter-close".to_string()
             };
             return Some(self.outcome(1));
+        }
+        let href = self
+            .codes_document_link_cells()
+            .into_iter()
+            .find(|(_, (lx, ly, lw, lh), _)| x >= *lx && x <= lx + lw && y >= *ly && y <= ly + lh)
+            .and_then(|(_, _, href)| href);
+        if let Some(href) = href {
+            return Some(self.open_codes_external(href));
         }
         None
     }
@@ -51476,8 +51641,13 @@ impl AppInteractions {
     }
 
     /// The model-codes page's own taps: the family filter's trigger, the
-    /// accordion triggers, the copy affordance.
+    /// copy affordance, the linked year badges, the accordion triggers.
     fn codes_model_codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if self.codes_families_clear_hit(x, y) {
+            self.codes_family_selected.clear();
+            self.last_action = "codes-families-clear".to_string();
+            return Some(self.outcome(1));
+        }
         let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
         if x >= fx && x <= fx + fw && y >= fy && y <= fy + fh {
             self.codes_families_open = !self.codes_families_open;
@@ -51499,6 +51669,9 @@ impl AppInteractions {
             self.codes_copy_seq += 1;
             self.last_action = "codes-copy-processed-json".to_string();
             return Some(self.outcome(1));
+        }
+        if let Some(href) = self.codes_year_badge_href_at(x, y) {
+            return Some(self.open_codes_external(href));
         }
         if let Some(key) = self.codes_accordion_trigger_at(x, y) {
             if self.codes_accordions_open.contains(&key) {
@@ -51624,6 +51797,14 @@ impl AppInteractions {
 /// The documents page's derived view (the filtered indices, the
 /// coverage stats, the type counts in first-seen order).
 type CodesDocumentsView = (Vec<usize>, (usize, usize, usize), Vec<(String, usize)>);
+/// One documents-table Link cell: the row's document hash, the cell's
+/// tap slot, and its href (None when the url opens nothing).
+type CodesDocumentLink = (String, (f64, f64, f64, f64), Option<String>);
+/// The documents table card's top.
+const CODES_DOCS_TABLE_Y: f64 = 528.0;
+/// The documents table's Link column (React's last column — an icon
+/// cell right of Affected Codes, inside the card's 24px inset).
+const CODES_DOCS_LINK_X: f64 = 1824.0;
 
 impl AppInteractions {
     /// The documents page's derived view (React's own client
@@ -51777,7 +51958,12 @@ impl AppInteractions {
         };
         let mut cards = Vec::new();
         let mut top = CODES_MODELS_CARDS_TOP;
-        for code in &page.codes {
+        // React's filteredCodes: the selected families' codes (an empty
+        // selection is every code).
+        for code in page.codes.iter().filter(|code| {
+            self.codes_family_selected.is_empty()
+                || self.codes_family_selected.contains(&code.family)
+        }) {
             // The code's adoptions grouped by version year (React's
             // adoptionsByCode; years sort descending, the self-published
             // null group last).
@@ -51840,6 +52026,113 @@ impl AppInteractions {
     }
 }
 
+/// One model-code year badge as painted: the year, its folder status,
+/// the pill's rect, and React's href (None for the inert span).
+struct CodesYearBadge {
+    year: i64,
+    info: Option<CodesYearInfo>,
+    rect: (f64, f64, f64, f64),
+    href: Option<String>,
+}
+
+impl CodesYearBadge {
+    /// React's leading state icon: Check processed, FolderOpen for an
+    /// empty folder, X missing, Clock unprocessed (that precedence).
+    /// The inks follow the pill: white on the colored pills
+    /// (text-primary-foreground), muted on the missing year's outline.
+    fn lead_icon(&self) -> &'static str {
+        match &self.info {
+            Some(info) if info.processed => "icon-check",
+            Some(info) if !info.has_pdfs => "icon-folder-open",
+            Some(_) => "icon-clock",
+            None => "icon-x-muted",
+        }
+    }
+
+    /// React's trailing ArrowSquareOut rides every year whose folder
+    /// status exists (`!isMissing`) — always a colored pill, so white.
+    fn trail_icon(&self) -> Option<&'static str> {
+        self.info.as_ref().map(|_| "icon-arrow-square-out-white")
+    }
+}
+
+impl AppInteractions {
+    /// One card's year badges in paint order — React's
+    /// `code.years.sort((a, b) => b - a)` — with each pill's icon slots
+    /// (the paint and the tap dispatch read this one geometry).
+    fn codes_year_badges(
+        &mut self,
+        page: &CodesModelCodesData,
+        code: &CodesCode,
+        card_top: f64,
+    ) -> Vec<CodesYearBadge> {
+        let mut years = code.years.clone();
+        years.sort_by(|a, b| b.cmp(a));
+        let mut x = CODES_PAGE_X + 16.0;
+        let mut badges = Vec::new();
+        for year in years {
+            let info = page
+                .available_years
+                .iter()
+                .find(|(prefix, _)| *prefix == code.pub_prefix)
+                .and_then(|(_, years)| years.iter().find(|info| info.year == year))
+                .cloned();
+            let width = self.codes_badge_width(&year.to_string(), true, info.is_some());
+            let href = codes_year_href(info.as_ref());
+            badges.push(CodesYearBadge {
+                year,
+                info,
+                rect: (x, card_top + 104.0, width, CODES_BADGE_HEIGHT),
+                href,
+            });
+            x += width + 6.0;
+        }
+        badges
+    }
+
+    /// The painted cards' year badges, per card short title.
+    fn codes_card_year_badges(&mut self) -> Vec<(String, Vec<CodesYearBadge>)> {
+        let Some(page) = self.codes_model_codes.clone() else {
+            return Vec::new();
+        };
+        let mut cards = Vec::new();
+        for card in self.codes_model_card_layouts() {
+            let badges = match page
+                .codes
+                .iter()
+                .find(|code| code.short_title == card.short_title)
+            {
+                Some(code) => self.codes_year_badges(&page, code, card.top),
+                None => Vec::new(),
+            };
+            cards.push((card.short_title, badges));
+        }
+        cards
+    }
+
+    /// The href of the linked year badge under a tap (a missing year's
+    /// span is no link — React's span opens nothing).
+    fn codes_year_badge_href_at(&mut self, x: f64, y: f64) -> Option<String> {
+        self.codes_card_year_badges()
+            .into_iter()
+            .flat_map(|(_, badges)| badges)
+            .find(|badge| {
+                let (bx, by, bw, bh) = badge.rect;
+                x >= bx && x <= bx + bw && y >= by && y <= by + bh
+            })
+            .and_then(|badge| badge.href)
+    }
+
+    /// Publish an external anchor's tap as the open-external one-shot
+    /// (the glue performs React's `target="_blank"` navigation).
+    fn open_codes_external(&mut self, href: String) -> TapOutcome {
+        self.codes_open_external_seq += 1;
+        self.last_action = format!("codes-open-external:{href}");
+        self.codes_open_external = Some(href);
+        self.outcome(1)
+    }
+}
+
 /// One model-code card's laid-out geometry (the paint and the tap
 /// dispatch read the same layout).
 struct CodesModelCard {
@@ -51856,10 +52149,22 @@ const CODES_COPY_Y: f64 = 340.0;
 
 impl AppInteractions {
     /// The families filter's Clear link rect (React's beside-the-trigger
-    /// clear, shown only while selections exist).
+    /// clear — flex gap-4 after the trigger — shown only while selections
+    /// exist).
     fn codes_families_clear_rect() -> (f64, f64) {
-        let (_, fy, fw, _) = Self::codes_families_trigger_rect();
-        (fy + fw + 12.0, 708.0 + 8.0)
+        let (fx, fy, fw, _) = Self::codes_families_trigger_rect();
+        (fx + fw + 16.0, fy + 8.0)
+    }
+
+    /// The Clear link under a tap while selections exist (React's button
+    /// beside the trigger, independent of the dropdown).
+    fn codes_families_clear_hit(&self, x: f64, y: f64) -> bool {
+        let (clear_x, clear_y) = Self::codes_families_clear_rect();
+        !self.codes_family_selected.is_empty()
+            && x >= clear_x
+            && x <= clear_x + 48.0
+            && y >= clear_y
+            && y <= clear_y + 20.0
     }
 
     /// The codes destination's own chrome dispatch. Some(outcome) when
@@ -51915,13 +52220,10 @@ impl AppInteractions {
                 self.last_action = format!("codes-family-toggle:{family}");
                 return Some(self.outcome(1));
             }
-            if !self.codes_family_selected.is_empty() {
-                let (clear_x, clear_y) = Self::codes_families_clear_rect();
-                if x >= clear_x && x <= clear_x + 48.0 && y >= clear_y && y <= clear_y + 20.0 {
-                    self.codes_family_selected.clear();
-                    self.last_action = "codes-families-clear".to_string();
-                    return Some(self.outcome(1));
-                }
+            if self.codes_families_clear_hit(x, y) {
+                self.codes_family_selected.clear();
+                self.last_action = "codes-families-clear".to_string();
+                return Some(self.outcome(1));
             }
             self.codes_families_open = false;
             self.codes_family_search = None;
@@ -51959,7 +52261,45 @@ impl AppInteractions {
         border: Rgba,
         z: i64,
     ) -> f64 {
-        let width = 16.0 + self.measure_width(text).max(8.0);
+        self.paint_codes_icon_badge(
+            nodes,
+            text,
+            (x, y, height),
+            (fill, ink, border),
+            (None, None),
+            z,
+        )
+    }
+
+    /// One badge's width: the label's 8px side padding plus each icon
+    /// slot (the paint and the published tap rects share it).
+    fn codes_badge_width(&mut self, text: &str, lead: bool, trail: bool) -> f64 {
+        16.0 + self.measure_width(text).max(8.0) + Self::codes_badge_slots(lead, trail)
+    }
+
+    fn codes_badge_slots(lead: bool, trail: bool) -> f64 {
+        let slot = |present: bool| if present { CODES_BADGE_ICON_SLOT } else { 0.0 };
+        slot(lead) + slot(trail)
+    }
+
+    /// Paint one React badge with its icon slots — Badge's children: the
+    /// leading state icon, the label, the trailing glyph (each 12px,
+    /// `[&>svg]:size-3`) — and return its width. `at` is (x, y, height);
+    /// `colors` is (fill, ink, border); `icons` is (leading, trailing).
+    fn paint_codes_icon_badge(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        text: &str,
+        at: (f64, f64, f64),
+        colors: (Rgba, Rgba, Rgba),
+        icons: (Option<&'static str>, Option<&'static str>),
+        z: i64,
+    ) -> f64 {
+        let (x, y, height) = at;
+        let (fill, ink, border) = colors;
+        let (lead, trail) = icons;
+        let width = self.codes_badge_width(text, lead.is_some(), trail.is_some());
+        let lead_w = Self::codes_badge_slots(lead.is_some(), false);
         nodes.push(rounded(
             x,
             y,
@@ -51975,17 +52315,83 @@ impl AppInteractions {
             },
             z,
         ));
+        let icon_y = y + (height - CODES_BADGE_ICON) / 2.0;
+        if let Some(id) = lead {
+            nodes.push(SceneNode::Image {
+                image_id: id.to_string(),
+                x: x + 8.0,
+                y: icon_y,
+                width: CODES_BADGE_ICON,
+                height: CODES_BADGE_ICON,
+                z_index: z + 1,
+            });
+        }
         nodes.push(text_node_weighted(
             text,
-            x + 8.0,
+            x + 8.0 + lead_w,
             y + (height - 18.0) / 2.0,
             12.0,
             ink,
             z + 1,
-            Some(width - 16.0),
+            Some(width - 16.0 - Self::codes_badge_slots(lead.is_some(), trail.is_some())),
             500,
         ));
+        if let Some(id) = trail {
+            nodes.push(SceneNode::Image {
+                image_id: id.to_string(),
+                x: x + width - 8.0 - CODES_BADGE_ICON,
+                y: icon_y,
+                width: CODES_BADGE_ICON,
+                height: CODES_BADGE_ICON,
+                z_index: z + 1,
+            });
+        }
         width
+    }
+
+    /// Paint one legend item and return the next item's x. React's
+    /// `flex items-center gap-2`: the w-3 h-3 dot, the h-4 w-4 state icon
+    /// in its color, the label; items sit at the row's gap-4. `at` is
+    /// (x, the dot's y).
+    fn paint_codes_legend_item(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        at: (f64, f64),
+        text: &str,
+        color: Rgba,
+        icon: &'static str,
+        z: i64,
+    ) -> f64 {
+        let (x, dot_y) = at;
+        nodes.push(rounded(
+            x,
+            dot_y,
+            12.0,
+            12.0,
+            6.0,
+            color,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(SceneNode::Image {
+            image_id: icon.to_string(),
+            x: x + 20.0,
+            y: dot_y - 2.0,
+            width: 16.0,
+            height: 16.0,
+            z_index: z,
+        });
+        nodes.push(text_node(
+            text,
+            x + 44.0,
+            dot_y - 2.0,
+            13.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+        x + 44.0 + self.measure_width(text) + 16.0
     }
 
     /// Paint one segmented progress bar (React's rounded-full flex bar:
@@ -52262,7 +52668,7 @@ impl AppInteractions {
                 CodesEntryState::Missing => missing += 1,
             }
         }
-        let coverage_y = 560.0;
+        let coverage_y = CODES_COVERAGE_Y;
         nodes.push(rounded(
             CODES_PAGE_X,
             coverage_y,
@@ -52390,7 +52796,7 @@ impl AppInteractions {
         }
         // The agent view (React's bordered card: the file-version ids,
         // the model-code badge groups, the legislative docs).
-        let agent_y = coverage_y + 240.0;
+        let agent_y = CODES_AGENT_VIEW_Y;
         nodes.push(rounded(
             CODES_PAGE_X,
             agent_y,
@@ -52466,132 +52872,77 @@ impl AppInteractions {
             ));
         }
         // The model-code badges (React's grouping: direct first, then the
-        // inherited groups per source jurisdiction, each sorted by state).
-        let mut badge_y = agent_y + 156.0;
+        // inherited groups per source jurisdiction, each sorted by state),
+        // then the legislative docs — laid out by the flow the tap
+        // dispatch reads too.
+        let flow = self.codes_agent_flow(result);
         nodes.push(text_node_weighted(
             &format!("Model Codes ({})", result.relevant_model_codes.len()),
             CODES_PAGE_X + 24.0,
-            badge_y,
+            flow.model_codes_y,
             14.0,
             COLOR_TEXT,
             z + 1,
             None,
             500,
         ));
-        badge_y += 24.0;
-        let direct: Vec<&CodesModelCodeHit> = Self::codes_sorted_hits(&result.relevant_model_codes)
-            .into_iter()
-            .filter(|hit| hit.inclusion_reason == "code")
-            .collect();
-        if !direct.is_empty() {
+        let mut groups: Vec<(String, f64, Vec<CodesFlowBadge>)> = Vec::new();
+        if let Some((label_y, badges)) = flow.direct {
+            groups.push(("Direct adoptions:".to_string(), label_y, badges));
+        }
+        for (source, label_y, badges) in flow.inherited {
+            groups.push((format!("Inherited from {source}:"), label_y, badges));
+        }
+        for (label, label_y, badges) in groups {
             nodes.push(text_node(
-                "Direct adoptions:",
+                &label,
                 CODES_PAGE_X + 24.0,
-                badge_y,
+                label_y,
                 12.0,
                 COLOR_MUTED,
                 z + 1,
                 None,
             ));
-            badge_y += 24.0;
-        }
-        let mut x = CODES_PAGE_X + 24.0;
-        for mc in &direct {
-            let text = Self::codes_hit_badge_text(mc);
-            if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
-                x = CODES_PAGE_X + 24.0;
-                badge_y += 26.0;
-            }
-            let w = self.paint_codes_badge(
-                nodes,
-                &text,
-                x,
-                badge_y,
-                22.0,
-                COLOR_WHITE,
-                COLOR_TEXT,
-                CODES_COLOR_BADGE_OUTLINE,
-                z + 1,
-            );
-            x += w + 8.0;
-        }
-        badge_y += 30.0;
-        // The inherited groups (React's per-source grouping).
-        let mut sources: Vec<&str> = Vec::new();
-        for mc in &result.relevant_model_codes {
-            if mc.inclusion_reason == "parent"
-                && !sources.contains(&mc.source_jurisdiction.as_str())
-            {
-                sources.push(mc.source_jurisdiction.as_str());
-            }
-        }
-        for source in sources {
-            nodes.push(text_node(
-                &format!("Inherited from {source}:"),
-                CODES_PAGE_X + 24.0,
-                badge_y,
-                12.0,
-                COLOR_MUTED,
-                z + 1,
-                None,
-            ));
-            badge_y += 20.0;
-            let mut x = CODES_PAGE_X + 24.0;
-            for mc in Self::codes_sorted_hits(&result.relevant_model_codes) {
-                if mc.inclusion_reason != "parent" || mc.source_jurisdiction != source {
-                    continue;
-                }
-                let text = Self::codes_hit_badge_text(mc);
-                if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
-                    x = CODES_PAGE_X + 24.0;
-                    badge_y += 26.0;
-                }
-                let w = self.paint_codes_badge(
+            for (text, icon, x, y) in badges {
+                // getStateIcon: the hit's colored state glyph leads.
+                self.paint_codes_icon_badge(
                     nodes,
                     &text,
-                    x,
-                    badge_y,
-                    22.0,
-                    COLOR_WHITE,
-                    COLOR_TEXT,
-                    CODES_COLOR_BADGE_OUTLINE,
+                    (x, y, 22.0),
+                    (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+                    (Some(icon), None),
                     z + 1,
                 );
-                x += w + 8.0;
             }
-            badge_y += 30.0;
         }
-        // The legislative docs (the same grouping).
         nodes.push(text_node_weighted(
             &format!(
                 "Legislative Documents ({})",
                 result.relevant_legislation.len()
             ),
             CODES_PAGE_X + 24.0,
-            badge_y,
+            flow.legislation_y,
             14.0,
             COLOR_TEXT,
             z + 1,
             None,
             500,
         ));
-        badge_y += 24.0;
-        for doc in Self::codes_sorted_legislation(&result.relevant_legislation) {
-            let label = format!("{} {}", doc.doc_hash, doc.name);
-            let _ = label;
+        for (index, row_y) in flow.legislation_rows {
+            let doc = &result.relevant_legislation[index];
             nodes.push(text_node(
                 &doc.name,
                 CODES_PAGE_X + 24.0,
-                badge_y,
+                row_y,
                 13.0,
                 COLOR_PRIMARY,
                 z + 1,
-                Some(360.0),
+                Some(CODES_AGENT_DOC_NAME_W),
             ));
             nodes.push(text_node(
                 &doc.doc_type,
                 CODES_PAGE_X + 396.0,
-                badge_y,
+                row_y,
                 12.0,
                 COLOR_MUTED,
                 z + 1,
@@ -52600,14 +52951,129 @@ impl AppInteractions {
             nodes.push(text_node(
                 &doc.doc_hash,
                 CODES_PAGE_X + 548.0,
-                badge_y,
+                row_y,
                 12.0,
                 COLOR_MUTED,
                 z + 1,
                 Some(200.0),
             ));
-            badge_y += 22.0;
         }
+    }
+
+    /// The agent view's flow: the model-code badge groups wrap across the
+    /// card's width, and the legislative docs' rows follow at a 22px
+    /// pitch (the paint and the tap dispatch read this one layout).
+    fn codes_agent_flow(&mut self, result: &CodesSearchResult) -> CodesAgentFlow {
+        let mut y = CODES_AGENT_VIEW_Y + 156.0;
+        let model_codes_y = y;
+        y += 24.0;
+        let direct_hits: Vec<(String, &'static str)> =
+            Self::codes_sorted_hits(&result.relevant_model_codes)
+                .into_iter()
+                .filter(|hit| hit.inclusion_reason == "code")
+                .map(|hit| (Self::codes_hit_badge_text(hit), hit.state.icon()))
+                .collect();
+        let direct_label_y = if direct_hits.is_empty() {
+            None
+        } else {
+            let label_y = y;
+            y += 24.0;
+            Some(label_y)
+        };
+        let direct_badges = self.codes_agent_badge_row(direct_hits, &mut y);
+        y += 30.0;
+        let mut sources: Vec<&str> = Vec::new();
+        for mc in &result.relevant_model_codes {
+            if mc.inclusion_reason == "parent"
+                && !sources.contains(&mc.source_jurisdiction.as_str())
+            {
+                sources.push(mc.source_jurisdiction.as_str());
+            }
+        }
+        let mut inherited = Vec::new();
+        for source in sources {
+            let label_y = y;
+            y += 20.0;
+            let hits: Vec<(String, &'static str)> =
+                Self::codes_sorted_hits(&result.relevant_model_codes)
+                    .into_iter()
+                    .filter(|mc| {
+                        mc.inclusion_reason == "parent" && mc.source_jurisdiction == source
+                    })
+                    .map(|hit| (Self::codes_hit_badge_text(hit), hit.state.icon()))
+                    .collect();
+            let badges = self.codes_agent_badge_row(hits, &mut y);
+            y += 30.0;
+            inherited.push((source.to_string(), label_y, badges));
+        }
+        let legislation_y = y;
+        y += 24.0;
+        let legislation_rows = Self::codes_sorted_legislation(&result.relevant_legislation)
+            .into_iter()
+            .map(|index| {
+                let row_y = y;
+                y += CODES_AGENT_DOC_ROW_H;
+                (index, row_y)
+            })
+            .collect();
+        CodesAgentFlow {
+            model_codes_y,
+            direct: direct_label_y.map(|label_y| (label_y, direct_badges)),
+            inherited,
+            legislation_y,
+            legislation_rows,
+        }
+    }
+
+    /// One badge group's wrapped row: each badge's (text, state icon, x,
+    /// y), wrapping to a new 26px line when the next badge would cross
+    /// the card's inner edge (`y` advances with the wraps).
+    fn codes_agent_badge_row(
+        &mut self,
+        hits: Vec<(String, &'static str)>,
+        y: &mut f64,
+    ) -> Vec<CodesFlowBadge> {
+        let mut x = CODES_PAGE_X + 24.0;
+        let mut badges = Vec::new();
+        for (text, icon) in hits {
+            if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
+                x = CODES_PAGE_X + 24.0;
+                *y += 26.0;
+            }
+            let width = self.codes_badge_width(&text, true, false);
+            badges.push((text, icon, x, *y));
+            x += width + 8.0;
+        }
+        badges
+    }
+
+    /// The agent view's document-name links in paint order (React's
+    /// `<a href={doc.document.url} target="_blank">` around each name):
+    /// the hit's hash and name, the name's tap rect (its ink, one row
+    /// tall), and the href (None when the url opens nothing).
+    fn codes_legislation_links(&mut self) -> Vec<CodesLegislationLink> {
+        let Some(explorer) = self.codes_explorer.clone() else {
+            return Vec::new();
+        };
+        let Some(result) = &explorer.search_result else {
+            return Vec::new();
+        };
+        let flow = self.codes_agent_flow(result);
+        flow.legislation_rows
+            .into_iter()
+            .map(|(index, row_y)| {
+                let doc = &result.relevant_legislation[index];
+                let width = self
+                    .measure_width_at(&doc.name, 13.0)
+                    .min(CODES_AGENT_DOC_NAME_W);
+                CodesLegislationLink {
+                    hash: doc.doc_hash.clone(),
+                    name: doc.name.clone(),
+                    rect: (CODES_PAGE_X + 24.0, row_y, width, CODES_AGENT_DOC_ROW_H),
+                    href: doc.doc_url.as_deref().and_then(codes_external_href),
+                }
+            })
+            .collect()
     }
 
     /// The hits in React's own order (sortByState: included, then
@@ -52629,9 +53095,10 @@ impl AppInteractions {
         }
     }
 
-    fn codes_sorted_legislation(docs: &[CodesLegislationHit]) -> Vec<&CodesLegislationHit> {
-        let mut sorted: Vec<&CodesLegislationHit> = docs.iter().collect();
-        sorted.sort_by_key(|doc| match doc.state {
+    /// The legislative hits' indices in React's sortByState order.
+    fn codes_sorted_legislation(docs: &[CodesLegislationHit]) -> Vec<usize> {
+        let mut sorted: Vec<usize> = (0..docs.len()).collect();
+        sorted.sort_by_key(|&index| match docs[index].state {
             CodesEntryState::Included => 0,
             CodesEntryState::Unprocessed => 1,
             CodesEntryState::Missing => 2,
@@ -52639,6 +53106,42 @@ impl AppInteractions {
         sorted
     }
 }
+
+/// One agent-view model-code badge in the flow: (text, state icon, x, y).
+type CodesFlowBadge = (String, &'static str, f64, f64);
+
+/// The agent view's laid-out sections (the paint and the tap dispatch
+/// read this one flow).
+struct CodesAgentFlow {
+    /// The "Model Codes (N)" heading's y.
+    model_codes_y: f64,
+    /// The "Direct adoptions:" label's y and its badges (None without
+    /// direct hits).
+    direct: Option<(f64, Vec<CodesFlowBadge>)>,
+    /// The inherited groups: (source jurisdiction, label y, badges).
+    inherited: Vec<(String, f64, Vec<CodesFlowBadge>)>,
+    /// The "Legislative Documents (N)" heading's y.
+    legislation_y: f64,
+    /// The document rows in paint order: (index into the hits, row y).
+    legislation_rows: Vec<(usize, f64)>,
+}
+
+/// One agent-view document-name link: the hit's hash and name, the
+/// name's tap rect, and its href (None when the url opens nothing).
+struct CodesLegislationLink {
+    hash: String,
+    name: String,
+    rect: (f64, f64, f64, f64),
+    href: Option<String>,
+}
+
+/// The explorer's coverage card top and the agent view card's top.
+const CODES_COVERAGE_Y: f64 = 560.0;
+const CODES_AGENT_VIEW_Y: f64 = CODES_COVERAGE_Y + 240.0;
+/// The agent view's document rows: the 22px pitch and the name's
+/// max width.
+const CODES_AGENT_DOC_ROW_H: f64 = 22.0;
+const CODES_AGENT_DOC_NAME_W: f64 = 360.0;
 
 impl AppInteractions {
     /// The jurisdictions page's paint (React's server-rendered table).
@@ -52970,35 +53473,31 @@ impl AppInteractions {
                 z + 1,
             );
             let mut legend_x = CODES_PAGE_X + 24.0;
-            for (text, color) in [
-                (format!("Processed: {processed}"), CODES_COLOR_EMERALD),
-                (format!("Unprocessed: {unprocessed}"), CODES_COLOR_AMBER),
-                (format!("Missing: {missing}"), CODES_COLOR_ROSE),
+            for (text, color, icon) in [
+                (
+                    format!("Processed: {processed}"),
+                    CODES_COLOR_EMERALD,
+                    "icon-check-emerald",
+                ),
+                (
+                    format!("Unprocessed: {unprocessed}"),
+                    CODES_COLOR_AMBER,
+                    "icon-clock-amber",
+                ),
+                (
+                    format!("Missing: {missing}"),
+                    CODES_COLOR_ROSE,
+                    "icon-warning-circle-rose",
+                ),
             ] {
-                nodes.push(rounded(
-                    legend_x,
-                    380.0,
-                    12.0,
-                    12.0,
-                    6.0,
-                    color,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    z + 1,
-                ));
-                let w = self.measure_width(&text);
-                nodes.push(text_node(
+                legend_x = self.paint_codes_legend_item(
+                    nodes,
+                    (legend_x, 380.0),
                     &text,
-                    legend_x + 18.0,
-                    378.0,
-                    13.0,
-                    COLOR_TEXT,
+                    color,
+                    icon,
                     z + 1,
-                    None,
-                ));
-                let _ = w;
-                let next = legend_x + 18.0 + self.measure_width(&text) + 24.0;
-                legend_x = next;
+                );
             }
         }
         // The per-type count cards (React's grid-cols-3).
@@ -53044,7 +53543,7 @@ impl AppInteractions {
             ));
         }
         // The documents table (React's Card + Table).
-        let table_y = 528.0;
+        let table_y = CODES_DOCS_TABLE_Y;
         nodes.push(rounded(
             CODES_PAGE_X,
             table_y,
@@ -53088,7 +53587,11 @@ impl AppInteractions {
         if unfiltered {
             headers.push(("Jurisdiction", 1180.0));
         }
-        headers.extend([("Effective Date", 1340.0), ("Affected Codes", 1520.0)]);
+        headers.extend([
+            ("Effective Date", 1340.0),
+            ("Affected Codes", 1520.0),
+            ("Link", CODES_DOCS_LINK_X),
+        ]);
         for (header, hx) in &headers {
             nodes.push(text_node(
                 header,
@@ -53107,20 +53610,33 @@ impl AppInteractions {
         };
         for (row_index, doc_index) in visible.iter().enumerate() {
             let doc = &page.documents[*doc_index];
-            let ry = table_y + 100.0 + row_index as f64 * 44.0;
-            // The status badge: processed emerald, unprocessed amber,
-            // missing outline (React's own mapping).
+            let ry = Self::codes_document_row_y(row_index);
+            // The status badge: processed emerald with Check, unprocessed
+            // amber with Clock, missing outline with WarningCircle in the
+            // outline badge's muted ink (React's own mapping).
             let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
-            let (fill, ink, border) = match entry {
-                Some(entry) if entry.processed => {
-                    (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
-                }
-                Some(entry) if entry.has_files => {
-                    (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT)
-                }
-                _ => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+            let (colors, icon) = match entry {
+                Some(entry) if entry.processed => (
+                    (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT),
+                    "icon-check",
+                ),
+                Some(entry) if entry.has_files => (
+                    (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
+                    "icon-clock",
+                ),
+                _ => (
+                    (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+                    "icon-warning-circle-muted",
+                ),
             };
-            self.paint_codes_badge(nodes, &doc.hash, 300.0, ry, 24.0, fill, ink, border, z + 1);
+            self.paint_codes_icon_badge(
+                nodes,
+                &doc.hash,
+                (300.0, ry, 24.0),
+                colors,
+                (Some(icon), None),
+                z + 1,
+            );
             nodes.push(text_node(
                 &doc.title,
                 560.0,
@@ -53201,7 +53717,67 @@ impl AppInteractions {
                     z + 1,
                 );
             }
+            if doc.affected_codes.is_empty() {
+                // React's empty cell: text-muted-foreground text-xs.
+                nodes.push(text_node(
+                    if doc.affected_codes_listed {
+                        "None"
+                    } else {
+                        "N/A"
+                    },
+                    1520.0,
+                    ry + 6.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+            // React's Link cell: the 16px LinkIcon in the primary ink.
+            nodes.push(icon_node(
+                "icon-link",
+                Self::codes_document_link_slot(row_index),
+                z + 1,
+            ));
         }
+    }
+
+    /// One documents-table row's top y (the table's 44px rhythm).
+    fn codes_document_row_y(row_index: usize) -> f64 {
+        CODES_DOCS_TABLE_Y + 100.0 + row_index as f64 * 44.0
+    }
+
+    /// One row's Link cell tap slot: the 24px square around the cell's
+    /// 16px icon.
+    fn codes_document_link_slot(row_index: usize) -> (f64, f64, f64, f64) {
+        (
+            CODES_DOCS_LINK_X - 4.0,
+            Self::codes_document_row_y(row_index),
+            24.0,
+            24.0,
+        )
+    }
+
+    /// The visible rows' Link cells (React's last column, `<a
+    /// href={doc.url} target="_blank">`): each row's document hash, the
+    /// cell's tap slot, and the href (None when the url opens nothing).
+    fn codes_document_link_cells(&self) -> Vec<CodesDocumentLink> {
+        let Some(page) = &self.codes_documents else {
+            return Vec::new();
+        };
+        self.codes_documents_view()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(row_index, &doc_index)| {
+                let doc = &page.documents[doc_index];
+                (
+                    doc.hash.clone(),
+                    Self::codes_document_link_slot(row_index),
+                    codes_external_href(&doc.url),
+                )
+            })
+            .collect()
     }
 
     /// React's badge-variant map as a paint triple index (0 default,
@@ -53314,9 +53890,9 @@ impl AppInteractions {
                 bx,
                 272.0,
                 22.0,
-                Rgba(236, 253, 245, 255),
-                Rgba(6, 78, 59, 255),
-                Rgba(167, 243, 208, 255),
+                CODES_COLOR_EMERALD_50,
+                CODES_COLOR_EMERALD_900,
+                CODES_COLOR_EMERALD_200,
                 z + 1,
             );
             bx += w + 8.0;
@@ -53438,74 +54014,38 @@ impl AppInteractions {
             ],
             z + 1,
         );
+        let percent = |count: usize| {
+            if total > 0 {
+                count as f64 * 100.0 / total as f64
+            } else {
+                0.0
+            }
+        };
         let mut legend_x = CODES_PAGE_X + 24.0;
-        for (text, color) in [
+        for (text, color, icon) in [
             (
-                format!(
-                    "Processed: {processed} ({:.1}%)",
-                    if total > 0 {
-                        processed as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Processed: {processed} ({:.1}%)", percent(processed)),
                 CODES_COLOR_EMERALD,
+                "icon-check-emerald",
             ),
             (
-                format!(
-                    "Unprocessed: {unprocessed} ({:.1}%)",
-                    if total > 0 {
-                        unprocessed as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Unprocessed: {unprocessed} ({:.1}%)", percent(unprocessed)),
                 CODES_COLOR_AMBER,
+                "icon-clock-amber",
             ),
             (
-                format!(
-                    "Empty folder: {empty} ({:.1}%)",
-                    if total > 0 {
-                        empty as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Empty folder: {empty} ({:.1}%)", percent(empty)),
                 CODES_COLOR_SLATE,
+                "icon-folder-open-slate",
             ),
             (
-                format!(
-                    "Missing: {missing} ({:.1}%)",
-                    if total > 0 {
-                        missing as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Missing: {missing} ({:.1}%)", percent(missing)),
                 CODES_COLOR_ROSE,
+                "icon-warning-circle-rose",
             ),
         ] {
-            nodes.push(rounded(
-                legend_x,
-                680.0,
-                12.0,
-                12.0,
-                6.0,
-                color,
-                Rgba::TRANSPARENT,
-                0.0,
-                z + 1,
-            ));
-            nodes.push(text_node(
-                &text,
-                legend_x + 18.0,
-                678.0,
-                13.0,
-                COLOR_TEXT,
-                z + 1,
-                None,
-            ));
-            legend_x += 18.0 + self.measure_width(&text) + 28.0;
+            legend_x =
+                self.paint_codes_legend_item(nodes, (legend_x, 680.0), &text, color, icon, z + 1);
         }
         // The family filter bar (React's sticky row).
         nodes.push(text_node_weighted(
@@ -53711,14 +54251,8 @@ impl AppInteractions {
                         None,
                         500,
                     ));
-                    let mut yx = CODES_PAGE_X + 16.0;
-                    for year in &code.years {
-                        let info = page
-                            .available_years
-                            .iter()
-                            .find(|(prefix, _)| *prefix == code.pub_prefix)
-                            .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
-                        let (fill, ink, border) = match &info {
+                    for badge in self.codes_year_badges(page, code, card.top) {
+                        let (fill, ink, border) = match &badge.info {
                             Some(info) if info.processed => {
                                 (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
                             }
@@ -53728,19 +54262,15 @@ impl AppInteractions {
                             Some(_) => (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
                             None => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
                         };
-                        let text = year.to_string();
-                        let w = self.paint_codes_badge(
+                        let (bx, by, _, bh) = badge.rect;
+                        self.paint_codes_icon_badge(
                             nodes,
-                            &text,
-                            yx,
-                            card.top + 104.0,
-                            22.0,
-                            fill,
-                            ink,
-                            border,
+                            &badge.year.to_string(),
+                            (bx, by, bh),
+                            (fill, ink, border),
+                            (Some(badge.lead_icon()), badge.trail_icon()),
                             z + 1,
                         );
-                        yx += w + 6.0;
                     }
                 }
             }

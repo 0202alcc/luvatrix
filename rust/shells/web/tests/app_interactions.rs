@@ -27467,6 +27467,1246 @@ fn the_model_codes_page_paints_reacts_sections() {
     );
 }
 
+// ── The home-pill destinations menu: one row per destination ────────────────
+// The menu is the shell's destinations entry (desktop and mobile). Every
+// destination appears exactly once, in the order the area slices
+// documented as they landed: React's own sidebar order (Home, Projects,
+// Notifications, Workflows, Tags), then the URL-only areas the shell
+// surfaces here (Codes, Developer, Admin, Parse).
+
+const HOME_PILL_DESTINATIONS: &[&str] = &[
+    "Home",
+    "Projects",
+    "Notifications",
+    "Workflows",
+    "Tags",
+    "Codes",
+    "Developer",
+    "Admin",
+    "Parse",
+];
+
+#[test]
+fn the_home_pill_menu_lists_each_destination_once_in_order() {
+    for frame in ["desktop", "mobile"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        tap(&mut ix, "home-pill");
+        let labels: Vec<String> = state(&mut ix)["menuOptions"]
+            .as_array()
+            .expect("the open menu publishes its rows")
+            .iter()
+            .map(|o| o["label"].as_str().unwrap_or("").to_string())
+            .collect();
+        for label in HOME_PILL_DESTINATIONS {
+            assert_eq!(
+                labels.iter().filter(|l| l == label).count(),
+                1,
+                "{frame}: the {label} destination appears exactly once: {labels:?}"
+            );
+        }
+        assert_eq!(
+            labels, HOME_PILL_DESTINATIONS,
+            "{frame}: the menu lists the destinations in the documented order"
+        );
+    }
+}
+
+// ── Codes parity: the proof driver ───────────────────────────────────────────
+
+/// The explorer's queried proof state: direct + inherited model-code hits
+/// and two legislative-document hits carrying React's document urls.
+fn codes_explorer_proof_data() -> String {
+    codes_explorer_page_data().replace(
+        "\"searchResult\": null,",
+        r#""searchResult": {
+            "fileVersionIds": ["fv-1", "fv-2"],
+            "relevantModelCodes": [
+                {"pubPrefix": "icc_ibc", "codeVersionYear": 2018, "state": "included",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"}},
+                {"pubPrefix": "icc_ifc", "codeVersionYear": 2021, "state": "missing",
+                 "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"}}
+            ],
+            "relevantLegislation": [
+                {"name": "Chicago 2019 ordinance", "state": "unprocessed",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"},
+                 "document": {"hash": "abc123def456789a", "type": "NEW_ADOPTION",
+                              "url": "https://example.org/ordinance.pdf"}},
+                {"name": "Illinois errata", "state": "included",
+                 "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"},
+                 "document": {"hash": "ffffffffffffffff", "type": "ERRATA",
+                              "url": "https://example.org/errata.pdf"}}
+            ]
+        },"#,
+    )
+}
+
+/// The model-codes link states, all on the first (on-screen) card: IBC's
+/// years cover React's four badge states — processed (2024), unprocessed
+/// (2021), empty folder (2018), missing (2015) — plus a folder status
+/// that carries no fileId (2012). IFC has no folder statuses at all.
+fn codes_model_codes_link_data() -> String {
+    r#"{
+        "codes": [
+            {"shortTitle": "IBC", "publisher": "icc", "longTitle": "International Building Code",
+             "family": "Building Code", "pubPrefix": "icc_ibc",
+             "years": [2024, 2021, 2018, 2015, 2012]},
+            {"shortTitle": "IFC", "publisher": "icc", "longTitle": null,
+             "family": "Fire Code", "pubPrefix": "icc_ifc", "years": [2021]}
+        ],
+        "codeAdoptions": [
+            {"codeVersionCodeShortTitle": "IBC", "codeVersionYear": 2018,
+             "jurisdictionSlug": "chicago", "jurisdictionCodeYear": 2019,
+             "adoptionYear": 2019, "effectiveStartDate": "2019-06-12T00:00:00.000Z",
+             "effectiveEndDate": null, "adoptionState": "ADOPTED_WITHOUT_AMENDMENTS"}
+        ],
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"}
+        ],
+        "availableYears": {
+            "icc_ibc": {"2024": {"processed": true, "hasPdfs": true, "fileId": "f-24"},
+                        "2021": {"processed": false, "hasPdfs": true, "fileId": "f-21"},
+                        "2018": {"processed": false, "hasPdfs": false, "fileId": "f-18"},
+                        "2012": {"processed": false, "hasPdfs": true}}
+        }
+    }"#
+    .to_string()
+}
+
+fn adopt_codes_link_data(d: &mut AppInteractions) {
+    d.apply_codes_explorer_page_data_native(&codes_explorer_proof_data())
+        .expect("the explorer scan adopts");
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("the documents scan adopts");
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_link_data())
+        .expect("the model-codes scan adopts");
+}
+
+/// The codes area's proof driver (the misc/admin lanes' recipe, env-gated
+/// so CI stays a no-op): the three link-bearing pages compose into scene
+/// JSON under CODES_PROOF_DIR — the side-by-sides' render half. A real
+/// text face for the layout's measurements rides CODES_PROOF_FONT (a path
+/// outside the repo; font bytes are never committed), else the repo's
+/// test font measures.
+#[test]
+fn dump_codes_proof_scenes() {
+    let Ok(dir) = std::env::var("CODES_PROOF_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+    for page in [
+        "explorer",
+        "documents",
+        "model-codes",
+        "model-codes-fire-code",
+    ] {
+        let mut d = desktop();
+        match std::env::var("CODES_PROOF_FONT") {
+            Ok(path) => {
+                let bytes = std::fs::read(path).expect("the proof font reads");
+                d.set_font_bytes("Switzer-Regular.ttf".to_string(), bytes)
+                    .expect("the proof font registers");
+            }
+            Err(_) => register_test_font(&mut d),
+        }
+        adopt_codes_link_data(&mut d);
+        tap_menu_option(&mut d, "home-pill", "Codes");
+        match page {
+            "explorer" => {}
+            "model-codes-fire-code" => {
+                tap_codes_tab(&mut d, "model-codes");
+                pick_codes_family(&mut d, "Fire Code");
+            }
+            _ => {
+                tap_codes_tab(&mut d, page);
+            }
+        }
+        let document = d
+            .compose(mapped_desktop_base())
+            .expect("the page's state composes");
+        std::fs::write(dir.join(format!("codes-{page}.json")), document)
+            .expect("the composed scene writes");
+    }
+}
+
+// ── Codes parity: the external links (the open-external lane) ───────────────
+// React's /codes pages carry three external anchors, each
+// `<a target="_blank" rel="noopener noreferrer">`: the model-codes year
+// badges (href `https://codes-index.drive-research.nomic.ai/drive/${fileId}`
+// whenever the year's folder status exists — a missing year renders a
+// plain span), the documents table's Link icon (href = the document's
+// url), and the explorer agent view's legislative-document names (href =
+// the document's url). The paint stays React's; the tap publishes the href
+// as the one-shot `codes.openExternal` ({seq, url}) and the interaction
+// glue performs React's navigation. Natively the intent stays observable
+// state. Only http(s) hrefs open (React 19 blocks javascript: hrefs; an
+// empty or absent href is no link).
+
+const CODES_INDEX_DRIVE: &str = "https://codes-index.drive-research.nomic.ai/drive/";
+
+/// The codes destination with all three pages' scans adopted, open on
+/// `page`.
+fn codes_on_page(page: &str) -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_codes_link_data(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    if page != "explorer" {
+        tap_codes_tab(&mut d, page);
+    }
+    d
+}
+
+fn tap_rect_center(d: &mut AppInteractions, r: &Value) -> String {
+    d.tap(
+        r["x"].as_f64().unwrap() + r["width"].as_f64().unwrap() / 2.0,
+        r["y"].as_f64().unwrap() + r["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+fn rect_of(r: &Value) -> (f64, f64, f64, f64) {
+    (
+        r["x"].as_f64().unwrap(),
+        r["y"].as_f64().unwrap(),
+        r["width"].as_f64().unwrap(),
+        r["height"].as_f64().unwrap(),
+    )
+}
+
+fn codes_year_badges(d: &mut AppInteractions, short_title: &str) -> Vec<Value> {
+    state(d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .expect("the model-code cards publish")
+        .iter()
+        .find(|c| c["shortTitle"] == short_title)
+        .unwrap_or_else(|| panic!("the {short_title} card publishes"))["yearBadges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the {short_title} card publishes its year badges"))
+        .clone()
+}
+
+fn codes_year_badge(d: &mut AppInteractions, short_title: &str, year: i64) -> Value {
+    codes_year_badges(d, short_title)
+        .into_iter()
+        .find(|b| b["year"] == year)
+        .unwrap_or_else(|| panic!("the {short_title} {year} badge publishes"))
+}
+
+fn codes_document_links(d: &mut AppInteractions) -> Vec<Value> {
+    state(d)["codes"]["documents"]["links"]
+        .as_array()
+        .expect("the documents table publishes its link cells")
+        .clone()
+}
+
+fn codes_legislation_links(d: &mut AppInteractions) -> Vec<Value> {
+    state(d)["codes"]["explorer"]["legislationLinks"]
+        .as_array()
+        .expect("the agent view publishes its document links")
+        .clone()
+}
+
+fn assert_no_external_intent(d: &mut AppInteractions, action: &str, context: &str) {
+    assert!(
+        !action.starts_with("codes-open-external"),
+        "{context}: nothing opens ({action})"
+    );
+    assert_eq!(
+        state(d)["codes"]["openExternal"],
+        Value::Null,
+        "{context}: no open-external intent publishes"
+    );
+}
+
+#[test]
+fn a_year_badge_tap_publishes_reacts_codes_index_href() {
+    let mut d = codes_on_page("model-codes");
+    assert_eq!(
+        state(&mut d)["codes"]["openExternal"],
+        Value::Null,
+        "no intent before a tap"
+    );
+    let badge = codes_year_badge(&mut d, "IBC", 2024);
+    let expected = format!("{CODES_INDEX_DRIVE}f-24");
+    assert_eq!(
+        badge["href"],
+        expected.as_str(),
+        "the badge carries React's href (the folder status's fileId under the codes index)"
+    );
+    assert_eq!(
+        tap_rect_center(&mut d, &badge),
+        format!("codes-open-external:{expected}")
+    );
+    assert_eq!(
+        state(&mut d)["codes"]["openExternal"],
+        json!({"seq": 1, "url": expected}),
+        "the tap publishes React's href as the one-shot"
+    );
+}
+
+#[test]
+fn every_present_year_links_and_a_missing_year_stays_reacts_span() {
+    // React links every year whose folder status exists (processed,
+    // unprocessed, and the empty folder alike — `!isMissing`); a missing
+    // year renders a plain span that opens nothing.
+    let mut d = codes_on_page("model-codes");
+    for (year, file_id) in [(2024, "f-24"), (2021, "f-21"), (2018, "f-18")] {
+        assert_eq!(
+            codes_year_badge(&mut d, "IBC", year)["href"],
+            format!("{CODES_INDEX_DRIVE}{file_id}").as_str(),
+            "the {year} badge links"
+        );
+    }
+    let missing = codes_year_badge(&mut d, "IBC", 2015);
+    assert_eq!(missing["href"], Value::Null, "the missing year is no link");
+    let action = tap_rect_center(&mut d, &missing);
+    assert_no_external_intent(&mut d, &action, "the missing year's span");
+}
+
+#[test]
+fn a_year_badge_without_a_file_id_fails_closed() {
+    // A folder status the scan carried without its fileId: React's
+    // template would build `/drive/undefined`; the shell never invents an
+    // href, so the badge stays inert.
+    let mut d = codes_on_page("model-codes");
+    let badge = codes_year_badge(&mut d, "IBC", 2012);
+    assert_eq!(badge["href"], Value::Null);
+    let action = tap_rect_center(&mut d, &badge);
+    assert_no_external_intent(&mut d, &action, "the fileId-less badge");
+}
+
+#[test]
+fn a_repeat_link_tap_republishes_with_a_fresh_seq() {
+    // React opens a tab per click; the seq is the glue's dedupe key, so
+    // the same href tapped twice publishes twice.
+    let mut d = codes_on_page("model-codes");
+    let badge = codes_year_badge(&mut d, "IBC", 2021);
+    tap_rect_center(&mut d, &badge);
+    tap_rect_center(&mut d, &badge);
+    assert_eq!(
+        state(&mut d)["codes"]["openExternal"],
+        json!({"seq": 2, "url": format!("{CODES_INDEX_DRIVE}f-21")})
+    );
+}
+
+#[test]
+fn the_published_year_badges_sit_on_the_painted_pills() {
+    // The paint and the tap read one geometry: every published badge rect
+    // is a painted pill carrying its year.
+    let mut d = codes_on_page("model-codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let badges = codes_year_badges(&mut d, "IBC");
+    assert_eq!(badges.len(), 5, "one badge per year (React's map)");
+    for badge in badges {
+        let (x, y, w, h) = rect_of(&badge);
+        assert!(
+            nodes.iter().any(|n| n["type"] == "rounded_rect"
+                && n["x"].as_f64() == Some(x)
+                && n["y"].as_f64() == Some(y)
+                && n["width"].as_f64() == Some(w)
+                && n["height"].as_f64() == Some(h)),
+            "a pill paints at the {} badge's rect",
+            badge["year"]
+        );
+        let year = badge["year"].to_string();
+        assert!(
+            styled_text_nodes(&nodes, &year)
+                .iter()
+                .any(|n| n["x"].as_f64() == Some(x + 8.0 + CODES_BADGE_ICON_SLOT)),
+            "the {year} label paints inside its pill, after the leading icon"
+        );
+    }
+}
+
+#[test]
+fn the_documents_link_icon_publishes_its_rows_url() {
+    let mut d = codes_on_page("documents");
+    let links = codes_document_links(&mut d);
+    assert_eq!(links.len(), 2, "one Link cell per visible row");
+    assert_eq!(links[0]["hash"], "abc123def456789a");
+    assert_eq!(links[0]["href"], "https://example.org/ordinance.pdf");
+    assert_eq!(links[1]["hash"], "ffffffffffffffff");
+    assert_eq!(
+        tap_rect_center(&mut d, &links[1]),
+        "codes-open-external:https://example.org/errata.pdf"
+    );
+    assert_eq!(
+        state(&mut d)["codes"]["openExternal"],
+        json!({"seq": 1, "url": "https://example.org/errata.pdf"}),
+        "the row's own url opens (React's href={{doc.url}})"
+    );
+}
+
+#[test]
+fn the_documents_link_cells_follow_the_filtered_rows() {
+    // The client-side filter re-rows the table; each Link cell stays with
+    // its own row's document.
+    let mut d = codes_on_page("documents");
+    let filter = state(&mut d)["codes"]["documents"]["filter"].clone();
+    tap_rect_center(&mut d, &filter["trigger"]);
+    let illinois = state(&mut d)["codes"]["documents"]["filterOptions"]
+        .as_array()
+        .expect("the open filter publishes its options")
+        .iter()
+        .find(|o| o["value"] == "illinois")
+        .expect("the illinois option")
+        .clone();
+    d.tap(
+        illinois["x"].as_f64().unwrap() + 100.0,
+        illinois["y"].as_f64().unwrap() + illinois["height"].as_f64().unwrap() / 2.0,
+    );
+    let links = codes_document_links(&mut d);
+    assert_eq!(links.len(), 1, "the filtered table's single row");
+    assert_eq!(links[0]["hash"], "ffffffffffffffff");
+    assert_eq!(
+        tap_rect_center(&mut d, &links[0]),
+        "codes-open-external:https://example.org/errata.pdf"
+    );
+}
+
+#[test]
+fn the_documents_table_paints_reacts_link_column() {
+    // React's last column: the "Link" header and a per-row LinkIcon
+    // (h-4 w-4, text-primary) — Phosphor's Link glyph, centered in the
+    // cell's tap slot.
+    let mut d = codes_on_page("documents");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Link"),
+        "the Link header paints"
+    );
+    for link in codes_document_links(&mut d) {
+        let (x, y, w, h) = rect_of(&link);
+        assert!(
+            nodes.iter().any(|n| n["type"] == "image"
+                && n["image_id"] == "icon-link"
+                && n["x"].as_f64() == Some(x + (w - 16.0) / 2.0)
+                && n["y"].as_f64() == Some(y + (h - 16.0) / 2.0)
+                && n["width"].as_f64() == Some(16.0)
+                && n["height"].as_f64() == Some(16.0)),
+            "the {} row's LinkIcon paints centered in its cell",
+            link["hash"]
+        );
+        assert!(
+            !nodes.iter().any(|n| n["type"] == "circle"
+                && n["cx"].as_f64().is_some_and(|cx| cx > x && cx < x + w)
+                && n["cy"].as_f64().is_some_and(|cy| cy > y && cy < y + h)),
+            "the interim icon slot left with the registered glyph"
+        );
+    }
+}
+
+#[test]
+fn a_document_url_that_is_not_http_fails_closed() {
+    // React 19 blocks javascript: hrefs and an empty url is no document:
+    // the shell opens http(s) hrefs only.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let json = codes_documents_page_data()
+        .replace("https://example.org/ordinance.pdf", "javascript:alert(1)")
+        .replace("https://example.org/errata.pdf", "");
+    d.apply_codes_documents_page_data_native(&json)
+        .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    for link in codes_document_links(&mut d) {
+        assert_eq!(link["href"], Value::Null, "{link}: no openable href");
+        let action = tap_rect_center(&mut d, &link);
+        assert_no_external_intent(&mut d, &action, "a non-http document url");
+    }
+}
+
+#[test]
+fn the_agent_views_document_name_publishes_its_url() {
+    let mut d = codes_on_page("explorer");
+    let s = state(&mut d);
+    let docs = s["codes"]["explorer"]["searchResult"]["relevantLegislation"]
+        .as_array()
+        .expect("the hits publish")
+        .clone();
+    let ordinance = docs
+        .iter()
+        .find(|doc| doc["name"] == "Chicago 2019 ordinance")
+        .expect("the ordinance hit");
+    assert_eq!(
+        ordinance["url"], "https://example.org/ordinance.pdf",
+        "the hit keeps the scanned document's url"
+    );
+    let links = codes_legislation_links(&mut d);
+    assert_eq!(links.len(), 2, "one link per painted document name");
+    let errata = links
+        .iter()
+        .find(|l| l["name"] == "Illinois errata")
+        .expect("the errata's link")
+        .clone();
+    assert_eq!(errata["href"], "https://example.org/errata.pdf");
+    assert_eq!(
+        tap_rect_center(&mut d, &errata),
+        "codes-open-external:https://example.org/errata.pdf"
+    );
+    assert_eq!(
+        state(&mut d)["codes"]["openExternal"],
+        json!({"seq": 1, "url": "https://example.org/errata.pdf"})
+    );
+}
+
+#[test]
+fn the_published_legislation_links_sit_on_the_painted_names() {
+    let mut d = codes_on_page("explorer");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for link in codes_legislation_links(&mut d) {
+        let (x, y, w, h) = rect_of(&link);
+        let name = link["name"].as_str().unwrap();
+        assert!(
+            styled_text_nodes(&nodes, name)
+                .iter()
+                .any(|n| n["x"].as_f64() == Some(x) && n["y"].as_f64() == Some(y)),
+            "the {name} link sits on its painted name"
+        );
+        assert!(w > 0.0 && w <= 360.0, "the link spans the name's ink ({w})");
+        assert!(h > 0.0 && h <= 22.0, "the link stays inside its row ({h})");
+    }
+}
+
+#[test]
+fn an_agent_view_document_without_a_url_stays_inert() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let json = codes_explorer_proof_data().replace(
+        r#""url": "https://example.org/errata.pdf""#,
+        r#""url": null"#,
+    );
+    d.apply_codes_explorer_page_data_native(&json)
+        .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let errata = codes_legislation_links(&mut d)
+        .into_iter()
+        .find(|l| l["name"] == "Illinois errata")
+        .expect("the errata's name still paints");
+    assert_eq!(errata["href"], Value::Null);
+    let action = tap_rect_center(&mut d, &errata);
+    assert_no_external_intent(&mut d, &action, "the url-less document name");
+}
+
+#[test]
+fn taps_beside_the_links_keep_the_codes_pages_behavior() {
+    // Only the anchors open: the space beside a badge row, a document's
+    // title cell, and an agent-view hit's type label publish nothing, and
+    // the pages' own affordances keep their behavior.
+    let mut d = codes_on_page("model-codes");
+    let first = codes_year_badge(&mut d, "IBC", 2024);
+    let (x, y, _, h) = rect_of(&first);
+    let action = d.tap(x - 6.0, y + h / 2.0).last_action();
+    assert_no_external_intent(&mut d, &action, "left of the badge row");
+    let last = codes_year_badge(&mut d, "IBC", 2012);
+    let (x, y, w, h) = rect_of(&last);
+    let action = d.tap(x + w + 40.0, y + h / 2.0).last_action();
+    assert_no_external_intent(&mut d, &action, "right of the badge row");
+    let copy = state(&mut d)["codes"]["modelCodes"]["copy"].clone();
+    assert_eq!(tap_rect_center(&mut d, &copy), "codes-copy-processed-json");
+    assert_no_external_intent(&mut d, "codes-copy-processed-json", "the Copy button");
+
+    let mut d = codes_on_page("documents");
+    let link = codes_document_links(&mut d)[0].clone();
+    let (_, y, _, h) = rect_of(&link);
+    let action = d.tap(600.0, y + h / 2.0).last_action();
+    assert_no_external_intent(&mut d, &action, "the row's title cell");
+
+    let mut d = codes_on_page("explorer");
+    let link = codes_legislation_links(&mut d)[0].clone();
+    let (_, y, _, h) = rect_of(&link);
+    let action = d.tap(CODES_PAGE_X_TEST + 420.0, y + h / 2.0).last_action();
+    assert_no_external_intent(&mut d, &action, "the hit's type label");
+}
+
+/// The codes pages' main-column left edge (the paint's CODES_PAGE_X).
+const CODES_PAGE_X_TEST: f64 = 276.0;
+
+#[test]
+fn the_open_external_intent_dies_with_the_screen() {
+    // The one-shot never outlives the destination: Home clears it, a
+    // re-entered screen replays nothing, and the seq keeps counting so the
+    // glue never mistakes a fresh open for the stale one.
+    let mut d = codes_on_page("documents");
+    let link = codes_document_links(&mut d)[0].clone();
+    tap_rect_center(&mut d, &link);
+    assert_eq!(state(&mut d)["codes"]["openExternal"]["seq"], 1);
+    tap_pill_option(&mut d, "Home");
+    assert_eq!(state(&mut d)["codes"]["openExternal"], Value::Null);
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(
+        state(&mut d)["codes"]["openExternal"],
+        Value::Null,
+        "a re-entered screen replays nothing"
+    );
+    tap_codes_tab(&mut d, "documents");
+    let link = codes_document_links(&mut d)[0].clone();
+    tap_rect_center(&mut d, &link);
+    assert_eq!(
+        state(&mut d)["codes"]["openExternal"],
+        json!({"seq": 2, "url": "https://example.org/ordinance.pdf"})
+    );
+}
+
+#[test]
+fn codes_external_links_leave_the_at_rest_frame_untouched() {
+    // The link-bearing scans are data until the destination opens, and a
+    // published intent leaves with the screen: the at-rest frame stays the
+    // base, node for node, on both frames.
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        adopt_codes_link_data(&mut ix);
+        let after = composed_nodes(&ix.compose(base.clone()).expect("compose at rest"));
+        assert_eq!(after.len(), before.len(), "{frame}: no overlays at rest");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+    let mut d = codes_on_page("model-codes");
+    let badge = codes_year_badge(&mut d, "IBC", 2024);
+    tap_rect_center(&mut d, &badge);
+    tap_pill_option(&mut d, "Home");
+    // The control makes the same home-pill selection without visiting
+    // codes (the pill's own selection highlight is not the codes lane's).
+    let mut control = desktop();
+    register_test_font(&mut control);
+    adopt_codes_link_data(&mut control);
+    tap_pill_option(&mut control, "Home");
+    assert_eq!(
+        composed(&mut d, &mapped_desktop_base()),
+        composed(&mut control, &mapped_desktop_base()),
+        "after a link tap and Home the chat frame composes exactly as if codes never opened"
+    );
+}
+
+#[test]
+fn malformed_codes_scans_publish_no_links() {
+    // A malformed envelope adopts nothing (no links publish); a link field
+    // of the wrong shape stays inert instead of guessing an href.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d
+        .apply_codes_documents_page_data_native(
+            r#"{"documents": {"url": "https://example.org/x.pdf"}}"#
+        )
+        .is_err());
+    assert!(d
+        .apply_codes_model_codes_page_data_native(
+            r#"{"codes": "IBC", "availableYears": {"icc_ibc": {"2024": {"processed": true, "hasPdfs": true, "fileId": "f-24"}}}}"#
+        )
+        .is_err());
+    assert!(d
+        .apply_codes_explorer_page_data_native(
+            r#"{"searchResult": {"relevantLegislation": [{"name": "x", "state": "included", "document": {"url": "https://example.org/x.pdf"}}]}}"#
+        )
+        .is_err());
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let s = state(&mut d);
+    assert_eq!(s["codes"]["explorer"], Value::Null, "nothing adopted");
+    assert_eq!(s["codes"]["documents"], Value::Null, "nothing adopted");
+    assert_eq!(s["codes"]["modelCodes"], Value::Null, "nothing adopted");
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data().replace(
+        r#""url": "https://example.org/ordinance.pdf""#,
+        r#""url": 42"#,
+    ))
+    .expect("a wrong-shaped field stays lenient");
+    d.apply_codes_model_codes_page_data_native(
+        &codes_model_codes_link_data().replace(r#""fileId": "f-24""#, r#""fileId": 24"#),
+    )
+    .expect("a wrong-shaped field stays lenient");
+    d.apply_codes_explorer_page_data_native(&codes_explorer_proof_data().replace(
+        r#""url": "https://example.org/ordinance.pdf""#,
+        r#""url": {"href": "https://example.org/ordinance.pdf"}"#,
+    ))
+    .expect("a wrong-shaped field stays lenient");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let ordinance = codes_legislation_links(&mut d)
+        .into_iter()
+        .find(|l| l["name"] == "Chicago 2019 ordinance")
+        .expect("the ordinance's name paints");
+    assert_eq!(
+        ordinance["href"],
+        Value::Null,
+        "an object url opens nothing"
+    );
+    tap_codes_tab(&mut d, "documents");
+    assert_eq!(
+        codes_document_links(&mut d)[0]["href"],
+        Value::Null,
+        "a numeric url opens nothing"
+    );
+    tap_codes_tab(&mut d, "model-codes");
+    assert_eq!(
+        codes_year_badge(&mut d, "IBC", 2024)["href"],
+        Value::Null,
+        "a numeric fileId opens nothing"
+    );
+}
+
+// ── Codes parity: the model-codes list's own behaviors and React's icons ────
+// model-codes-list.tsx: the family multi-select filters the cards list
+// (React's filteredCodes — an empty selection is every code) and its Clear
+// button, beside the trigger whenever selections exist, resets it; each
+// card's Years row sorts descending (`code.years.sort((a, b) => b - a)`),
+// and every badge leads with its state icon (Check processed, FolderOpen
+// empty folder, X missing, Clock unprocessed — h-3 w-3 mr-1) and, on a year
+// whose folder status exists, trails ArrowSquareOut (h-3 w-3 ml-1).
+// documents-filter.tsx: the Status badge leads with its state icon, and an
+// empty Affected Codes cell reads "None" ("N/A" when the document carries
+// no list at all).
+
+/// One badge icon slot: React's 12px glyph (`[&>svg]:size-3`) plus the
+/// badge's gap-1 and the icon's own 4px margin.
+const CODES_BADGE_ICON_SLOT: f64 = 20.0;
+
+fn codes_card_titles(d: &mut AppInteractions) -> Vec<String> {
+    state(d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .expect("the model-code cards publish")
+        .iter()
+        .map(|c| c["shortTitle"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// Check one family in the multi-select, then close the dropdown with an
+/// outside tap (React's popover closes on an outside click).
+fn pick_codes_family(d: &mut AppInteractions, family: &str) {
+    let families = state(d)["codes"]["modelCodes"]["families"].clone();
+    tap_rect_center(d, &families["trigger"]);
+    let option = state(d)["codes"]["modelCodes"]["familiesOptions"]
+        .as_array()
+        .expect("the open dropdown publishes its options")
+        .iter()
+        .find(|o| o["label"] == family)
+        .unwrap_or_else(|| panic!("the {family} option"))
+        .clone();
+    d.tap(
+        option["x"].as_f64().unwrap() + 60.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(d.tap(1700.0, 160.0).last_action(), "codes-families-close");
+}
+
+fn image_at(nodes: &[Value], id: &str, rect: (f64, f64, f64, f64)) -> bool {
+    nodes.iter().any(|n| {
+        n["type"] == "image"
+            && n["image_id"] == id
+            && n["x"].as_f64() == Some(rect.0)
+            && n["y"].as_f64() == Some(rect.1)
+            && n["width"].as_f64() == Some(rect.2)
+            && n["height"].as_f64() == Some(rect.3)
+    })
+}
+
+#[test]
+fn the_family_filter_filters_the_model_code_cards() {
+    let mut d = codes_on_page("model-codes");
+    assert_eq!(
+        codes_card_titles(&mut d),
+        ["IBC", "IFC"],
+        "an empty selection lists every code"
+    );
+    let first_top = state(&mut d)["codes"]["modelCodes"]["cards"][0]["top"].clone();
+    let ibc_2024 = codes_year_badge(&mut d, "IBC", 2024);
+    pick_codes_family(&mut d, "Fire Code");
+    assert_eq!(
+        codes_card_titles(&mut d),
+        ["IFC"],
+        "React's filteredCodes: only the selected family's cards"
+    );
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["cards"][0]["top"],
+        first_top,
+        "the remaining card takes the list's top"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "IBC").is_empty(),
+        "the filtered-out card does not paint"
+    );
+    assert!(
+        !styled_text_nodes(&nodes, "IFC").is_empty(),
+        "the selected family's card paints"
+    );
+    let action = tap_rect_center(&mut d, &ibc_2024);
+    assert_no_external_intent(&mut d, &action, "the filtered-out card's badge");
+}
+
+#[test]
+fn the_family_filters_clear_resets_with_the_dropdown_closed() {
+    // React's Clear button sits beside the trigger (flex gap-4) whenever
+    // selections exist, independent of the popover.
+    let mut d = codes_on_page("model-codes");
+    pick_codes_family(&mut d, "Fire Code");
+    let s = state(&mut d);
+    assert_eq!(s["codes"]["modelCodes"]["familiesOpen"], false);
+    let families = &s["codes"]["modelCodes"]["families"];
+    let (tx, _, tw, _) = rect_of(&families["trigger"]);
+    let clear = families["clear"].clone();
+    assert_eq!(
+        clear["x"].as_f64(),
+        Some(tx + tw + 16.0),
+        "the Clear button follows the trigger at React's gap-4"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "Clear")
+            .iter()
+            .any(|n| n["x"].as_f64() == clear["x"].as_f64()),
+        "the Clear label paints at its rect"
+    );
+    assert_eq!(tap_rect_center(&mut d, &clear), "codes-families-clear");
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["families"]["selected"],
+        json!([])
+    );
+    assert_eq!(codes_card_titles(&mut d), ["IBC", "IFC"]);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "Clear").is_empty(),
+        "no selections, no Clear"
+    );
+}
+
+#[test]
+fn the_family_selection_dies_with_the_model_codes_page() {
+    // React's selectedFamilies is ModelCodesList's useState: leaving the
+    // /codes/model-codes route (a tab switch, Home) unmounts it, and the
+    // next visit lists every code again.
+    let mut d = codes_on_page("model-codes");
+    pick_codes_family(&mut d, "Fire Code");
+    tap_codes_tab(&mut d, "documents");
+    tap_codes_tab(&mut d, "model-codes");
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["families"]["selected"],
+        json!([]),
+        "a tab switch remounts the list"
+    );
+    assert_eq!(codes_card_titles(&mut d), ["IBC", "IFC"]);
+    pick_codes_family(&mut d, "Fire Code");
+    tap_pill_option(&mut d, "Home");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["families"]["selected"],
+        json!([]),
+        "leaving the destination unmounts the list"
+    );
+}
+
+#[test]
+fn the_year_badges_sort_descending_like_react() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_link_data().replace(
+        "[2024, 2021, 2018, 2015, 2012]",
+        "[2018, 2012, 2024, 2015, 2021]",
+    ))
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let badges = codes_year_badges(&mut d, "IBC");
+    let years: Vec<i64> = badges.iter().map(|b| b["year"].as_i64().unwrap()).collect();
+    assert_eq!(
+        years,
+        [2024, 2021, 2018, 2015, 2012],
+        "React's code.years.sort((a, b) => b - a)"
+    );
+    assert!(
+        badges
+            .windows(2)
+            .all(|pair| pair[0]["x"].as_f64() < pair[1]["x"].as_f64()),
+        "the row paints left to right in that order"
+    );
+    assert_eq!(
+        tap_rect_center(&mut d, &badges[0]),
+        format!("codes-open-external:{CODES_INDEX_DRIVE}f-24")
+    );
+}
+
+#[test]
+fn the_year_badges_carry_reacts_state_and_link_icons() {
+    let mut d = codes_on_page("model-codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The inks follow the pill: white on the colored pills
+    // (text-primary-foreground), muted on the missing year's outline span.
+    for (year, lead, trails) in [
+        (2024, "icon-check", true),
+        (2021, "icon-clock", true),
+        (2018, "icon-folder-open", true),
+        (2015, "icon-x-muted", false),
+        (2012, "icon-clock", true),
+    ] {
+        let badge = codes_year_badge(&mut d, "IBC", year);
+        let (x, y, w, h) = rect_of(&badge);
+        assert!(
+            image_at(&nodes, lead, (x + 8.0, y + (h - 12.0) / 2.0, 12.0, 12.0)),
+            "the {year} badge leads with {lead}"
+        );
+        let trail = (x + w - 8.0 - 12.0, y + (h - 12.0) / 2.0, 12.0, 12.0);
+        assert_eq!(
+            image_at(&nodes, "icon-arrow-square-out-white", trail),
+            trails,
+            "the {year} badge's white ArrowSquareOut follows React's !isMissing"
+        );
+        let label = styled_text_nodes(&nodes, &year.to_string())
+            .into_iter()
+            .find(|n| n["x"].as_f64() == Some(x + 8.0 + CODES_BADGE_ICON_SLOT))
+            .unwrap_or_else(|| panic!("the {year} label paints after its icon"));
+        let slots = if trails { 2.0 } else { 1.0 } * CODES_BADGE_ICON_SLOT;
+        assert_eq!(
+            label["max_width_px"].as_f64(),
+            Some(w - 16.0 - slots),
+            "the {year} pill widens by its icon slots"
+        );
+    }
+}
+
+#[test]
+fn the_documents_status_badges_carry_reacts_state_icons() {
+    // React's Status badge leads with Check (processed), Clock
+    // (unprocessed), or WarningCircle (missing — in the outline badge's
+    // muted ink).
+    let status_icon = |d: &mut AppInteractions, row: usize| -> (Vec<Value>, f64) {
+        let link = codes_document_links(d)[row].clone();
+        (
+            composed(d, &mapped_desktop_base()),
+            link["y"].as_f64().unwrap(),
+        )
+    };
+    let mut d = codes_on_page("documents");
+    let (nodes, y) = status_icon(&mut d, 0);
+    assert!(
+        image_at(&nodes, "icon-check", (308.0, y + 6.0, 12.0, 12.0)),
+        "the processed row leads with Check"
+    );
+    assert!(
+        styled_text_nodes(&nodes, "abc123def456789a")
+            .iter()
+            .any(|n| n["x"].as_f64() == Some(308.0 + CODES_BADGE_ICON_SLOT)),
+        "the hash follows the icon"
+    );
+    let (nodes, y) = status_icon(&mut d, 1);
+    assert!(
+        image_at(
+            &nodes,
+            "icon-warning-circle-muted",
+            (308.0, y + 6.0, 12.0, 12.0)
+        ),
+        "the missing row leads with the muted WarningCircle"
+    );
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "circle"
+            && n["cx"].as_f64() == Some(314.0)
+            && n["cy"].as_f64() == Some(y + 12.0)),
+        "the interim left with the glyph"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data().replace(
+        r#""coverage": {"abc123def456789a""#,
+        r#""coverage": {"ffffffffffffffff": {"hasFiles": true, "processed": false}, "abc123def456789a""#,
+    ))
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let (nodes, y) = status_icon(&mut d, 1);
+    assert!(
+        image_at(&nodes, "icon-clock", (308.0, y + 6.0, 12.0, 12.0)),
+        "the unprocessed row leads with Clock"
+    );
+}
+
+#[test]
+fn an_empty_affected_codes_cell_paints_reacts_none() {
+    let mut d = codes_on_page("documents");
+    let errata_y = codes_document_links(&mut d)[1]["y"].as_f64().unwrap();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "None").iter().any(|n| {
+            n["x"].as_f64() == Some(1520.0)
+                && n["y"].as_f64() == Some(errata_y + 6.0)
+                && n["font_size_px"].as_f64() == Some(12.0)
+        }),
+        "the empty list reads React's muted None"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(
+        &codes_documents_page_data().replace(r#""affectedCodes": []"#, r#""affectedCodes": null"#),
+    )
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "N/A")
+            .iter()
+            .any(|n| n["x"].as_f64() == Some(1520.0)),
+        "a document without a list reads N/A"
+    );
+    assert!(styled_text_nodes(&nodes, "None").is_empty());
+}
+
+#[test]
+fn overlay_image_ids_carries_the_codes_glyphs() {
+    let ids = desktop().overlay_image_ids();
+    for id in ["icon-link", "icon-clock", "icon-folder-open"] {
+        assert!(ids.contains(&id.to_string()), "the {id} glyph is declared");
+    }
+}
+
+// The legends and the agent view's state icons carry React's colored
+// inks (`flex items-center gap-2`: the w-3 h-3 dot, the h-4 w-4 icon, the
+// label; items at gap-4): emerald Check, amber Clock, slate FolderOpen,
+// rose WarningCircle. The colored glyph variants (and the white / muted
+// ones the pills use) ride the icon lane (#474): its register declares
+// and ships them.
+
+// drive-next styles with Tailwind v4 (@tailwindcss/postcss 4.1.15) and
+// no palette override, so React's emerald / amber / slate / rose are v4's
+// oklch defaults — the sRGB below is what Chrome paints for each.
+/// emerald-500: oklch(69.6% 0.17 162.48).
+const TW4_EMERALD_500: [u8; 4] = [0, 188, 125, 255];
+/// amber-500: oklch(76.9% 0.188 70.08).
+const TW4_AMBER_500: [u8; 4] = [254, 154, 0, 255];
+/// slate-400: oklch(70.4% 0.04 256.788).
+const TW4_SLATE_400: [u8; 4] = [144, 161, 185, 255];
+/// rose-500: oklch(64.5% 0.246 16.439).
+const TW4_ROSE_500: [u8; 4] = [255, 32, 86, 255];
+/// emerald-50 / emerald-200 / emerald-900 (the processed items' badges).
+const TW4_EMERALD_50: [u8; 4] = [236, 253, 245, 255];
+const TW4_EMERALD_200: [u8; 4] = [164, 244, 207, 255];
+const TW4_EMERALD_900: [u8; 4] = [0, 79, 59, 255];
+
+#[test]
+fn the_codes_palette_paints_reacts_tailwind_v4_inks() {
+    let mut d = codes_on_page("model-codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let fill_at = |rect: (f64, f64, f64, f64)| -> Value {
+        nodes
+            .iter()
+            .find(|n| {
+                n["type"] == "rounded_rect"
+                    && n["x"].as_f64() == Some(rect.0)
+                    && n["y"].as_f64() == Some(rect.1)
+                    && n["width"].as_f64() == Some(rect.2)
+            })
+            .map(|n| n["color_rgba"].clone())
+            .unwrap_or(Value::Null)
+    };
+    for (year, ink) in [
+        (2024, TW4_EMERALD_500),
+        (2021, TW4_AMBER_500),
+        (2018, TW4_SLATE_400),
+    ] {
+        let badge = codes_year_badge(&mut d, "IBC", year);
+        assert_eq!(
+            fill_at(rect_of(&badge)),
+            json!(ink),
+            "the {year} pill paints React's v4 ink"
+        );
+    }
+    let label = styled_text_nodes(&nodes, "IBC (2024)")
+        .into_iter()
+        .next()
+        .expect("the processed item paints")
+        .clone();
+    assert_eq!(label["color_rgba"], json!(TW4_EMERALD_900));
+    let pill = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"].as_f64() == Some(label["x"].as_f64().unwrap() - 8.0)
+                && n["color_rgba"] == json!(TW4_EMERALD_50)
+        })
+        .expect("the processed item's emerald-50 pill paints");
+    assert_eq!(pill["stroke_rgba"], json!(TW4_EMERALD_200));
+    for ink in [TW4_EMERALD_500, TW4_AMBER_500, TW4_SLATE_400, TW4_ROSE_500] {
+        assert!(
+            nodes.iter().any(|n| n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(644.0)
+                && n["color_rgba"] == json!(ink)),
+            "the progress bar carries a {ink:?} segment"
+        );
+    }
+}
+
+/// The legend items at one row: each dot's x (sorted) with its rgba.
+fn legend_dots(nodes: &[Value], y: f64) -> Vec<(f64, Value)> {
+    let mut dots: Vec<(f64, Value)> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(y)
+                && n["width"].as_f64() == Some(12.0)
+                && n["height"].as_f64() == Some(12.0)
+        })
+        .map(|n| (n["x"].as_f64().unwrap(), n["color_rgba"].clone()))
+        .collect();
+    dots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    dots
+}
+
+fn assert_legend_icons(nodes: &[Value], dot_y: f64, expected: &[(&str, &str, [u8; 4])]) {
+    let dots = legend_dots(nodes, dot_y);
+    assert_eq!(dots.len(), expected.len(), "one dot per legend item");
+    let mut previous_label_end = f64::MIN;
+    for ((x, rgba), (icon, label, color)) in dots.iter().zip(expected) {
+        assert_eq!(rgba, &json!(color), "the {label} dot's ink");
+        assert!(
+            image_at(nodes, icon, (x + 20.0, dot_y - 2.0, 16.0, 16.0)),
+            "the {label} item's {icon} follows its dot at gap-2"
+        );
+        let text = nodes
+            .iter()
+            .find(|n| {
+                n["type"] == "text"
+                    && n["x"].as_f64() == Some(x + 44.0)
+                    && n["text"].as_str().is_some_and(|t| t.starts_with(label))
+            })
+            .unwrap_or_else(|| panic!("the {label} label follows its icon at gap-2"));
+        assert!(*x > previous_label_end, "the {label} item follows the last");
+        previous_label_end = text["x"].as_f64().unwrap();
+    }
+}
+
+#[test]
+fn the_progress_legend_carries_reacts_state_icons() {
+    let mut d = codes_on_page("model-codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_legend_icons(
+        &nodes,
+        680.0,
+        &[
+            ("icon-check-emerald", "Processed:", TW4_EMERALD_500),
+            ("icon-clock-amber", "Unprocessed:", TW4_AMBER_500),
+            ("icon-folder-open-slate", "Empty folder:", TW4_SLATE_400),
+            ("icon-warning-circle-rose", "Missing:", TW4_ROSE_500),
+        ],
+    );
+}
+
+#[test]
+fn the_documents_coverage_legend_carries_reacts_state_icons() {
+    let mut d = codes_on_page("documents");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_legend_icons(
+        &nodes,
+        380.0,
+        &[
+            ("icon-check-emerald", "Processed:", TW4_EMERALD_500),
+            ("icon-clock-amber", "Unprocessed:", TW4_AMBER_500),
+            ("icon-warning-circle-rose", "Missing:", TW4_ROSE_500),
+        ],
+    );
+}
+
+#[test]
+fn the_agent_views_hit_badges_carry_reacts_state_icons() {
+    // getStateIcon: h-3 w-3 mr-1 leading each model-code hit's outline
+    // badge — emerald Check included, amber Clock unprocessed, rose
+    // WarningCircle missing.
+    let hit_icon = |nodes: &[Value], label: &str, icon: &str| {
+        let text = styled_text_nodes(nodes, label)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("the {label} hit paints"))
+            .clone();
+        let (tx, ty) = (text["x"].as_f64().unwrap(), text["y"].as_f64().unwrap());
+        assert!(
+            image_at(
+                nodes,
+                icon,
+                (tx - CODES_BADGE_ICON_SLOT, ty + 3.0, 12.0, 12.0)
+            ),
+            "the {label} hit leads with {icon}"
+        );
+    };
+    let mut d = codes_on_page("explorer");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    hit_icon(&nodes, "icc_ibc_2018", "icon-check-emerald");
+    hit_icon(&nodes, "icc_ifc_2021", "icon-warning-circle-rose");
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_proof_data().replacen(
+        r#""state": "missing""#,
+        r#""state": "unprocessed""#,
+        1,
+    ))
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    hit_icon(&nodes, "icc_ifc_2021", "icon-clock-amber");
+}
+
+/// The glyph variants the codes paint references that the icon lane
+/// (#474) declares and ships — this lane adds no assets for them.
+const CODES_ICON_LANE_PENDING: &[&str] = &[
+    "icon-arrow-square-out-white",
+    "icon-check-emerald",
+    "icon-clock-amber",
+    "icon-folder-open-slate",
+    "icon-warning-circle-muted",
+    "icon-warning-circle-rose",
+    "icon-x-muted",
+];
+
+#[test]
+fn the_codes_paint_awaits_exactly_the_icon_lanes_variants() {
+    // Every icon the codes pages paint is declared, except exactly the
+    // icon lane's pending variants. When #474 lands and merges in, this
+    // pending set must shrink to empty: a name left over here is an id
+    // mismatch between the lanes (the glyph would drop silently at boot).
+    let mut painted = std::collections::BTreeSet::new();
+    let declared = desktop().overlay_image_ids();
+    for page in ["explorer", "documents", "model-codes"] {
+        let mut d = codes_on_page(page);
+        for node in composed(&mut d, &mapped_desktop_base()) {
+            if let Some(id) = node["image_id"].as_str() {
+                if id.starts_with("icon-") {
+                    painted.insert(id.to_string());
+                }
+            }
+        }
+    }
+    let undeclared: Vec<&str> = painted
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !declared.iter().any(|known| known == id))
+        .collect();
+    assert_eq!(
+        undeclared, CODES_ICON_LANE_PENDING,
+        "the codes paint's undeclared glyphs are exactly the icon lane's pending variants"
+    );
+}
+
 // ── Admin parity (LPM-15): the admin surface — the destinations entry, the
 // React-derived chrome (SurfaceSidebarHeader + the four nav groups), and the
 // Overview page's cards (banner, setup, usage limits, active users). Every
