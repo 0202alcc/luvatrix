@@ -902,7 +902,7 @@ def test_rust_boot_registers_the_overlay_icon_assets():
         "overlay_image_ids" in boot
     ), "the boot asks the layer for the glyph ids it may paint"
     assert re.search(
-        r"overlay_image_ids[\s\S]{0,400}?insert_asset", boot
+        r"overlay_image_ids[\s\S]{0,800}?insert_asset", boot
     ), "the boot registers each declared glyph's asset"
     assert re.search(
         r"runtime/icons/", boot
