@@ -3578,12 +3578,6 @@ impl AppInteractions {
                 self.last_action = "search-new-chat".to_string();
                 return self.outcome(1);
             }
-            let (cx, cy, cw, ch) = self.search_close_rect();
-            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
-                self.close_search();
-                self.last_action = "search-close".to_string();
-                return self.outcome(1);
-            }
             let (dx, dy, dw, dh) = self.search_dialog_box();
             if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
                 return self.outcome(1);
@@ -11665,13 +11659,6 @@ impl AppInteractions {
         let (dx, _, dw, _) = self.search_dialog_box();
         let (_, iy, _, ih) = self.search_dialog_input_rect();
         (dx + 12.0, iy + ih + 8.0, dw - 24.0, 36.0)
-    }
-
-    /// DialogContent's close X: the 16px glyph at top-4 right-4 of the
-    /// input band (the band is the dialog's first row in React).
-    fn search_close_rect(&self) -> (f64, f64, f64, f64) {
-        let (ix, iy, iw, _) = self.search_dialog_input_rect();
-        (ix + iw - 32.0, iy + 16.0, 16.0, 16.0)
     }
 
     fn search_new_chat_hit(&self, x: f64, y: f64) -> bool {
@@ -24067,11 +24054,9 @@ impl AppInteractions {
         // from React's UI (no compiled modal donor): the centered card,
         // the command input (placeholder while empty; the caret at the
         // query's end while focused), the leading New chat row, the
-        // "Searching…" / "No chats found." states, and the result rows,
-        // with React's glyphs: the input's MagnifyingGlass, the items'
-        // PlusIcon/ChatTextIcon (px-2, gap-2), the SpinnerIcon, and
-        // DialogContent's close X. The dialog insets its bands 12px, so
-        // React's offsets ride each band's own rect.
+        // "Searching…" / "No chats found." states, and the result rows.
+        // React's row icons (PlusIcon/ChatTextIcon) and the spinner are
+        // the icon lane's — the interim paints the labeled rows.
         if let Some(dialog) = self.search_dialog.clone() {
             let (dx, dy, dw, dh) = self.search_dialog_box();
             nodes.push(SceneNode::Shadow {
@@ -24098,12 +24083,7 @@ impl AppInteractions {
                 0.0,
                 Z_DIALOG_BAND + 1,
             ));
-            let (ix, iy, iw, ih) = self.search_dialog_input_rect();
-            nodes.push(icon_node(
-                "icon-magnifying-glass",
-                (ix + 12.0, iy, 16.0, ih),
-                Z_DIALOG_BAND + 2,
-            ));
+            let (ix, iy, iw, _ih) = self.search_dialog_input_rect();
             let (content, color) = if dialog.query.is_empty() {
                 (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED)
             } else {
@@ -24111,17 +24091,12 @@ impl AppInteractions {
             };
             nodes.push(text_node(
                 &content,
-                ix + 36.0,
+                ix + 12.0,
                 iy + 14.0,
                 16.0,
                 color,
                 Z_DIALOG_BAND + 2,
-                Some(iw - 36.0 - 40.0),
-            ));
-            nodes.push(icon_node(
-                "icon-x",
-                self.search_close_rect(),
-                Z_DIALOG_BAND + 2,
+                Some(iw - 24.0),
             ));
             // The caret at the query's end while the dialog holds focus.
             if self.focus && self.caret_on {
@@ -24131,7 +24106,7 @@ impl AppInteractions {
                     self.measure_width(&dialog.query)
                 };
                 nodes.push(SceneNode::Rect {
-                    x: (ix + 36.0 + advance).min(ix + iw - 40.0),
+                    x: (ix + 12.0 + advance).min(ix + iw - 8.0),
                     y: iy + 14.0,
                     width: 2.0,
                     height: 20.0,
@@ -24140,37 +24115,20 @@ impl AppInteractions {
                 });
             }
             let (nx, ny, nw, nh) = self.search_new_chat_rect();
-            nodes.push(icon_node(
-                "icon-plus-muted",
-                (nx + 8.0, ny, 16.0, nh),
-                Z_DIALOG_BAND + 2,
-            ));
             nodes.push(text_node(
                 "New chat",
-                nx + 32.0,
+                nx + 16.0,
                 ny + 9.0,
                 13.0,
                 COLOR_TEXT,
                 Z_DIALOG_BAND + 2,
-                Some(nw - 40.0),
+                Some(nw - 32.0),
             ));
             if dialog.loading && dialog.results.is_empty() {
-                // React's loading row: justify-center gap-2 — the spinner
-                // and its label centered as one group (the glyph paints
-                // static; scene v0 image nodes carry no rotation).
-                let label = "Searching…";
-                let group = 16.0 + 8.0 + self.measure_width(label);
-                let gx = dx + ((dw - group) / 2.0).max(24.0);
-                let label_y = ny + nh + 16.0;
-                nodes.push(icon_node(
-                    "icon-spinner-muted",
-                    (gx, label_y - 1.0, 16.0, 18.0),
-                    Z_DIALOG_BAND + 2,
-                ));
                 nodes.push(text_node(
-                    label,
-                    gx + 24.0,
-                    label_y,
+                    "Searching…",
+                    dx + 24.0,
+                    ny + nh + 16.0,
                     13.0,
                     COLOR_MUTED,
                     Z_DIALOG_BAND + 2,
@@ -24214,12 +24172,7 @@ impl AppInteractions {
                         };
                         let rx = dx + 12.0;
                         let rw = dw - 24.0;
-                        nodes.push(icon_node(
-                            "icon-chat-text-muted",
-                            (rx + 8.0, y, 16.0, 36.0),
-                            Z_DIALOG_BAND + 2,
-                        ));
-                        let mut segment_x = rx + 32.0;
+                        let mut segment_x = rx + 16.0;
                         for (segment, matched) in
                             highlighted_segments(&row.title, &dialog.applied_query)
                         {
@@ -39018,11 +38971,6 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-calendar-muted",
     "icon-caret-down-faint",
     "icon-stack-primary",
-    // The search dialog: the New chat item, the result rows, the
-    // Searching… state.
-    "icon-plus-muted",
-    "icon-chat-text-muted",
-    "icon-spinner-muted",
     // The parse header's file glyph and clear button; the onboarding
     // rows' status icons and caret; LearnBasics' team tiles.
     "icon-file-muted",
