@@ -27804,3 +27804,122 @@ fn the_admin_budgets_page_paints_the_disabled_and_empty_variants() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No projects yet"), "the empty overview stays");
 }
+
+const ADMIN_ROW_WORKFLOWS: f64 = 552.0;
+
+/// The /admin/workflows page's scanned data: the WorkflowsStatsServer's
+/// server-rendered counts (`stats`) and the WorkflowsAdminCard's props.
+fn admin_workflows_envelope() -> String {
+    r#"{
+      "stats": {"total": 12, "totalRuns": 1234, "active": 5},
+      "workflows": [
+        {"id": "w1", "name": "RFI Response", "slug": null, "description": "Drafts responses to RFIs", "workflowClass": "assistant", "createdAt": "2026-06-01T00:00:00.000Z", "runCount": 1204, "lastRunAt": "2026-12-13T22:00:00.000Z", "avgSpendUsd": 0.42, "isNomic": false, "isOrganizationWide": true, "placements": [], "hiddenPlacementCount": 0, "collaborators": [{"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co", "image": null, "permission": "OWNER"}]},
+        {"id": "w2", "name": "Submittal Review", "slug": null, "description": null, "workflowClass": null, "createdAt": "2026-07-01T00:00:00.000Z", "runCount": 30, "lastRunAt": null, "avgSpendUsd": null, "isNomic": true, "isOrganizationWide": false, "placements": [], "hiddenPlacementCount": 0, "collaborators": []}
+      ],
+      "totalFiltered": 30,
+      "currentPage": 1,
+      "pageSize": 25,
+      "currentSearch": null,
+      "currentSort": null,
+      "currentPeriod": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_workflows_page_paints_the_scanned_stats_and_table() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_WORKFLOWS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_WORKFLOWS_TABLE), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS)
+        .expect("the workflows page adopts");
+    assert_eq!(adopted, 2);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_WORKFLOWS_TABLE), "the table skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Workflows",
+        // The stats band (the server-rendered counts).
+        "Total Workflows",
+        "12",
+        "Total Runs",
+        "1,234",
+        "Active",
+        "5",
+        // The card header + filters.
+        "All Workflows",
+        "View and manage workflows created in your organization",
+        "Export CSV",
+        "Search workflows...",
+        "Most Runs",
+        "1d",
+        "7d",
+        "30d",
+        "All",
+        // The table.
+        "Name",
+        "Visibility",
+        "Runs",
+        "Avg Spend",
+        "Last Run",
+        "RFI Response",
+        "Drafts responses to RFIs",
+        "1,204",
+        "$0.42",
+        "about 6 hours ago",
+        "Submittal Review",
+        "30",
+        "-",
+        "Never",
+        // Past one page: React's page footer.
+        "Page 1 of 2 (30 workflows)",
+        "Previous",
+        "Next",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the workflows page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_workflows_page_streams_its_blocks_independently() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_WORKFLOWS);
+    // The stats are their own MeasuredSuspense boundary: a scan without
+    // them keeps React's stats skeleton band over the landed table.
+    let without_stats = admin_workflows_envelope().replace(
+        r#""stats": {"total": 12, "totalRuns": 1234, "active": 5},"#,
+        "",
+    );
+    d.apply_admin_workflows_data_native(&without_stats, NOW_MS)
+        .expect("the table adopts without the stats");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_STATS_BAND), "the stats skeleton band stays");
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "RFI Response"));
+    assert!(!texts.iter().any(|t| t == "Total Workflows"));
+    // The empty table: React's search-aware copy.
+    let empty = r#"{"stats": {"total": 0, "totalRuns": 0, "active": 0}, "workflows": [], "totalFiltered": 0, "currentPage": 1, "pageSize": 25, "currentSearch": "zzz"}"#;
+    d.apply_admin_workflows_data_native(empty, NOW_MS)
+        .expect("the empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No workflows match your filters"), "{texts:?}");
+    let unfiltered = empty.replace(r#", "currentSearch": "zzz""#, "");
+    d.apply_admin_workflows_data_native(&unfiltered, NOW_MS)
+        .expect("the unfiltered empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No workflows found"));
+    for malformed in ["{}", r#"{"workflows": null}"#, r#"{"stats": {"total": 1}}"#] {
+        assert!(d.apply_admin_workflows_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No workflows found"), "the last landing stays");
+}
