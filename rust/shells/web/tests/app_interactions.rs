@@ -21551,7 +21551,11 @@ fn the_queue_rail_saves_and_cancels_the_inline_edit_like_react() {
     assert_eq!(tap_value_rect(&mut d, &cancel), "queue-edit-cancel:q-1");
     assert_eq!(state(&mut d)["queueEdit"], Value::Null);
     assert_ne!(state(&mut d)["focus"], "queue-edit");
-    assert_eq!(row(&mut d)["actions"]["cancel"], Value::Null, "the rail is Edit again");
+    assert_eq!(
+        row(&mut d)["actions"]["cancel"],
+        Value::Null,
+        "the rail is Edit again"
+    );
     // Escape cancels too (the editor's keydown).
     let edit = row(&mut d)["actions"]["edit"].clone();
     tap_value_rect(&mut d, &edit);
@@ -28281,6 +28285,32 @@ fn a_long_mcp_list_scrolls_inside_reacts_max_height() {
     assert!(d.scroll_capabilities_picker(-5000.0));
     assert_eq!(picker_row(&mut d, "Tools")["visible"], true);
 }
+#[test]
+fn the_popover_glyphs_ride_reacts_inks() {
+    // Only register glyphs whose baked ink matches React's paint: the
+    // search row's muted MagnifyingGlass (text-muted-foreground) is the
+    // register's icon-magnifying-glass (#a3a39a). The Codes Search row's
+    // magnifier and Add MCP's plus are foreground ink in React — the
+    // register carries them muted / white (a white plus vanishes on the
+    // surface), so they keep the documented interim (no glyph).
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_icons_declared(&d, &nodes);
+    let search = picker(&mut d)["search"].clone();
+    let magnifiers = icon_nodes(&nodes, "icon-magnifying-glass");
+    assert_eq!(magnifiers.len(), 1, "the search row's magnifier only");
+    assert_eq!(
+        num(magnifiers[0], "x"),
+        search["x"].as_f64().unwrap() + 12.0,
+        "React's px-3 leading icon"
+    );
+    assert!(
+        icon_nodes(&nodes, "icon-plus").is_empty(),
+        "the white plus never paints on the surface"
+    );
+}
 /// The proof driver (the house recipe, env-gated so CI stays a no-op):
 /// the picker's states compose into scene JSON under
 /// ASSISTANT_PICKERS_PROOF_DIR — the PR's side-by-sides' render half.
@@ -28394,7 +28424,11 @@ fn the_search_dialog_paints_reacts_command_glyphs() {
 
     let input = &dialog["input"];
     let glass = icon_node_of(&nodes, "icon-magnifying-glass");
-    assert_eq!(num(glass, "x"), num(input, "x") + 12.0, "CommandInput's pl-3");
+    assert_eq!(
+        num(glass, "x"),
+        num(input, "x") + 12.0,
+        "CommandInput's pl-3"
+    );
     assert_eq!(
         num(glass, "y"),
         num(input, "y") + (num(input, "height") - 16.0) / 2.0
@@ -28539,7 +28573,11 @@ fn the_share_trigger_paints_reacts_current_choice_glyph() {
             "{preset}: the copy follows the well + gap-3"
         );
         let caret = icon_node_of(&nodes, "icon-caret-down-faint");
-        assert_eq!(num(caret, "x"), tx + tw - 32.0, "the trigger's p-4 right edge");
+        assert_eq!(
+            num(caret, "x"),
+            tx + tw - 32.0,
+            "the trigger's p-4 right edge"
+        );
         assert_eq!(num(caret, "y"), ty + (th - 16.0) / 2.0);
         assert_icons_declared(&d, &nodes);
     }
@@ -28636,7 +28674,10 @@ fn the_share_notice_leads_with_reacts_lock_simple_glyph() {
         "items-center"
     );
     assert_eq!(
-        num(text_node_of(&nodes, "1 referenced file may not be accessible"), "x"),
+        num(
+            text_node_of(&nodes, "1 referenced file may not be accessible"),
+            "x"
+        ),
         num(notice, "x") + 40.0,
         "the copy follows the glyph + gap-3"
     );
