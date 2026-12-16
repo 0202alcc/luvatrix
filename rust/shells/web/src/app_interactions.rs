@@ -1358,10 +1358,10 @@ const CAPS_ROW_HEIGHT: f64 = 36.0;
 const CAPS_HEADING_HEIGHT: f64 = 30.0;
 const CAPS_FOOTER_HEIGHT: f64 = 44.5;
 /// drive-next's --default-border-width (the `border` utilities' width):
-/// the layout insets by it; the paint draws the half-pixel line as a 1px
-/// line at half coverage (what the browser rasterizes at 1x).
+/// the layout insets by it; the paint draws --border as one device pixel
+/// (the browser snaps a sub-pixel border width up to 1px at 1x).
 const CAPS_BORDER_WIDTH: f64 = 0.5;
-const CAPS_HAIRLINE: Rgba = Rgba(225, 225, 225, 128);
+const CAPS_HAIRLINE: Rgba = Rgba(225, 225, 225, 255);
 const CAPS_MAX_VISIBLE_ICONS: usize = 2;
 /// The z band the popover paints in (above the composer's menus, below
 /// the modal dialogs).
@@ -53046,7 +53046,8 @@ impl AppInteractions {
         if let Some((sx, sy, sw, sh)) = layout.search {
             nodes.push(SceneNode::Rect {
                 x: sx,
-                y: sy + sh - 1.0,
+                // The border-b's half pixel snaps to its device row.
+                y: (sy + sh - CAPS_BORDER_WIDTH).floor(),
                 width: sw,
                 height: 1.0,
                 color_rgba: CAPS_HAIRLINE,
@@ -53294,7 +53295,8 @@ impl AppInteractions {
         if let Some((fx, fy, fw, fh)) = layout.footer {
             nodes.push(SceneNode::Rect {
                 x: bx + CAPS_BORDER_WIDTH,
-                y: fy - 4.0 - 1.0,
+                // The border-t's half pixel snaps to its device row.
+                y: (fy - 4.0 - CAPS_BORDER_WIDTH).floor(),
                 width: bw - 2.0 * CAPS_BORDER_WIDTH,
                 height: 1.0,
                 color_rgba: CAPS_HAIRLINE,
