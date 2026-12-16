@@ -3329,8 +3329,8 @@ fn the_search_dialog_shows_react_s_loading_and_empty_states() {
     register_test_font(&mut d);
     tap(&mut d, "sidebar-search");
 
-    // Loading with no results: React's "Searching…" interim (the spinner
-    // glyph is the icon lane's; the interim paints the labeled state).
+    // Loading with no results: React's "Searching…" state (the spinner
+    // glyph leads the label — see the icon lane's search-dialog tests).
     d.set_search_loading(true);
     let nodes = composed(&mut d, &mapped_desktop_base());
     assert!(
@@ -3599,6 +3599,80 @@ fn the_share_dialog_opens_with_react_s_framing_and_choices() {
         card[0]["x"].as_f64().unwrap() >= 256.0,
         "the dialog centers in the main column"
     );
+}
+#[test]
+fn the_share_footer_sits_below_the_trigger_inside_the_dialog() {
+    // React's footer row (Copy link + Done) follows the General access
+    // select. share_footer_rects read the trigger rect's HEIGHT as its
+    // bottom: without the private-files notice the buttons painted — and
+    // answered taps — at an absolute y of 68 + 16 = 84, above the card.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    let dialog = state(&mut d)["shareDialog"].clone();
+    let trigger = &dialog["trigger"];
+    let trigger_bottom = trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap();
+    for key in ["copyLink", "done"] {
+        assert_eq!(
+            dialog[key]["y"].as_f64().unwrap(),
+            trigger_bottom + 16.0,
+            "{key} follows the trigger"
+        );
+    }
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9091))
+        .expect("the dialog card paints")
+        .clone();
+    let card_top = card["y"].as_f64().unwrap();
+    let card_bottom = card_top + card["height"].as_f64().unwrap();
+    for label in ["Copy link", "Done"] {
+        let node = styled_text_nodes(&nodes, label)[0].clone();
+        let y = node["y"].as_f64().unwrap();
+        assert!(
+            y > trigger_bottom && y < card_bottom,
+            "{label} paints inside the card below the trigger (y {y}, card {card_top}..{card_bottom})"
+        );
+    }
+    let copy = dialog["copyLink"].clone();
+    assert_eq!(tap_value_rect(&mut d, &copy), "share-copy:agent-2");
+}
+#[test]
+fn the_share_footer_follows_the_private_files_notice() {
+    // With the notice (an org-shared chat with private uploads) the
+    // footer follows the banner — the same destructuring read the
+    // notice's height (64) as its bottom, footing the row at y 76.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "plan.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    let dialog = state(&mut d)["shareDialog"].clone();
+    let review = &dialog["reviewFiles"];
+    // The 64px banner centers its 28px Review button: the banner's bottom
+    // sits 46px below the button's top; the footer follows 12px after.
+    let notice_bottom = review["y"].as_f64().unwrap() + 46.0;
+    for key in ["copyLink", "done"] {
+        assert_eq!(
+            dialog[key]["y"].as_f64().unwrap(),
+            notice_bottom + 12.0,
+            "{key} follows the notice"
+        );
+    }
+    let copy = dialog["copyLink"].clone();
+    assert_eq!(tap_value_rect(&mut d, &copy), "share-copy:agent-2");
 }
 #[test]
 fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
@@ -4846,9 +4920,15 @@ fn the_share_dialog_paints_the_owner_block_with_react_s_layout() {
         !initials.is_empty(),
         "the avatar's single-letter fallback paints"
     );
+    // (The General access trigger's size-9 icon well shares the radius;
+    // its primary/10 fill is not an avatar color.)
     let circles: Vec<&Value> = nodes
         .iter()
-        .filter(|n| n["type"] == "circle" && n["radius"].as_f64() == Some(18.0))
+        .filter(|n| {
+            n["type"] == "circle"
+                && n["radius"].as_f64() == Some(18.0)
+                && n["fill_rgba"] != serde_json::json!([240, 245, 243, 255])
+        })
         .collect();
     assert_eq!(circles.len(), 1, "the avatar's circle paints once");
 
@@ -21921,6 +22001,71 @@ fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
     );
 }
 
+#[test]
+fn the_queue_rail_saves_and_cancels_the_inline_edit_like_react() {
+    // React's queued row while editing swaps the Edit button for Save
+    // (Check → handleSave) and Cancel (X → exitEditMode), ahead of Remove
+    // and Send now. The shell painted Cancel over Save and wired neither:
+    // tapping "Save" re-opened the edit, and nothing cancelled.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    d.apply_conversation(
+        r#"{"data": {"id": "agent-1", "title": "T", "messages": [{"id": "m1", "createdAt": "2026-12-14T01:58:00.000Z", "type": "user", "text": "hi"}]}}"#
+            .to_string(),
+    )
+    .expect("conversation parses");
+    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2);
+    let row = |d: &mut AppInteractions| state(d)["queue"]["items"][0].clone();
+    let edit = row(&mut d)["actions"]["edit"].clone();
+    assert_eq!(tap_value_rect(&mut d, &edit), "queue-edit:q-1");
+    let actions = row(&mut d)["actions"].clone();
+    let (save, cancel, remove) = (
+        actions["save"].clone(),
+        actions["cancel"].clone(),
+        actions["remove"].clone(),
+    );
+    let right = |r: &Value| r["x"].as_f64().unwrap() + r["width"].as_f64().unwrap();
+    assert!(
+        right(&save) <= cancel["x"].as_f64().unwrap()
+            && right(&cancel) <= remove["x"].as_f64().unwrap(),
+        "Save, Cancel, then Remove — no overlap: {actions}"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let save_text = text_node_of(&nodes, "Save")["x"].as_f64().unwrap();
+    let cancel_text = text_node_of(&nodes, "Cancel")["x"].as_f64().unwrap();
+    assert!(save_text < cancel_text, "Save paints left of Cancel");
+    // Save commits the changed draft (React's handleSave).
+    d.set_text("First queued question, edited".to_string());
+    assert_eq!(tap_value_rect(&mut d, &save), "queue-commit:q-1");
+    assert_eq!(
+        state(&mut d)["queueEditCommitted"]["draft"],
+        "First queued question, edited"
+    );
+    assert_eq!(state(&mut d)["queueEdit"], Value::Null);
+    // Cancel exits without saving (React's exitEditMode).
+    let edit = row(&mut d)["actions"]["edit"].clone();
+    tap_value_rect(&mut d, &edit);
+    d.set_text("Discard me".to_string());
+    let cancel = row(&mut d)["actions"]["cancel"].clone();
+    assert_eq!(tap_value_rect(&mut d, &cancel), "queue-edit-cancel:q-1");
+    assert_eq!(state(&mut d)["queueEdit"], Value::Null);
+    assert_ne!(state(&mut d)["focus"], "queue-edit");
+    assert_eq!(
+        row(&mut d)["actions"]["cancel"],
+        Value::Null,
+        "the rail is Edit again"
+    );
+    // Escape cancels too (the editor's keydown).
+    let edit = row(&mut d)["actions"]["edit"].clone();
+    tap_value_rect(&mut d, &edit);
+    assert_eq!(d.cancel_queue_edit().last_action(), "queue-edit-cancel:q-1");
+    assert_eq!(state(&mut d)["queueEdit"], Value::Null);
+    assert_eq!(d.cancel_queue_edit().executed(), 0, "nothing to cancel");
+}
+
 fn bar_labels(s: &Value) -> Vec<String> {
     s["driveBar"]
         .as_array()
@@ -28323,6 +28468,1457 @@ fn dump_admin_proof_scenes() {
     .expect("the gates adopt");
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
+}
+
+// ── The composer's capabilities + MCP picker (React's CapabilitiesSelector) ─
+// React's composer carries ONE popover for both pickers: CapabilitiesPicker
+// (packages/components/src/assistant/capabilities-picker.tsx) renders
+// CapabilitiesSelector variant="composer" — the "Tools" group (the Web
+// Search / Codes Search toggles: the capabilities picker) and the MCP
+// section (the "Search MCPs" box, "Available MCPs" / "Your MCPs", the "Add
+// MCP" footer: the MCP picker). Gating rides AvailableCapabilities
+// ({codeSearch, mcpTools, webSearch} — the start page's server-rendered
+// prop); the MCP rows ride the member catalog (loadMemberMcpPlugins, the
+// list /settings/mcp serves) through mcpAvailableServers. The selection
+// persists through React's sticky composer storage (the glue owns the
+// keys; Rust owns the gates) and rides session creation as
+// settingsMessages.
+
+fn picker_capabilities(code: bool, mcp: bool, web: bool) -> String {
+    format!(r#"{{"codeSearch": {code}, "mcpTools": {mcp}, "webSearch": {web}}}"#)
+}
+fn picker(ix: &mut AppInteractions) -> Value {
+    state(ix)["capabilitiesPicker"].clone()
+}
+fn picker_rows(ix: &mut AppInteractions) -> Vec<Value> {
+    picker(ix)["rows"].as_array().cloned().unwrap_or_default()
+}
+fn picker_row(ix: &mut AppInteractions, label: &str) -> Value {
+    picker_rows(ix)
+        .into_iter()
+        .find(|row| row["label"] == label)
+        .unwrap_or_else(|| panic!("the picker lists a {label} row"))
+}
+fn picker_labels(ix: &mut AppInteractions) -> Vec<String> {
+    picker_rows(ix)
+        .iter()
+        .map(|row| row["label"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+fn value_rect_center(rect: &Value) -> (f64, f64) {
+    (
+        rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() / 2.0,
+        rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() / 2.0,
+    )
+}
+fn tap_value_rect(ix: &mut AppInteractions, rect: &Value) -> String {
+    let (x, y) = value_rect_center(rect);
+    ix.tap(x, y).last_action()
+}
+/// Tap a picker row the way a user does: scroll it into the list's
+/// visible window first (the list area scrolls inside max-h 22rem).
+fn tap_picker_row(ix: &mut AppInteractions, label: &str) -> String {
+    let row = picker_row(ix, label);
+    if row["visible"] != true {
+        let list = picker(ix)["list"].clone();
+        let (ly, lh) = (
+            list["y"].as_f64().unwrap(),
+            list["height"].as_f64().unwrap(),
+        );
+        let (ry, rh) = (row["y"].as_f64().unwrap(), row["height"].as_f64().unwrap());
+        let delta = if ry < ly {
+            ry - ly
+        } else {
+            ry + rh - (ly + lh)
+        };
+        assert!(
+            ix.scroll_capabilities_picker(delta),
+            "the {label} row scrolls into view"
+        );
+    }
+    let row = picker_row(ix, label);
+    assert_eq!(row["visible"], true, "the {label} row is in view");
+    tap_value_rect(ix, &row)
+}
+fn composer_intents(ix: &mut AppInteractions) -> Vec<Value> {
+    serde_json::from_str(&ix.take_composer_intents()).expect("the intents drain parses")
+}
+/// The member catalog as /settings/mcp serves it (loadMemberMcpPlugins'
+/// McpPlugin rows): installed + ready (Linear), installed + rejected
+/// sign-in (GitHub → Reconnect), org default-on needing a key (Notion →
+/// Connect), org default-on needing no sign-in but not yet on the
+/// member's list (Slack → the activation path), marketplace-only (Jira —
+/// not installed, hidden), opted out of a default-on (Asana — hidden),
+/// and the member's own private custom MCP (My tools → Your MCPs).
+fn member_mcp_catalog() -> String {
+    r#"[
+      {"id": "m-1", "slug": "linear", "name": "Linear", "description": "Issues, projects, and cycles", "url": "https://mcp.linear.app/sse", "kind": "CURATED", "authKind": "oauth", "added": true, "optedOut": false, "connected": true, "needsReauth": false, "hasCredentials": true, "isOwner": false, "share": null, "offering": {"installMode": "available"}, "integrationReady": true},
+      {"id": "m-2", "slug": "github", "name": "GitHub", "description": "Repositories and pull requests", "url": "https://api.githubcopilot.com/mcp/", "kind": "CURATED", "authKind": "oauth", "added": true, "optedOut": false, "connected": true, "needsReauth": true, "hasCredentials": true, "isOwner": false, "share": null, "offering": {"installMode": "available"}, "integrationReady": true},
+      {"id": "m-3", "slug": "notion", "name": "Notion", "description": "Docs and wikis", "url": "https://mcp.notion.com/mcp", "kind": "CURATED", "authKind": "apiKey", "added": false, "optedOut": false, "connected": false, "needsReauth": false, "hasCredentials": false, "isOwner": false, "share": null, "offering": {"installMode": "default_on"}, "integrationReady": true},
+      {"id": "m-4", "slug": "slack", "name": "Slack", "description": "Channels and messages", "url": "https://mcp.slack.com/mcp", "kind": "CURATED", "authKind": "none", "added": false, "optedOut": false, "connected": false, "needsReauth": false, "hasCredentials": false, "isOwner": false, "share": null, "offering": {"installMode": "default_on"}, "integrationReady": true},
+      {"id": "m-5", "slug": "jira", "name": "Jira", "description": "Tickets", "url": "https://mcp.atlassian.com/v1/sse", "kind": "CURATED", "authKind": "oauth", "added": false, "optedOut": false, "connected": false, "needsReauth": false, "hasCredentials": false, "isOwner": false, "share": null, "offering": {"installMode": "available"}, "integrationReady": true},
+      {"id": "m-6", "slug": "asana", "name": "Asana", "description": "Tasks", "url": "https://mcp.asana.com/sse", "kind": "CURATED", "authKind": "oauth", "added": false, "optedOut": true, "connected": false, "needsReauth": false, "hasCredentials": false, "isOwner": false, "share": null, "offering": {"installMode": "default_on"}, "integrationReady": true},
+      {"id": "m-7", "slug": "my-tools", "name": "My tools", "description": "Internal build tools", "url": "https://tools.example.com/mcp", "kind": "CUSTOM", "authKind": "none", "added": true, "optedOut": false, "connected": false, "needsReauth": false, "hasCredentials": false, "isOwner": true, "share": "private", "offering": {"installMode": "available"}, "integrationReady": true}
+    ]"#
+    .to_string()
+}
+fn picker_ready_desktop() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_available_capabilities(picker_capabilities(true, true, true)));
+    d
+}
+
+#[test]
+fn the_integrations_trigger_keeps_the_compiled_menu_until_capabilities_adopt() {
+    // While the invoker is unserved nothing adopts: the compiled trigger
+    // and its compiled menu stay the fail-soft default (the model picker's
+    // compiled demo rows are the precedent) and no picker state exists.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["availableCapabilities"], Value::Null);
+    assert_eq!(tap(&mut d, "integrations"), "menu-open:integrations");
+    assert_eq!(picker(&mut d), Value::Null);
+    assert!(composer_intents(&mut d).is_empty());
+}
+#[test]
+fn available_capabilities_adopt_and_malformed_envelopes_adopt_nothing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    for malformed in [
+        "{ not json",
+        "[]",
+        "null",
+        r#"{"codeSearch": true, "mcpTools": true}"#,
+        r#"{"codeSearch": "yes", "mcpTools": true, "webSearch": true}"#,
+    ] {
+        assert!(
+            !d.set_available_capabilities(malformed.to_string()),
+            "{malformed} adopts nothing"
+        );
+        assert_eq!(state(&mut d)["availableCapabilities"], Value::Null);
+    }
+    assert!(d.set_available_capabilities(picker_capabilities(false, true, true)));
+    assert_eq!(
+        state(&mut d)["availableCapabilities"],
+        json!({"codeSearch": false, "mcpTools": true, "webSearch": true})
+    );
+    // A later malformed read keeps the adopted truth.
+    assert!(!d.set_available_capabilities(r#"{"webSearch": 1}"#.to_string()));
+    assert_eq!(
+        state(&mut d)["availableCapabilities"]["mcpTools"],
+        Value::Bool(true)
+    );
+}
+#[test]
+fn a_capabilities_less_instance_hides_the_trigger_like_react() {
+    // React's `if (!hasAnyCapability) return null;` — no trigger at all:
+    // the compiled label yields and a tap where it sat opens nothing.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_available_capabilities(picker_capabilities(false, false, false)));
+    let outcome = d.tap(930.0, 552.0);
+    assert_ne!(outcome.last_action(), "menu-open:integrations");
+    assert_eq!(state(&mut d)["menu"], Value::Null);
+    assert_eq!(picker(&mut d), Value::Null);
+    assert_eq!(state(&mut d)["integrationsTrigger"]["hidden"], true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Integrations/MCPs"),
+        "the compiled trigger label yields with the trigger"
+    );
+}
+#[test]
+fn the_trigger_opens_reacts_popover_with_the_tools_group() {
+    let mut d = picker_ready_desktop();
+    assert_eq!(tap(&mut d, "integrations"), "capabilities-open");
+    assert_eq!(state(&mut d)["menu"], Value::Null, "not the compiled menu");
+    let p = picker(&mut d);
+    // PopoverContent: align="start" at the trigger's left edge, side
+    // bottom (room below), sideOffset 8, w-80, max-h min(22rem, room).
+    assert_eq!(p["side"], "bottom");
+    assert_eq!(p["box"]["x"].as_f64(), Some(846.0));
+    assert_eq!(p["box"]["y"].as_f64(), Some(536.0 + 32.0 + 8.0));
+    assert_eq!(p["box"]["width"].as_f64(), Some(320.0));
+    assert!(p["box"]["height"].as_f64().unwrap() <= 352.0);
+    assert_eq!(p["showMcps"], true);
+    assert_eq!(p["hasTools"], true);
+    // React's order: the Tools heading, Web Search, then Codes Search;
+    // the MCP section loads (the catalog was not adopted yet).
+    let labels = picker_labels(&mut d);
+    assert_eq!(&labels[..3], &["Tools", "Web Search", "Codes Search"]);
+    assert_eq!(p["notice"], "Loading MCPs...");
+    // The search input autofocuses (React's autoFocus) and the open
+    // loads the catalog (React's onOpenChange → loadCatalog).
+    assert_eq!(state(&mut d)["focus"], "capabilities-search");
+    assert!(composer_intents(&mut d)
+        .iter()
+        .any(|intent| intent["kind"] == "loadMcpCatalog"));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Search MCPs",
+        "Tools",
+        "Web Search",
+        "Codes Search",
+        "Loading MCPs...",
+        "Add MCP",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "the popover paints {copy}");
+    }
+    for node in styled_text_nodes(&nodes, "Web Search") {
+        assert!(node["z_index"].as_i64().unwrap() >= 9000, "above the art");
+    }
+}
+#[test]
+fn the_popover_follows_reacts_availability_gates() {
+    // Web search disabled org-wide: no Web Search row.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_available_capabilities(picker_capabilities(true, true, false)));
+    tap(&mut d, "integrations");
+    let labels = picker_labels(&mut d);
+    assert!(!labels.iter().any(|l| l == "Web Search"));
+    assert!(labels.iter().any(|l| l == "Codes Search"));
+
+    // MCPs only: no Tools group at all (hasTools), the MCP section stays.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_available_capabilities(picker_capabilities(false, true, false)));
+    tap(&mut d, "integrations");
+    assert_eq!(picker(&mut d)["hasTools"], false);
+    assert!(!picker_labels(&mut d).iter().any(|l| l == "Tools"));
+    assert_eq!(picker(&mut d)["showMcps"], true);
+
+    // Tools only: no search box, no MCP section, no Add MCP footer, and
+    // the trigger reads React's "Integrations/Tools".
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_available_capabilities(picker_capabilities(true, false, true)));
+    assert_eq!(
+        state(&mut d)["integrationsTrigger"]["label"],
+        "Integrations/Tools"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "Integrations/Tools"));
+    assert!(!texts.iter().any(|t| t == "Integrations/MCPs"));
+    // The repaint keeps the compiled label's own style (the donor).
+    let label = styled_text_nodes(&nodes, "Integrations/Tools")[0].clone();
+    assert_eq!(label["font_size_px"].as_f64(), Some(14.0));
+    assert_eq!(label["x"].as_f64(), Some(858.0));
+    tap(&mut d, "integrations");
+    let p = picker(&mut d);
+    assert_eq!(p["showMcps"], false);
+    assert_eq!(p["addMcp"], Value::Null);
+    assert_eq!(p["notice"], Value::Null);
+    assert_ne!(state(&mut d)["focus"], "capabilities-search");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(!texts.iter().any(|t| t == "Search MCPs" || t == "Add MCP"));
+}
+#[test]
+fn tool_rows_toggle_the_session_capabilities_and_queue_reacts_store() {
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "integrations");
+    composer_intents(&mut d);
+    let web = picker_row(&mut d, "Web Search");
+    assert_eq!(web["checked"], false);
+    assert_eq!(
+        tap_value_rect(&mut d, &web),
+        "capability-toggle:webSearch:true"
+    );
+    assert_eq!(picker_row(&mut d, "Web Search")["checked"], true);
+    assert_ne!(
+        picker(&mut d),
+        Value::Null,
+        "a toggle keeps the popover open"
+    );
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        json!({"webSearch": true})
+    );
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "storeCapability", "key": "webSearch", "value": true})]
+    );
+    // Off again: enabledCapabilitiesOnly drops the key — `{}`, not null
+    // (the pending settings differ from the defaults' null).
+    let web = picker_row(&mut d, "Web Search");
+    assert_eq!(
+        tap_value_rect(&mut d, &web),
+        "capability-toggle:webSearch:false"
+    );
+    assert_eq!(state(&mut d)["composerSettings"]["capabilities"], json!({}));
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "storeCapability", "key": "webSearch", "value": false})]
+    );
+    let codes = picker_row(&mut d, "Codes Search");
+    tap_value_rect(&mut d, &codes);
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        json!({"codeSearch": true})
+    );
+    // The checked switch paints React's primary track.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let codes = picker_row(&mut d, "Codes Search");
+    let row_y = codes["y"].as_f64().unwrap();
+    assert!(
+        nodes.iter().any(|n| n["type"] == "rounded_rect"
+            && n["color_rgba"] == json!([105, 154, 137, 255])
+            && n["width"].as_f64() == Some(28.0)
+            && n["y"]
+                .as_f64()
+                .is_some_and(|y| y > row_y && y < row_y + 36.0)),
+        "the checked switch track paints bg-primary"
+    );
+}
+#[test]
+fn the_mcp_catalog_adopts_reacts_member_rows_in_groups() {
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let labels = picker_labels(&mut d);
+    assert_eq!(
+        labels,
+        vec![
+            "Tools",
+            "Web Search",
+            "Codes Search",
+            "Available MCPs",
+            "Linear",
+            "GitHub",
+            "Notion",
+            "Slack",
+            "Your MCPs",
+            "My tools",
+        ],
+        "installed MCPs only, served order, the private custom one under Your MCPs"
+    );
+    assert_eq!(picker(&mut d)["notice"], Value::Null);
+    let github = picker_row(&mut d, "GitHub");
+    assert_eq!(github["needsAuth"], true);
+    assert_eq!(github["authorizeLabel"], "Reconnect");
+    let notion = picker_row(&mut d, "Notion");
+    assert_eq!(notion["authorizeLabel"], "Connect");
+    let linear = picker_row(&mut d, "Linear");
+    assert_eq!(linear["needsAuth"], false);
+    assert_eq!(linear["authorizeLabel"], Value::Null);
+    assert_eq!(picker_row(&mut d, "My tools")["group"], "yours");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in [
+        "Available MCPs",
+        "Linear",
+        "Reconnect",
+        "Connect",
+        "Add MCP",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "the popover paints {copy}");
+    }
+    assert!(!texts.iter().any(|t| t == "Jira" || t == "Asana"));
+    // The rest of the list sits below the fold (max-h 22rem) and paints
+    // once it scrolls into view.
+    assert_eq!(picker_row(&mut d, "Your MCPs")["visible"], false);
+    assert!(d.scroll_capabilities_picker(400.0));
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in ["Your MCPs", "My tools", "Slack"] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "the scrolled list paints {copy}"
+        );
+    }
+}
+#[test]
+fn malformed_catalogs_adopt_nothing() {
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    for malformed in ["{ not json", r#"{"plugins": []}"#, "null"] {
+        assert!(!d.apply_composer_mcp_catalog(malformed.to_string()));
+    }
+    tap(&mut d, "integrations");
+    assert!(picker_labels(&mut d).iter().any(|l| l == "Linear"));
+    // A row without a slug never renders; the rest stand.
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(
+        r#"[{"name": "No slug", "added": true, "authKind": "none"},
+            {"slug": "ok", "name": "Ok", "added": true, "authKind": "none", "kind": "CURATED"}]"#
+            .to_string()
+    ));
+    tap(&mut d, "integrations");
+    let labels = picker_labels(&mut d);
+    assert!(labels.iter().any(|l| l == "Ok"));
+    assert!(!labels.iter().any(|l| l == "No slug"));
+}
+#[test]
+fn the_mcp_catalog_states_follow_react() {
+    // A failed first load: React's error alert with Retry, and no Add MCP
+    // footer (the footer hides on status error).
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "integrations");
+    composer_intents(&mut d);
+    assert!(d.fail_composer_mcp_catalog());
+    let p = picker(&mut d);
+    assert_eq!(p["catalog"], "error");
+    assert_eq!(p["notice"], "Couldn't load MCPs.");
+    assert_eq!(p["addMcp"], Value::Null);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Couldn't load MCPs."));
+    assert!(texts.iter().any(|t| t == "Retry"));
+    assert!(!texts.iter().any(|t| t == "Add MCP"));
+    let retry = picker(&mut d)["retry"].clone();
+    tap_value_rect(&mut d, &retry);
+    assert_eq!(picker(&mut d)["catalog"], "loading");
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "loadMcpCatalog", "fresh": false})]
+    );
+    // An empty member list: React's "No MCPs available."
+    assert!(d.apply_composer_mcp_catalog("[]".to_string()));
+    assert_eq!(picker(&mut d)["notice"], "No MCPs available.");
+    // A failed refresh over a loaded list keeps the rows and shows the
+    // refresh banner; its Retry refreshes (fresh).
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    assert!(d.fail_composer_mcp_catalog());
+    let p = picker(&mut d);
+    assert_eq!(p["catalog"], "loaded");
+    assert_eq!(p["refreshFailed"], true);
+    assert!(picker_labels(&mut d).iter().any(|l| l == "Linear"));
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts
+        .iter()
+        .any(|t| t == "Couldn't refresh MCPs. Statuses may be out of date."));
+    let retry = picker(&mut d)["retry"].clone();
+    tap_value_rect(&mut d, &retry);
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "loadMcpCatalog", "fresh": true})]
+    );
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    assert_eq!(picker(&mut d)["refreshFailed"], false);
+}
+#[test]
+fn the_mcp_search_filters_by_name_or_slug() {
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    d.insert_text("LIN".to_string());
+    assert_eq!(picker(&mut d)["query"], "LIN");
+    let labels = picker_labels(&mut d);
+    assert!(labels.iter().any(|l| l == "Linear"));
+    assert!(!labels.iter().any(|l| l == "GitHub" || l == "My tools"));
+    // The Tools group is not filtered by the MCP query.
+    assert!(labels.iter().any(|l| l == "Web Search"));
+    // A slug match counts.
+    d.set_text("my-t".to_string());
+    let labels = picker_labels(&mut d);
+    assert!(labels.iter().any(|l| l == "My tools"));
+    assert!(
+        !labels.iter().any(|l| l == "Available MCPs"),
+        "an empty group hides"
+    );
+    d.set_text("zzz".to_string());
+    assert_eq!(picker(&mut d)["notice"], "No MCPs match your search.");
+    // Closing resets the query (React's onOpenChange(false) clears it).
+    tap(&mut d, "integrations");
+    assert_eq!(picker(&mut d), Value::Null);
+    tap(&mut d, "integrations");
+    assert_eq!(picker(&mut d)["query"], "");
+    assert_eq!(
+        state(&mut d)["text"],
+        "",
+        "the MCP query never leaks into the composer draft"
+    );
+}
+#[test]
+fn mcp_rows_toggle_through_reacts_gates() {
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    composer_intents(&mut d);
+    // A ready, installed MCP toggles straight on.
+    let linear = picker_row(&mut d, "Linear");
+    assert_eq!(tap_value_rect(&mut d, &linear), "mcp-toggle:linear:true");
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["linear"])
+    );
+    assert_eq!(picker_row(&mut d, "Linear")["checked"], true);
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "storeMcpServer", "slug": "linear", "enabled": true})]
+    );
+    // A row that needs sign-in ignores the row tap; its Reconnect button
+    // starts React's authorize.
+    let github = picker_row(&mut d, "GitHub");
+    let (x, y) = value_rect_center(&github);
+    d.tap(x - 100.0, y);
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["linear"])
+    );
+    assert!(composer_intents(&mut d).is_empty());
+    let authorize = picker_row(&mut d, "GitHub")["authorize"].clone();
+    assert_eq!(tap_value_rect(&mut d, &authorize), "mcp-authorize:github");
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "authorizeMcp", "slug": "github"})]
+    );
+    // An org-offered MCP not yet on the member's list activates first
+    // (setUserMcpEnabled + refresh) and only then turns on.
+    assert_eq!(tap_picker_row(&mut d, "Slack"), "mcp-activate:slack");
+    assert_eq!(picker_row(&mut d, "Slack")["activating"], true);
+    assert_eq!(picker_row(&mut d, "Slack")["checked"], false);
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "activateMcp", "slug": "slack"})]
+    );
+    // A tap while activating is ignored.
+    tap_picker_row(&mut d, "Slack");
+    assert!(composer_intents(&mut d).is_empty());
+    assert!(d.confirm_mcp_activation("slack".to_string(), true));
+    assert_eq!(picker_row(&mut d, "Slack")["activating"], false);
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["linear", "slack"])
+    );
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "storeMcpServer", "slug": "slack", "enabled": true})]
+    );
+    // Off again; a failed activation selects nothing.
+    assert_eq!(tap_picker_row(&mut d, "Linear"), "mcp-toggle:linear:false");
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["slack"])
+    );
+    assert_eq!(
+        tap_picker_row(&mut d, "My tools"),
+        "mcp-toggle:my-tools:true"
+    );
+    let mut d2 = picker_ready_desktop();
+    assert!(d2.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d2, "integrations");
+    tap_picker_row(&mut d2, "Slack");
+    composer_intents(&mut d2);
+    assert!(d2.confirm_mcp_activation("slack".to_string(), false));
+    assert_eq!(state(&mut d2)["composerSettings"]["mcpServers"], json!([]));
+    assert!(composer_intents(&mut d2).is_empty());
+}
+#[test]
+fn the_catalog_load_prunes_selected_mcps_that_are_not_ready() {
+    // The composer variant's prune: once the list loads, every selected
+    // slug that is not a ready server drops — each through
+    // onMcpServerChange(slug, false), which also forgets the sticky slug.
+    let mut d = picker_ready_desktop();
+    assert!(d.restore_sticky_composer(
+        r#"{"capabilities": null, "mcpServers": ["linear", "github", "ghost"]}"#.to_string()
+    ));
+    composer_intents(&mut d);
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["linear"])
+    );
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![
+            json!({"kind": "storeMcpServer", "slug": "github", "enabled": false}),
+            json!({"kind": "storeMcpServer", "slug": "ghost", "enabled": false}),
+        ]
+    );
+}
+#[test]
+fn sticky_preferences_restore_through_reacts_gates() {
+    // Before the capabilities adopt, React's availableCapabilities is
+    // NO_CAPABILITIES: nothing restores.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(!d.restore_sticky_composer(
+        r#"{"capabilities": {"webSearch": true}, "mcpServers": ["linear"]}"#.to_string()
+    ));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        Value::Null
+    );
+
+    // applyStickyComposerPreferences: each stored capability the org
+    // offers overlays; an unknown key never does; the MCP selection
+    // replaces the default list when MCP tools are available.
+    let mut d = picker_ready_desktop();
+    assert!(d.restore_sticky_composer(
+        r#"{"capabilities": {"webSearch": true, "codeSearch": {"jurisdiction": "NYC"}, "bogus": true}, "mcpServers": ["linear"]}"#
+            .to_string()
+    ));
+    let settings = state(&mut d)["composerSettings"].clone();
+    assert_eq!(
+        settings["capabilities"],
+        json!({"codeSearch": {"jurisdiction": "NYC"}, "webSearch": true})
+    );
+    assert_eq!(settings["mcpServers"], json!(["linear"]));
+    // The chips repaint the restored selection (Globe, Gavel, then the
+    // MCP — two visible, the rest counted).
+    let trigger = state(&mut d)["integrationsTrigger"].clone();
+    assert_eq!(trigger["chips"], json!(["webSearch", "codeSearch"]));
+    assert_eq!(trigger["more"], 1);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "+1"), "the hidden-count chip");
+    assert!(
+        !texts.iter().any(|t| t == "Integrations/MCPs"),
+        "the chips replace the label"
+    );
+    // The popover's switches read the restored selection.
+    tap(&mut d, "integrations");
+    assert_eq!(picker_row(&mut d, "Web Search")["checked"], true);
+    assert_eq!(picker_row(&mut d, "Codes Search")["checked"], true);
+
+    // Unavailable capabilities and MCP tools never restore.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_available_capabilities(picker_capabilities(true, false, false)));
+    assert!(d.restore_sticky_composer(
+        r#"{"capabilities": {"webSearch": true, "codeSearch": true}, "mcpServers": ["linear"]}"#
+            .to_string()
+    ));
+    let settings = state(&mut d)["composerSettings"].clone();
+    assert_eq!(settings["capabilities"], json!({"codeSearch": true}));
+    assert_eq!(settings["mcpServers"], json!([]));
+
+    // A malformed preference adopts nothing.
+    let mut d = picker_ready_desktop();
+    for malformed in [
+        "{ not json",
+        "[]",
+        r#"{"capabilities": [true], "mcpServers": null}"#,
+        r#"{"capabilities": null, "mcpServers": [1]}"#,
+    ] {
+        assert!(
+            !d.restore_sticky_composer(malformed.to_string()),
+            "{malformed}"
+        );
+        assert_eq!(
+            state(&mut d)["composerSettings"]["capabilities"],
+            Value::Null
+        );
+        assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!([]));
+    }
+}
+#[test]
+fn the_sticky_overlay_lands_on_the_pending_settings() {
+    // React's effect overlays onto the CURRENT pending settings
+    // (applyStickyComposerPreferences({prev, ...})): a capability the
+    // stored preference does not name keeps its pending value, and an
+    // empty preference (hasStickyComposerPreferences false) changes
+    // nothing. Only a fresh start page (the new-session reset) starts
+    // from the defaults.
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "integrations");
+    tap_picker_row(&mut d, "Codes Search");
+    assert!(d.restore_sticky_composer(
+        r#"{"capabilities": {"webSearch": true}, "mcpServers": null}"#.to_string()
+    ));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        json!({"codeSearch": true, "webSearch": true})
+    );
+    assert!(!d.restore_sticky_composer(r#"{"capabilities": null, "mcpServers": null}"#.to_string()));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        json!({"codeSearch": true, "webSearch": true})
+    );
+}
+#[test]
+fn the_composer_settings_messages_ride_reacts_shape() {
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    // Untouched settings equal the defaults: nothing rides creation.
+    assert_eq!(d.composer_settings_messages(), "[]");
+    tap(&mut d, "integrations");
+    let web = picker_row(&mut d, "Web Search");
+    tap_value_rect(&mut d, &web);
+    let linear = picker_row(&mut d, "Linear");
+    tap_value_rect(&mut d, &linear);
+    let messages: Value = serde_json::from_str(&d.composer_settings_messages()).unwrap();
+    assert_eq!(
+        messages,
+        json!([
+            {"type": "settings.set", "key": "capabilities", "value": {"webSearch": true}},
+            {"type": "settings.set", "key": "mcpServers", "value": ["linear"]},
+        ]),
+        "computeSettingsMessages' key order: capabilities, then mcpServers"
+    );
+    // Toggled back off: the capabilities message still rides (`{}` differs
+    // from the defaults' null); an emptied MCP list equals the default.
+    let web = picker_row(&mut d, "Web Search");
+    tap_value_rect(&mut d, &web);
+    let linear = picker_row(&mut d, "Linear");
+    tap_value_rect(&mut d, &linear);
+    let messages: Value = serde_json::from_str(&d.composer_settings_messages()).unwrap();
+    assert_eq!(
+        messages,
+        json!([{"type": "settings.set", "key": "capabilities", "value": {}}])
+    );
+}
+#[test]
+fn a_new_session_resets_the_composer_to_reacts_start_page_defaults() {
+    // A new chat mounts a fresh start-page provider: the defaults
+    // (capabilities null, no MCPs), then the sticky overlay — the glue
+    // re-reads storage on the restore intent.
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let web = picker_row(&mut d, "Web Search");
+    tap_value_rect(&mut d, &web);
+    let linear = picker_row(&mut d, "Linear");
+    tap_value_rect(&mut d, &linear);
+    tap(&mut d, "integrations");
+    composer_intents(&mut d);
+    tap(&mut d, "new-session");
+    let settings = state(&mut d)["composerSettings"].clone();
+    assert_eq!(settings["capabilities"], Value::Null);
+    assert_eq!(settings["mcpServers"], json!([]));
+    assert_eq!(
+        composer_intents(&mut d),
+        vec![json!({"kind": "restoreSticky"})]
+    );
+}
+#[test]
+fn the_popover_closes_on_outside_taps_trigger_taps_and_escape() {
+    let mut d = picker_ready_desktop();
+    // The trigger toggles it closed.
+    tap(&mut d, "integrations");
+    assert_eq!(tap(&mut d, "integrations"), "capabilities-close");
+    assert_eq!(picker(&mut d), Value::Null);
+    // An outside tap closes it and keeps dispatching (a non-modal
+    // popover: the tap reaches the composer input underneath).
+    tap(&mut d, "integrations");
+    assert_eq!(tap(&mut d, "composer-input"), "focus");
+    assert_eq!(picker(&mut d), Value::Null);
+    assert_eq!(state(&mut d)["focus"], "composer");
+    // A tap inside the popover's body is swallowed.
+    tap(&mut d, "integrations");
+    let p = picker(&mut d);
+    let bx = p["box"]["x"].as_f64().unwrap();
+    let by = p["box"]["y"].as_f64().unwrap();
+    let bh = p["box"]["height"].as_f64().unwrap();
+    d.tap(bx + 300.0, by + bh - 2.0);
+    assert_ne!(picker(&mut d), Value::Null);
+    // Escape closes it (Radix's dismissable layer).
+    assert!(d.close_capabilities_picker());
+    assert_eq!(picker(&mut d), Value::Null);
+    assert!(!d.close_capabilities_picker());
+}
+#[test]
+fn add_mcp_opens_the_settings_mcp_page_and_closes_the_popover() {
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let add = picker(&mut d)["addMcp"].clone();
+    tap_value_rect(&mut d, &add);
+    assert_eq!(picker(&mut d), Value::Null);
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "settings", "React's Link to /settings/mcp");
+    assert_eq!(s["settings"]["page"], "mcps");
+}
+#[test]
+fn the_popover_flips_above_a_docked_composer() {
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "composer-input");
+    d.insert_text("hello".to_string());
+    d.submit();
+    // The trigger rides the docked card (the dock shift).
+    let dock_top = geometry(&mut d)["dockTop"].as_f64().unwrap();
+    let (tx, ty) = (846.0, 536.0 + (dock_top - 488.0));
+    assert!(ty > 800.0, "the composer docked");
+    assert_eq!(d.tap(930.0, ty + 16.0).last_action(), "capabilities-open");
+    let p = picker(&mut d);
+    assert_eq!(
+        p["side"], "top",
+        "less than 240px below and more room above"
+    );
+    let bottom = p["box"]["y"].as_f64().unwrap() + p["box"]["height"].as_f64().unwrap();
+    assert_eq!(bottom, ty - 8.0);
+    assert_eq!(p["box"]["x"].as_f64(), Some(tx));
+}
+#[test]
+fn the_popover_yields_to_the_destinations() {
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "integrations");
+    tap_menu_option(&mut d, "home-pill", "Projects");
+    assert_eq!(picker(&mut d), Value::Null);
+    // The settings pages cover the composer: the trigger stops answering.
+    open_settings(&mut d);
+    d.tap(930.0, 552.0);
+    assert_eq!(picker(&mut d), Value::Null);
+}
+#[test]
+fn adopting_reacts_default_trigger_leaves_the_at_rest_frame_untouched() {
+    // MCP tools available + nothing selected: React's label is the
+    // compiled label ("Integrations/MCPs") — no surgery, no overlays.
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    let base = mapped_desktop_base();
+    let nodes = composed(&mut d, &base);
+    let base_nodes: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(nodes.len(), base_nodes.len());
+    for (i, node) in base_nodes.iter().enumerate() {
+        assert_eq!(canonical_node(&nodes[i]), canonical_node(node), "node {i}");
+    }
+}
+#[test]
+fn the_popover_opens_inside_the_mobile_frame() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert!(m.set_available_capabilities(picker_capabilities(true, true, true)));
+    assert_eq!(tap(&mut m, "integrations"), "capabilities-open");
+    let p = picker(&mut m);
+    let x = p["box"]["x"].as_f64().unwrap();
+    let w = p["box"]["width"].as_f64().unwrap();
+    assert!(x >= 0.0 && x + w <= 390.0, "inside the 390px frame");
+    assert_eq!(p["side"], "bottom");
+}
+#[test]
+fn a_long_mcp_list_scrolls_inside_reacts_max_height() {
+    // max-h min(22rem, room): the list area scrolls (overflow-y-auto);
+    // rows outside the window neither paint nor answer taps.
+    let mut d = picker_ready_desktop();
+    let plugins: Vec<String> = (0..14)
+        .map(|i| {
+            format!(
+                r#"{{"slug": "mcp-{i}", "name": "Server {i:02}", "description": "", "kind": "CURATED", "authKind": "none", "added": true, "offering": {{"installMode": "available"}}}}"#
+            )
+        })
+        .collect();
+    assert!(d.apply_composer_mcp_catalog(format!("[{}]", plugins.join(","))));
+    tap(&mut d, "integrations");
+    assert_eq!(picker_row(&mut d, "Server 00")["visible"], true);
+    let last = picker_row(&mut d, "Server 13");
+    assert_eq!(last["visible"], false, "below the window");
+    let p = picker(&mut d);
+    let by = p["box"]["y"].as_f64().unwrap();
+    let bh = p["box"]["height"].as_f64().unwrap();
+    for row in picker_rows(&mut d) {
+        if row["visible"] != true {
+            continue;
+        }
+        let y = row["y"].as_f64().unwrap();
+        let h = row["height"].as_f64().unwrap();
+        assert!(
+            y >= by && y + h <= by + bh,
+            "{} inside the box",
+            row["label"]
+        );
+    }
+    // An out-of-view row answers no tap (its point lies past the box: the
+    // tap dismisses the popover instead).
+    let (x, y) = value_rect_center(&last);
+    d.tap(x, y.min(1079.0));
+    assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!([]));
+    tap(&mut d, "integrations");
+    assert!(d.scroll_capabilities_picker(2000.0));
+    assert_eq!(
+        picker_row(&mut d, "Server 13")["visible"],
+        true,
+        "scrolled to the end"
+    );
+    assert_eq!(
+        picker_row(&mut d, "Tools")["visible"],
+        false,
+        "scrolled past the top"
+    );
+    let last = picker_row(&mut d, "Server 13");
+    assert_eq!(tap_value_rect(&mut d, &last), "mcp-toggle:mcp-13:true");
+    assert!(!d.scroll_capabilities_picker(500.0), "clamped at the end");
+    assert!(d.scroll_capabilities_picker(-5000.0));
+    assert_eq!(picker_row(&mut d, "Tools")["visible"], true);
+}
+#[test]
+fn the_popover_glyphs_ride_reacts_inks() {
+    // Only register glyphs whose baked ink matches React's paint: the
+    // search row's muted MagnifyingGlass (text-muted-foreground) is the
+    // register's icon-magnifying-glass (#a3a39a). The Codes Search row's
+    // magnifier and Add MCP's plus are foreground ink in React — the
+    // register carries them muted / white (a white plus vanishes on the
+    // surface), so they keep the documented interim (no glyph).
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_icons_declared(&d, &nodes);
+    let search = picker(&mut d)["search"].clone();
+    let magnifiers = icon_nodes(&nodes, "icon-magnifying-glass");
+    assert_eq!(magnifiers.len(), 1, "the search row's magnifier only");
+    assert_eq!(
+        num(magnifiers[0], "x"),
+        search["x"].as_f64().unwrap() + 12.0,
+        "React's px-3 leading icon"
+    );
+    assert!(
+        icon_nodes(&nodes, "icon-plus").is_empty(),
+        "the white plus never paints on the surface"
+    );
+}
+/// The icon lane's picker glyphs (#474 declares them; this lane paints the
+/// sites). A bare name is the foreground ink.
+const PICKER_GLYPH_IDS: [&str; 9] = [
+    "icon-globe",
+    "icon-gavel",
+    "icon-magnifying-glass-ink",
+    "icon-plus-ink",
+    "icon-info-muted",
+    "icon-warning-destructive",
+    "icon-plugs-muted",
+    "icon-caret-down-muted",
+    "icon-pencil-simple-muted",
+];
+fn glyph_at<'a>(nodes: &'a [Value], id: &str, x: f64, y: f64) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "image"
+                && n["image_id"] == id
+                && (num(n, "x") - x).abs() < 0.01
+                && (num(n, "y") - y).abs() < 0.01
+        })
+        .unwrap_or_else(|| panic!("the {id} glyph paints at ({x}, {y})"))
+}
+#[test]
+fn the_picker_glyph_sites_follow_reacts_geometry_once_declared() {
+    // React's glyphs at React's geometry, keyed to the register: the
+    // Tools heading's InfoIcon (size-3.5 at the heading's px-2 end,
+    // items-end pb-0.5), Web Search's GlobeIcon and Codes Search's
+    // foreground MagnifyingGlass (size-4 at the row's px-2), each MCP
+    // row's McpPluginIcon fallback PlugsIcon (62.5% of the size-4 circle),
+    // Add MCP's PlusIcon, the alerts' WarningIcon (items-center in the
+    // load alert; mt-0.5 at px-3 py-2 in the refresh banner), and the
+    // trigger's chips (Globe / Gavel at h-3.5, the MCP's size-3 mark) and
+    // CaretDownIcon (h-3 after gap-1.5).
+    let mut d = picker_ready_desktop();
+    d.declare_overlay_image_ids_native(&PICKER_GLYPH_IDS);
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_icons_declared(&d, &nodes);
+    let rect = |row: &Value| {
+        (
+            row["x"].as_f64().unwrap(),
+            row["y"].as_f64().unwrap(),
+            row["width"].as_f64().unwrap(),
+        )
+    };
+    let (hx, hy, hw) = rect(&picker_row(&mut d, "Tools"));
+    let info = glyph_at(&nodes, "icon-info-muted", hx + hw - 8.0 - 14.0, hy + 14.0);
+    assert_eq!(num(info, "width"), 14.0);
+    let (wx, wy, _) = rect(&picker_row(&mut d, "Web Search"));
+    assert_eq!(
+        num(glyph_at(&nodes, "icon-globe", wx + 8.0, wy + 10.0), "width"),
+        16.0
+    );
+    let (cx, cy, _) = rect(&picker_row(&mut d, "Codes Search"));
+    glyph_at(&nodes, "icon-magnifying-glass-ink", cx + 8.0, cy + 10.0);
+    let (lx, ly, _) = rect(&picker_row(&mut d, "Linear"));
+    let plugs = glyph_at(&nodes, "icon-plugs-muted", lx + 11.0, ly + 13.0);
+    assert_eq!(num(plugs, "width"), 10.0);
+    let add = picker(&mut d)["addMcp"].clone();
+    glyph_at(
+        &nodes,
+        "icon-plus-ink",
+        add["x"].as_f64().unwrap() + 8.0,
+        add["y"].as_f64().unwrap() + 10.0,
+    );
+    // The hover-only row Edit (opacity-0 off hover on a fine pointer)
+    // never paints at rest.
+    assert!(icon_nodes(&nodes, "icon-pencil-simple-muted").is_empty());
+
+    // The trigger: Web Search + Linear on → the Globe chip, the MCP chip's
+    // plugs mark, then the caret after gap-1.5.
+    let web = picker_row(&mut d, "Web Search");
+    tap_value_rect(&mut d, &web);
+    let linear = picker_row(&mut d, "Linear");
+    tap_value_rect(&mut d, &linear);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    glyph_at(&nodes, "icon-globe", 846.0 + 6.0 + 3.0, 536.0 + 9.0);
+    let chip_plugs = glyph_at(
+        &nodes,
+        "icon-plugs-muted",
+        846.0 + 6.0 + 12.0 + 6.25,
+        536.0 + 12.25,
+    );
+    assert_eq!(num(chip_plugs, "width"), 7.5);
+    glyph_at(
+        &nodes,
+        "icon-caret-down-muted",
+        846.0 + 6.0 + 20.0 + 12.0 + 6.0,
+        536.0 + 10.0,
+    );
+
+    // The load alert's and the refresh banner's WarningIcon.
+    let mut d = picker_ready_desktop();
+    d.declare_overlay_image_ids_native(&PICKER_GLYPH_IDS);
+    tap(&mut d, "integrations");
+    assert!(d.fail_composer_mcp_catalog());
+    let retry = picker(&mut d)["retry"].clone();
+    let alert_y = retry["y"].as_f64().unwrap() - 8.0;
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let (ex, _, _) = rect(&picker_row(&mut d, "Tools"));
+    glyph_at(
+        &nodes,
+        "icon-warning-destructive",
+        ex + 4.0 + 8.0,
+        alert_y + 14.0,
+    );
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    assert!(d.fail_composer_mcp_catalog());
+    let retry = picker(&mut d)["retry"].clone();
+    let banner_y = retry["y"].as_f64().unwrap() - 8.0;
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    glyph_at(
+        &nodes,
+        "icon-warning-destructive",
+        ex + 4.0 + 12.0,
+        banner_y + 10.0,
+    );
+
+    // Tools only: the caret follows React's "Integrations/Tools" label.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.declare_overlay_image_ids_native(&PICKER_GLYPH_IDS);
+    assert!(d.set_available_capabilities(picker_capabilities(true, false, true)));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let label = text_node_of(&nodes, "Integrations/Tools");
+    let caret = icon_node_of(&nodes, "icon-caret-down-muted");
+    // The test font measures the label (its own advances); the caret
+    // rides after it.
+    assert!(num(caret, "x") > num(label, "x"), "after the label");
+    assert_eq!(num(caret, "y"), 536.0 + 10.0);
+    assert_eq!(num(caret, "width"), 12.0);
+}
+#[test]
+fn undeclared_picker_glyphs_keep_the_interim() {
+    // Until the register declares a glyph (the icon lane's #474), its site
+    // keeps the documented interim — the boot registers declared ids only,
+    // so an undeclared node would drop from the wire.
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let declared = d.overlay_image_ids();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_icons_declared(&d, &nodes);
+    for id in PICKER_GLYPH_IDS {
+        if !declared.contains(&id.to_string()) {
+            assert!(
+                icon_nodes(&nodes, id).is_empty(),
+                "{id} is not declared yet"
+            );
+        }
+    }
+}
+/// The proof driver (the house recipe, env-gated so CI stays a no-op):
+/// the picker's states compose into scene JSON under
+/// ASSISTANT_PICKERS_PROOF_DIR — the PR's side-by-sides' render half.
+#[test]
+fn dump_assistant_picker_proof_scenes() {
+    let Ok(out_dir) = std::env::var("ASSISTANT_PICKERS_PROOF_DIR") else {
+        return;
+    };
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(mapped_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    // 1. Loading: the Tools group + the MCP section's loading skeleton.
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "integrations");
+    write_scene(&mut d, "picker-loading");
+    // 2. Loaded: the groups, the auth buttons, one tool + one MCP on.
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    let web = picker_row(&mut d, "Web Search");
+    tap_value_rect(&mut d, &web);
+    let linear = picker_row(&mut d, "Linear");
+    tap_value_rect(&mut d, &linear);
+    write_scene(&mut d, "picker-loaded");
+    // 3. Searching: the query filters the MCP rows.
+    d.set_text("my".to_string());
+    write_scene(&mut d, "picker-search");
+    // 4. The trigger chips after closing (the restored/selected state).
+    tap(&mut d, "integrations");
+    write_scene(&mut d, "picker-chips");
+    // 5. The catalog error state.
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "integrations");
+    assert!(d.fail_composer_mcp_catalog());
+    write_scene(&mut d, "picker-error");
+    // 6. Tools only (no MCP tools): React's Integrations/Tools.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_available_capabilities(picker_capabilities(true, false, true)));
+    tap(&mut d, "integrations");
+    write_scene(&mut d, "picker-tools-only");
+}
+
+// ── The Phosphor icon lane: the shell chrome's remaining stand-ins ──────────
+// The icon lane (#447) is the project-wide glyph source: React's own
+// Phosphor sources (@phosphor-icons/core 2.1.1, regular weight unless React
+// passes a weight) captured as vector assets with the ink baked per use.
+// These slices swap the chrome's documented stand-ins — label-only
+// interims, outlined circles, text glyphs — for the real glyph nodes at
+// React's geometry. Every painted icon id must be declared: the boot only
+// registers declared ids, and an undeclared one drops from the wire.
+
+fn icon_nodes<'a>(nodes: &'a [Value], id: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == id)
+        .collect()
+}
+fn icon_node_of<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == id)
+        .unwrap_or_else(|| panic!("the {id} glyph paints"))
+}
+fn text_node_of<'a>(nodes: &'a [Value], text: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == text)
+        .unwrap_or_else(|| panic!("the {text:?} text paints"))
+}
+fn assert_icons_declared(d: &AppInteractions, nodes: &[Value]) {
+    let declared = d.overlay_image_ids();
+    for node in nodes.iter().filter(|n| n["type"] == "image") {
+        let id = node["image_id"].as_str().unwrap_or("");
+        if id.starts_with("icon-") {
+            assert!(
+                declared.contains(&id.to_string()),
+                "{id} paints but the boot never registers it: {declared:?}"
+            );
+        }
+    }
+}
+fn num(node: &Value, key: &str) -> f64 {
+    node[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{key} on {node}"))
+}
+
+// The search dialog (round 17's reported glyphs): React's SearchChatsDialog
+// is a cmdk palette — CommandInput's MagnifyingGlass (pl-3, size-4), the
+// leading New chat item's PlusIcon and each result's ChatTextIcon (the
+// item's px-2, size-4, gap-2 to the label, muted by CommandItem's svg
+// rule), the Searching… state's SpinnerIcon before its label (gap-2), and
+// DialogContent's close X (top-4 right-4 of the input band; the input's
+// pr-10 keeps its room). The shell's dialog insets its bands 12px, so
+// React's offsets ride each band's own rect.
+
+fn one_search_result() -> String {
+    r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}]"#
+        .to_string()
+}
+
+#[test]
+fn the_search_dialog_paints_reacts_command_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    assert_eq!(d.apply_search_results(one_search_result()), 1);
+    let s = state(&mut d);
+    let dialog = s["searchDialog"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+
+    let input = &dialog["input"];
+    let glass = icon_node_of(&nodes, "icon-magnifying-glass");
+    assert_eq!(
+        num(glass, "x"),
+        num(input, "x") + 12.0,
+        "CommandInput's pl-3"
+    );
+    assert_eq!(
+        num(glass, "y"),
+        num(input, "y") + (num(input, "height") - 16.0) / 2.0
+    );
+    assert_eq!(
+        num(text_node_of(&nodes, "Search chats..."), "x"),
+        num(input, "x") + 36.0,
+        "the query rides after the glyph + gap-2"
+    );
+
+    let new_chat = &dialog["newChat"];
+    let plus = icon_node_of(&nodes, "icon-plus-muted");
+    assert_eq!(num(plus, "x"), num(new_chat, "x") + 8.0, "the item's px-2");
+    assert_eq!(
+        num(plus, "y"),
+        num(new_chat, "y") + (num(new_chat, "height") - 16.0) / 2.0
+    );
+    assert_eq!(num(plus, "width"), 16.0);
+    assert_eq!(
+        num(text_node_of(&nodes, "New chat"), "x"),
+        num(new_chat, "x") + 32.0
+    );
+
+    let row = &dialog["results"][0];
+    let chats = icon_nodes(&nodes, "icon-chat-text-muted");
+    assert_eq!(chats.len(), 1, "one ChatTextIcon per result row");
+    assert_eq!(num(chats[0], "x"), num(row, "x") + 8.0);
+    assert_eq!(
+        num(chats[0], "y"),
+        num(row, "y") + (num(row, "height") - 16.0) / 2.0
+    );
+    assert_eq!(
+        num(text_node_of(&nodes, "Quarterly planning"), "x"),
+        num(row, "x") + 32.0
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_search_dialog_spinner_leads_the_searching_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    d.set_search_loading(true);
+    let dialog = state(&mut d)["searchDialog"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let spinner = icon_node_of(&nodes, "icon-spinner-muted");
+    let label = text_node_of(&nodes, "Searching…");
+    assert_eq!(
+        num(label, "x"),
+        num(spinner, "x") + 24.0,
+        "the label follows the glyph + gap-2"
+    );
+    assert!(
+        num(spinner, "x") > num(&dialog, "x") + num(&dialog, "width") / 4.0,
+        "React centers the spinner + label group (justify-center): {spinner}"
+    );
+    assert_icons_declared(&d, &nodes);
+
+    d.set_search_loading(false);
+    d.apply_search_results("[]".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        icon_nodes(&nodes, "icon-spinner-muted").is_empty(),
+        "the spinner leaves with the loading state"
+    );
+}
+
+#[test]
+fn the_search_dialog_close_glyph_closes_like_react() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    let input = state(&mut d)["searchDialog"]["input"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let close = icon_node_of(&nodes, "icon-x");
+    assert_eq!(
+        num(close, "x"),
+        num(&input, "x") + num(&input, "width") - 32.0,
+        "DialogContent's right-4 (16px glyph)"
+    );
+    assert_eq!(num(close, "y"), num(&input, "y") + 16.0, "top-4");
+    assert_icons_declared(&d, &nodes);
+    let outcome = d.tap(num(close, "x") + 8.0, num(close, "y") + 8.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-close");
+    assert!(s["searchDialog"].is_null(), "the X closes the dialog");
+}
+
+// The share dialog (round 14/15's reported glyphs): React's
+// SessionSharingControls trigger leads with the current choice's icon in a
+// size-9 primary/10 circle (p-4 gap-3; LockIcon for Private, UsersThreeIcon
+// for the project presets, LinkSimpleIcon for the org presets on a
+// self-serve instance, BuildingsIcon on a dedicated one — text-primary) and
+// trails the SelectTrigger's CaretDown; the open select checks the current
+// item (SelectItem's right-2 CheckIcon, muted); Copy link leads with
+// LinkSimpleIcon, flipping to a text-success CheckIcon on Copied, with the
+// muted QuestionIcon gap-3 after it; the private-files notice leads with
+// a text-warning LockSimpleIcon (p-3 gap-3); the files view's back is a
+// ghost h-7 w-7 CaretLeft button.
+
+fn share_state(preset: &str, level: &str) -> String {
+    format!(
+        r#"{{"sessionId": "agent-2", "sharing": {{"preset": "{preset}", "level": "{level}"}}, "canCollaborate": true, "owner": null}}"#
+    )
+}
+
+#[test]
+fn the_share_trigger_paints_reacts_current_choice_glyph() {
+    for (self_serve, preset, level, glyph) in [
+        (false, "PRIVATE", "READ", "icon-lock-primary"),
+        (false, "PROJECT", "READ", "icon-users-three-primary"),
+        (false, "ORG", "READ", "icon-buildings-primary"),
+        (true, "ORG", "READ", "icon-link-simple-primary"),
+    ] {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        d.set_self_serve_mode(self_serve);
+        assert!(d.open_share_dialog(share_state(preset, level)));
+        let s = state(&mut d);
+        let trigger = s["shareDialog"]["trigger"].clone();
+        let nodes = composed(&mut d, &mapped_desktop_base());
+        let (tx, ty, tw, th) = (
+            num(&trigger, "x"),
+            num(&trigger, "y"),
+            num(&trigger, "width"),
+            num(&trigger, "height"),
+        );
+        let circle = nodes
+            .iter()
+            .find(|n| n["type"] == "circle" && n["radius"] == 18.0 && num(n, "cx") == tx + 34.0)
+            .unwrap_or_else(|| panic!("the size-9 well leads the trigger ({preset})"));
+        assert_eq!(num(circle, "cy"), ty + th / 2.0);
+        let icon = icon_node_of(&nodes, glyph);
+        assert_eq!(num(icon, "x"), tx + 26.0, "{preset}: centered in the well");
+        assert_eq!(num(icon, "y"), ty + (th - 16.0) / 2.0);
+        let label = trigger["label"].as_str().unwrap().to_string();
+        assert_eq!(
+            num(text_node_of(&nodes, &label), "x"),
+            tx + 64.0,
+            "{preset}: the copy follows the well + gap-3"
+        );
+        let caret = icon_node_of(&nodes, "icon-caret-down-faint");
+        assert_eq!(
+            num(caret, "x"),
+            tx + tw - 32.0,
+            "the trigger's p-4 right edge"
+        );
+        assert_eq!(num(caret, "y"), ty + (th - 16.0) / 2.0);
+        assert_icons_declared(&d, &nodes);
+    }
+}
+
+#[test]
+fn the_share_select_checks_the_current_choice() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(share_state("PRIVATE", "READ")));
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(num(&trigger, "x") + 10.0, num(&trigger, "y") + 10.0);
+    let s = state(&mut d);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap().clone();
+    let current = choices
+        .iter()
+        .find(|c| c["value"] == "PRIVATE:READ")
+        .expect("the Private row");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let checks = icon_nodes(&nodes, "icon-check-muted");
+    assert_eq!(checks.len(), 1, "only the current item carries the check");
+    assert_eq!(
+        num(checks[0], "x"),
+        num(current, "x") + num(current, "width") - 23.0,
+        "SelectItem's right-2 indicator"
+    );
+    assert_eq!(num(checks[0], "y"), num(current, "y") + 10.0);
+    assert!(
+        icon_nodes(&nodes, "icon-users-three-primary").is_empty(),
+        "React's dropdown items carry no choice icons"
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_share_copy_link_paints_reacts_link_and_check_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(share_state("PRIVATE", "READ")));
+    let copy = state(&mut d)["shareDialog"]["copyLink"].clone();
+    let (cx, cy, cw, ch) = (
+        num(&copy, "x"),
+        num(&copy, "y"),
+        num(&copy, "width"),
+        num(&copy, "height"),
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let link = icon_node_of(&nodes, "icon-link-simple");
+    assert_eq!(num(link, "x"), cx + 12.0, "the button's px-3");
+    assert_eq!(num(link, "y"), cy + (ch - 16.0) / 2.0);
+    assert_eq!(num(text_node_of(&nodes, "Copy link"), "x"), cx + 36.0);
+    let question = icon_node_of(&nodes, "icon-question-muted");
+    assert_eq!(num(question, "x"), cx + cw + 12.0, "gap-3 after Copy link");
+    assert_eq!(num(question, "y"), cy + (ch - 16.0) / 2.0);
+    assert_icons_declared(&d, &nodes);
+
+    d.set_share_link_copied(true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(icon_nodes(&nodes, "icon-link-simple").is_empty());
+    let check = icon_node_of(&nodes, "icon-check-success");
+    assert_eq!(num(check, "x"), cx + 12.0);
+    assert_eq!(num(text_node_of(&nodes, "Copied"), "x"), cx + 36.0);
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_share_notice_leads_with_reacts_lock_simple_glyph() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(share_state("ORG", "READ")));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let notice = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c[..3] == [255, 251, 235])
+                    .unwrap_or(false)
+        })
+        .expect("the notice banner paints");
+    let lock = icon_node_of(&nodes, "icon-lock-simple-warning");
+    assert_eq!(num(lock, "x"), num(notice, "x") + 12.0, "the banner's p-3");
+    assert_eq!(
+        num(lock, "y"),
+        num(notice, "y") + (num(notice, "height") - 16.0) / 2.0,
+        "items-center"
+    );
+    assert_eq!(
+        num(
+            text_node_of(&nodes, "1 referenced file may not be accessible"),
+            "x"
+        ),
+        num(notice, "x") + 40.0,
+        "the copy follows the glyph + gap-3"
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_share_files_back_is_reacts_caret_button() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(share_state("ORG", "READ")));
+    d.apply_share_visibility(
+        r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+            .to_string(),
+    );
+    assert!(d.set_share_view("files"));
+    let back = state(&mut d)["shareDialog"]["files"]["back"].clone();
+    assert_eq!(num(&back, "width"), 28.0, "React's h-7 w-7 icon button");
+    assert_eq!(num(&back, "height"), 28.0);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Back"),
+        "the labeled stand-in leaves"
+    );
+    let caret = icon_node_of(&nodes, "icon-caret-left");
+    assert_eq!(num(caret, "x"), num(&back, "x") + 6.0);
+    assert_eq!(num(caret, "y"), num(&back, "y") + 6.0);
+    assert_eq!(
+        num(text_node_of(&nodes, "Share files"), "x"),
+        num(&back, "x") + 36.0,
+        "the title follows the button + gap-2"
+    );
+    assert_icons_declared(&d, &nodes);
+    // The glyph button still routes back to the main view.
+    d.tap(num(&back, "x") + 14.0, num(&back, "y") + 14.0);
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "main");
 }
 
 // ── 3D viewer parity (PG-05): the model pane's data layer ───────────────────

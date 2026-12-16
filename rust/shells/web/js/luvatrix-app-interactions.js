@@ -149,6 +149,11 @@ export function attachAppInteractions(env) {
       // (React's autoFocus).
       input.focus({ preventScroll: true });
       input.value = state.searchDialog?.query || "";
+    } else if (state.focus === "capabilities-search") {
+      // The capabilities popover's Search MCPs input takes the keyboard
+      // (React's autoFocus), seeded from the published query.
+      input.focus({ preventScroll: true });
+      input.value = state.capabilitiesPicker?.query || "";
     } else if (state.focus === "pdf-edit") {
       // PDF phase 3 (Lane A): the pdf fields' edit context (the house
       // input pattern) takes the keyboard, seeded from the published
@@ -563,6 +568,36 @@ export function attachAppInteractions(env) {
     { passive: false },
   );
 
+  // The open capabilities popover's list area scrolls under the pointer
+  // (React's overflow-y-auto inside max-h 22rem).
+  canvas.addEventListener(
+    "wheel",
+    (event) => {
+      const state = globalThis[STATE_KEY];
+      const capsBox = state?.capabilitiesPicker?.box;
+      if (!capsBox) return;
+      const rect = canvas.getBoundingClientRect();
+      const scale = rect.width / state.geometry.frame.width;
+      const frameX = (event.clientX - rect.left) / scale;
+      const frameY = (event.clientY - rect.top) / scale;
+      if (
+        frameX < capsBox.x ||
+        frameX > capsBox.x + capsBox.width ||
+        frameY < capsBox.y ||
+        frameY > capsBox.y + capsBox.height
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const scrolled = interactions.scroll_capabilities_picker(event.deltaY / scale);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      if (scrolled) {
+        presentComposed();
+      }
+    },
+    { passive: false },
+  );
+
   input.addEventListener("input", () => {
     interactions.set_text(input.value);
     publish();
@@ -683,12 +718,23 @@ export function attachAppInteractions(env) {
         presentComposed();
         return;
       }
+      // The capabilities popover closes on Escape (Radix's dismissable
+      // layer).
+      if (globalThis[STATE_KEY]?.capabilitiesPicker) {
+        interactions.close_capabilities_picker();
+        input.blur();
+        publish();
+        presentComposed();
+        return;
+      }
       const outcome =
         state?.focus === "pdf-edit"
           ? interactions.cancel_pdf_edit()
           : state?.focus === "parse-edit"
             ? interactions.close_parse_edit()
-            : interactions.cancel_rename();
+            : state?.focus === "queue-edit"
+              ? interactions.cancel_queue_edit()
+              : interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {
         input.blur();
@@ -746,6 +792,7 @@ export function attachAppInteractions(env) {
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
         state.focus === "search-dialog" ||
+        state.focus === "capabilities-search" ||
         state.focus === "queue-edit" ||
         state.focus === "parse-edit" ||
         state.searchPage?.barOpen ||

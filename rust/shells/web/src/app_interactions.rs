@@ -1277,6 +1277,10 @@ struct QueuedItem {
 /// Round 20: a tap's routed queue-row action.
 enum QueueHit {
     Edit(usize),
+    /// The open editor's Save (React's Check → handleSave).
+    Save,
+    /// The open editor's Cancel (React's X → exitEditMode).
+    CancelEdit,
     Remove(usize),
     Send(usize),
 }
@@ -1305,6 +1309,89 @@ struct ModelRow {
 /// THINKING_EFFORT_VALUES); the default rides DEFAULT_ASSISTANT_MODE.
 const THINKING_EFFORT_VALUES: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const DEFAULT_THINKING_EFFORT: &str = "medium";
+
+/// React's AvailableCapabilities (capabilities-types.ts): which
+/// capabilities the org offers the viewer — the composer picker's gates.
+#[derive(Clone, Copy, PartialEq)]
+struct AvailableCapabilities {
+    code_search: bool,
+    mcp_tools: bool,
+    web_search: bool,
+}
+
+impl AvailableCapabilities {
+    fn offers(&self, key: &str) -> bool {
+        match key {
+            "codeSearch" => self.code_search,
+            "mcpTools" => self.mcp_tools,
+            "webSearch" => self.web_search,
+            _ => false,
+        }
+    }
+}
+
+/// One member MCP as the composer's tool picker lists it (React's
+/// AvailableMcpServer, from mcpAvailableServers).
+#[derive(Clone, PartialEq)]
+struct ComposerMcpServer {
+    slug: String,
+    name: String,
+    /// `mcpMemberGroup`: a private custom MCP the member owns is "yours".
+    yours: bool,
+    /// `mcpMemberAuth`: ready / signIn / credentials / reconnect.
+    auth: &'static str,
+    /// Offered by the organization but not yet on the member's own list.
+    needs_connection: bool,
+}
+
+/// The member catalog's client state (React's MemberMcpServers): the
+/// first fetch is loading; a failed first fetch is the error state; a
+/// failed refetch over a loaded list keeps the rows and flags it.
+#[derive(Clone, PartialEq)]
+enum ComposerMcpCatalog {
+    Loading,
+    Error,
+    Loaded {
+        servers: Vec<ComposerMcpServer>,
+        refresh_failed: bool,
+    },
+}
+
+/// The open capabilities popover's own state (CapabilitiesSelector's
+/// open-scoped state: the MCP query and the list area's scroll).
+#[derive(Clone)]
+struct CapabilitiesPicker {
+    query: String,
+    scroll: f64,
+}
+
+/// CapabilitiesSelector's geometry constants (Tailwind classes → px).
+const CAPS_MENU_WIDTH: f64 = 320.0;
+const CAPS_MENU_MAX_HEIGHT: f64 = 352.0;
+const CAPS_MENU_SIDE_OFFSET: f64 = 8.0;
+const CAPS_MENU_VIEWPORT_MARGIN: f64 = 16.0;
+const CAPS_MENU_MIN_HEIGHT_BELOW: f64 = 240.0;
+const CAPS_ROW_HEIGHT: f64 = 36.0;
+const CAPS_HEADING_HEIGHT: f64 = 30.0;
+const CAPS_FOOTER_HEIGHT: f64 = 44.5;
+/// drive-next's --default-border-width (the `border` utilities' width):
+/// the layout insets by it; the paint draws --border as one device pixel
+/// (the browser snaps a sub-pixel border width up to 1px at 1x).
+const CAPS_BORDER_WIDTH: f64 = 0.5;
+const CAPS_HAIRLINE: Rgba = Rgba(225, 225, 225, 255);
+const CAPS_MAX_VISIBLE_ICONS: usize = 2;
+/// The z band the popover paints in (above the composer's menus, below
+/// the modal dialogs).
+const Z_CAPS_BAND: i64 = Z_OVERLAY + 40;
+/// React's tokens (apps/drive-next globals.css, oklch → sRGB):
+/// --surface-subtle (the unchecked switch track), --accent (the
+/// skeletons and the chip fill), --muted-foreground over white, and
+/// --destructive with its /10 fill (--border paints as CAPS_HAIRLINE).
+const CAPS_SURFACE_SUBTLE: Rgba = Rgba(225, 225, 225, 255);
+const CAPS_ACCENT: Rgba = Rgba(241, 241, 234, 255);
+const CAPS_MUTED: Rgba = Rgba(130, 133, 131, 255);
+const CAPS_DESTRUCTIVE: Rgba = Rgba(185, 29, 26, 255);
+const CAPS_DESTRUCTIVE_FILL: Rgba = Rgba(248, 232, 232, 255);
 
 /// One adopted search result, with the updatedAt instant the buckets,
 /// stamps, and React's NaN-falls-to-Older rule read (an unparseable
@@ -1369,9 +1456,8 @@ struct ShareVisibility {
     external: Vec<ShareFile>,
 }
 /// One of the General access select's choices — React's
-/// GeneralAccessChoice without the icon (the compiled capture carries
-/// no icon set; the interim paints the labeled rows and the glyphs are
-/// reported for the icon-asset lane).
+/// GeneralAccessChoice (its icon rides the trigger only, mapped from the
+/// preset by `share_choice_glyph`; React's dropdown items carry none).
 #[derive(Clone)]
 struct ShareChoice {
     value: String,
@@ -2703,6 +2789,27 @@ pub struct AppInteractions {
     /// medium; the picker pick and the sticky restore resolve it through
     /// React's supportsThinkingEffort gate.
     selected_effort: String,
+    /// The composer's capabilities picker (React's CapabilitiesSelector):
+    /// the org's AvailableCapabilities (None until adopted — the compiled
+    /// trigger and menu stay the fail-soft default), the pending
+    /// session settings' capabilities (None is React's null; Some holds
+    /// the enabled-only map) and MCP selection, the member catalog, the
+    /// open popover, the MCP being activated, and the queued intents the
+    /// glue drains (React's storage writes, catalog loads, activations).
+    available_capabilities: Option<AvailableCapabilities>,
+    composer_capabilities: Option<Map<String, Value>>,
+    composer_mcp_servers: Vec<String>,
+    composer_mcp_catalog: ComposerMcpCatalog,
+    capabilities_picker: Option<CapabilitiesPicker>,
+    mcp_activating: Option<String>,
+    composer_intents: Vec<Value>,
+    /// The compiled trigger label the Tools-label repaint clones
+    /// (compose-transient, captured before masking).
+    capabilities_label_donor: Option<SceneNode>,
+    /// Native-test seam: glyph ids declared beside the register (another
+    /// lane's register entries a test stands in for). Always empty in the
+    /// shipped surface.
+    extra_overlay_ids: Vec<String>,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
@@ -3451,6 +3558,31 @@ impl AppInteractions {
             self.menu = None;
             dismissed = true;
         }
+        // The composer's capabilities popover (React's non-modal Radix
+        // Popover): the trigger toggles it closed, a tap inside routes to
+        // its rows (or is swallowed), and an outside tap closes it and
+        // keeps dispatching (the tap reaches what lies underneath).
+        if self.capabilities_picker.is_some() {
+            match self.capabilities_layout() {
+                Some(layout) => {
+                    if self
+                        .capabilities_trigger_rect()
+                        .is_some_and(|rect| Self::rect_contains(rect, x, y))
+                    {
+                        self.capabilities_picker = None;
+                        self.last_action = "capabilities-close".to_string();
+                        return self.outcome(1);
+                    }
+                    if Self::rect_contains(layout.box_rect, x, y) {
+                        self.capabilities_picker_hit(&layout, x, y);
+                        return self.outcome(1);
+                    }
+                    self.capabilities_picker = None;
+                    dismissed = true;
+                }
+                None => self.capabilities_picker = None,
+            }
+        }
         // Round 14: the open share dialog — React's SessionShareView as
         // a modal, the topmost surface. With the select open its choice
         // rows route first (a selection emits the round-8 intent shape
@@ -3622,6 +3754,12 @@ impl AppInteractions {
                 self.last_action = "search-new-chat".to_string();
                 return self.outcome(1);
             }
+            let (cx, cy, cw, ch) = self.search_close_rect();
+            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                self.close_search();
+                self.last_action = "search-close".to_string();
+                return self.outcome(1);
+            }
             let (dx, dy, dw, dh) = self.search_dialog_box();
             if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
                 return self.outcome(1);
@@ -3657,6 +3795,13 @@ impl AppInteractions {
                     QueueHit::Remove(index) => {
                         let id = self.queue[index].id.clone();
                         self.last_action = format!("queue-cancel:{id}");
+                    }
+                    QueueHit::Save => {
+                        // Enter's save path (React's handleSave).
+                        return self.submit();
+                    }
+                    QueueHit::CancelEdit => {
+                        return self.cancel_queue_edit();
                     }
                     QueueHit::Edit(index) => {
                         let item = self.queue[index].clone();
@@ -4520,6 +4665,14 @@ impl AppInteractions {
             // query takes the text (React's command input).
             dialog.query.push_str(&text);
             self.last_action = format!("search:{}", dialog.query);
+        } else if self.capabilities_search_focused() {
+            let picker = self
+                .capabilities_picker
+                .as_mut()
+                .expect("focused implies open");
+            picker.query.push_str(&text);
+            picker.scroll = 0.0;
+            self.last_action = format!("capabilities-search:{}", picker.query);
         } else if self.project_create.is_some() {
             let draft = self.project_create.get_or_insert_with(String::new);
             draft.push_str(&text);
@@ -4668,6 +4821,14 @@ impl AppInteractions {
         } else if let Some(dialog) = self.search_dialog.as_mut() {
             dialog.query = text;
             self.last_action = format!("search:{}", dialog.query);
+        } else if self.capabilities_search_focused() {
+            let picker = self
+                .capabilities_picker
+                .as_mut()
+                .expect("focused implies open");
+            picker.query = text;
+            picker.scroll = 0.0;
+            self.last_action = format!("capabilities-search:{}", picker.query);
         } else if self.project_create.is_some() {
             self.project_create = Some(text);
             self.last_action = "project-create-type".to_string();
@@ -5213,6 +5374,18 @@ impl AppInteractions {
     /// Cancel the open rename (Escape / blur / an empty commit). The row
     /// keeps its title; the commit observable stays null. A no-op when
     /// nothing renames.
+    /// Cancel the open queue-row edit (React's exitEditMode: the X
+    /// button or Escape) — the row keeps its text, nothing commits. A
+    /// no-op when no row is editing.
+    pub fn cancel_queue_edit(&mut self) -> TapOutcome {
+        let Some(edit) = self.queue_edit.take() else {
+            return self.outcome(0);
+        };
+        self.focus = false;
+        self.last_action = format!("queue-edit-cancel:{}", edit.item_id);
+        self.outcome(1)
+    }
+
     pub fn cancel_rename(&mut self) -> TapOutcome {
         if self.rename.take().is_none() {
             return self.outcome(0);
@@ -6023,6 +6196,259 @@ impl AppInteractions {
         changed
     }
 
+    /// Adopt the org's AvailableCapabilities (`{codeSearch, mcpTools,
+    /// webSearch}`, the start page's server-rendered prop). All three
+    /// booleans or nothing: a malformed read adopts nothing and keeps the
+    /// prior truth. MCP tools on queues the member catalog's first load
+    /// (React's useMemberMcpServers loads on mount for the trigger's
+    /// chips). Returns whether the adopted gates changed.
+    pub fn set_available_capabilities(&mut self, capabilities_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&capabilities_json) else {
+            return false;
+        };
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool);
+        let (Some(code_search), Some(mcp_tools), Some(web_search)) =
+            (flag("codeSearch"), flag("mcpTools"), flag("webSearch"))
+        else {
+            return false;
+        };
+        let next = AvailableCapabilities {
+            code_search,
+            mcp_tools,
+            web_search,
+        };
+        if self.available_capabilities == Some(next) {
+            return false;
+        }
+        let mcp_newly_on = mcp_tools
+            && !self
+                .available_capabilities
+                .is_some_and(|available| available.mcp_tools);
+        self.available_capabilities = Some(next);
+        if mcp_newly_on {
+            self.queue_mcp_catalog_load(false);
+        }
+        if !self.capabilities_has_any() {
+            self.capabilities_picker = None;
+        }
+        true
+    }
+
+    /// Adopt the member MCP catalog (the McpPlugin rows /settings/mcp
+    /// serves — loadMemberMcpPlugins, the same list React's composer
+    /// loads) as React's tool-picker rows (mcpAvailableServers: the
+    /// installed plugins, their group and member auth). A non-list adopts
+    /// nothing. The composer's prune follows each load: a selected slug
+    /// that is not a ready server drops (and is forgotten, React's
+    /// onMcpServerChange path). Returns whether the catalog adopted.
+    pub fn apply_composer_mcp_catalog(&mut self, plugins_json: String) -> bool {
+        let Ok(Value::Array(plugins)) = serde_json::from_str::<Value>(&plugins_json) else {
+            return false;
+        };
+        let servers: Vec<ComposerMcpServer> = plugins
+            .iter()
+            .filter(|plugin| settings_mcp_installed(plugin))
+            .filter_map(|plugin| {
+                let slug = plugin
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|slug| !slug.is_empty())?
+                    .to_string();
+                let name = plugin
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&slug)
+                    .to_string();
+                let custom_owner = plugin.get("kind").and_then(Value::as_str) == Some("CUSTOM")
+                    && plugin
+                        .get("isOwner")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                let yours =
+                    custom_owner && plugin.get("share").and_then(Value::as_str) == Some("private");
+                Some(ComposerMcpServer {
+                    slug,
+                    name,
+                    yours,
+                    auth: settings_mcp_auth(plugin),
+                    needs_connection: !plugin
+                        .get("added")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                })
+            })
+            .collect();
+        let ready: Vec<String> = servers
+            .iter()
+            .filter(|server| server.auth == "ready")
+            .map(|server| server.slug.clone())
+            .collect();
+        self.composer_mcp_catalog = ComposerMcpCatalog::Loaded {
+            servers,
+            refresh_failed: false,
+        };
+        for slug in self.composer_mcp_servers.clone() {
+            if !ready.contains(&slug) {
+                self.set_composer_mcp_server(&slug, false);
+            }
+        }
+        true
+    }
+
+    /// The catalog fetch failed: a loaded list keeps its rows and flags
+    /// the failed refresh; otherwise the error state (React's
+    /// fetchCatalog rejection). Returns whether the state changed.
+    pub fn fail_composer_mcp_catalog(&mut self) -> bool {
+        let next = match &self.composer_mcp_catalog {
+            ComposerMcpCatalog::Loaded { servers, .. } => ComposerMcpCatalog::Loaded {
+                servers: servers.clone(),
+                refresh_failed: true,
+            },
+            _ => ComposerMcpCatalog::Error,
+        };
+        let changed = self.composer_mcp_catalog != next;
+        self.composer_mcp_catalog = next;
+        changed
+    }
+
+    /// React's start-page sticky overlay (applyStickyComposerPreferences
+    /// onto the pending settings): `{capabilities, mcpServers}` as the
+    /// glue read them from React's storage keys. Each stored capability
+    /// the org offers overlays the pending capabilities; the MCP list
+    /// replaces the pending one when MCP tools are available; an empty
+    /// preference changes nothing (hasStickyComposerPreferences). The
+    /// defaults come from the new-session reset, not from here. A
+    /// malformed preference adopts nothing. Returns whether the pending
+    /// settings changed.
+    pub fn restore_sticky_composer(&mut self, prefs_json: String) -> bool {
+        let Ok(Value::Object(prefs)) = serde_json::from_str::<Value>(&prefs_json) else {
+            return false;
+        };
+        let capabilities = match prefs.get("capabilities") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(map)) => Some(map.clone()),
+            Some(_) => return false,
+        };
+        let mcp_servers = match prefs.get("mcpServers") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(slugs)) => {
+                let mut parsed = Vec::with_capacity(slugs.len());
+                for slug in slugs {
+                    match slug.as_str() {
+                        Some(slug) if !slug.is_empty() => parsed.push(slug.to_string()),
+                        _ => return false,
+                    }
+                }
+                Some(parsed)
+            }
+            Some(_) => return false,
+        };
+        let Some(available) = self.available_capabilities else {
+            return false;
+        };
+        let before = (
+            self.composer_capabilities.clone(),
+            self.composer_mcp_servers.clone(),
+        );
+        if let Some(stored) = capabilities {
+            for (key, value) in stored {
+                if !available.offers(&key) {
+                    continue;
+                }
+                self.composer_capabilities
+                    .get_or_insert_with(Map::new)
+                    .insert(key, value);
+            }
+        }
+        if let Some(slugs) = mcp_servers {
+            if available.mcp_tools {
+                self.composer_mcp_servers = slugs;
+            }
+        }
+        before
+            != (
+                self.composer_capabilities.clone(),
+                self.composer_mcp_servers.clone(),
+            )
+    }
+
+    /// The pending composer settings as React's createAssistantSession
+    /// settingsMessages carry them (computeSettingsMessages against the
+    /// start page's defaults): the capabilities message when they differ
+    /// from null (capabilitiesChangeValue(null, pending) — the pending
+    /// map itself), then the MCP list when it differs from `[]`.
+    pub fn composer_settings_messages(&self) -> String {
+        let mut messages: Vec<Value> = Vec::new();
+        if let Some(capabilities) = &self.composer_capabilities {
+            messages.push(json!({
+                "type": "settings.set",
+                "key": "capabilities",
+                "value": Value::Object(capabilities.clone()),
+            }));
+        }
+        if !self.composer_mcp_servers.is_empty() {
+            messages.push(json!({
+                "type": "settings.set",
+                "key": "mcpServers",
+                "value": self.composer_mcp_servers,
+            }));
+        }
+        Value::Array(messages).to_string()
+    }
+
+    /// Drain the picker's queued intents for the glue (a JSON list):
+    /// `storeCapability {key, value}` / `storeMcpServer {slug, enabled}`
+    /// (React's sticky storage writes), `loadMcpCatalog {fresh}`,
+    /// `activateMcp {slug}` (setUserMcpEnabled + the refresh),
+    /// `authorizeMcp {slug}`, and `restoreSticky` (a fresh start page).
+    pub fn take_composer_intents(&mut self) -> String {
+        Value::Array(std::mem::take(&mut self.composer_intents)).to_string()
+    }
+
+    /// The activation's outcome (React's toggleMcpServer after
+    /// setUserMcpEnabled + refreshCatalog): success turns the MCP on (and
+    /// remembers it); a failure selects nothing. Returns whether the
+    /// activation was pending.
+    pub fn confirm_mcp_activation(&mut self, slug: String, ok: bool) -> bool {
+        if self.mcp_activating.as_deref() != Some(slug.as_str()) {
+            return false;
+        }
+        self.mcp_activating = None;
+        if ok {
+            self.set_composer_mcp_server(&slug, true);
+        }
+        true
+    }
+
+    /// Close the open capabilities popover (Escape — Radix's dismissable
+    /// layer). Returns whether it was open.
+    pub fn close_capabilities_picker(&mut self) -> bool {
+        if self.capabilities_picker.is_none() {
+            return false;
+        }
+        self.capabilities_picker = None;
+        self.last_action = "capabilities-close".to_string();
+        true
+    }
+
+    /// Scroll the popover's list area (its overflow-y-auto), clamped to
+    /// the content. Returns whether the offset moved.
+    pub fn scroll_capabilities_picker(&mut self, delta_y: f64) -> bool {
+        let Some(max_scroll) = self.capabilities_max_scroll() else {
+            return false;
+        };
+        let Some(picker) = self.capabilities_picker.as_mut() else {
+            return false;
+        };
+        let next = (picker.scroll + delta_y).clamp(0.0, max_scroll);
+        if (next - picker.scroll).abs() < f64::EPSILON {
+            return false;
+        }
+        picker.scroll = next;
+        true
+    }
+
     /// React's buildGeneralAccessChoices, ported for the home surface
     /// (hasProject is false there — the project rows only ride a
     /// PROJECT-preset current state, which the home list never serves).
@@ -6287,6 +6713,10 @@ impl AppInteractions {
             // Round 17: the dialog's input autofocuses (React's
             // autoFocus).
             Value::from("search-dialog")
+        } else if self.capabilities_search_focused() {
+            // The capabilities popover's "Search MCPs" input autofocuses
+            // (React's autoFocus) while the MCP section shows.
+            Value::from("capabilities-search")
         } else if self.pdf_edit.is_some() {
             Value::from("pdf-edit")
         } else if self.parse_edit.is_some() {
@@ -6588,6 +7018,16 @@ impl AppInteractions {
                     let (ex, ey, ew, eh) = edit;
                     let (mx, my, mw, mh) = remove;
                     let (sx, sy, sw, sh) = send;
+                    let editing = self
+                        .queue_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.item_id == row.id);
+                    let (save, cancel) = self.queue_edit_rects((x, y, w, h));
+                    let rect_json = |(rx, ry, rw, rh): Rect| {
+                        json!({"x": rx, "y": ry, "width": rw, "height": rh})
+                    };
+                    let save_json = if editing { rect_json(save) } else { Value::Null };
+                    let cancel_json = if editing { rect_json(cancel) } else { Value::Null };
                     json!({
                         "id": row.id,
                         "text": row.text,
@@ -6599,6 +7039,8 @@ impl AppInteractions {
                         "height": h,
                         "actions": {
                             "edit": {"x": ex, "y": ey, "width": ew, "height": eh},
+                            "save": save_json,
+                            "cancel": cancel_json,
                             "remove": {"x": mx, "y": my, "width": mw, "height": mh},
                             "send": {"x": sx, "y": sy, "width": sw, "height": sh},
                         },
@@ -6710,8 +7152,9 @@ impl AppInteractions {
             "taskCommitted": self.onboarding_task_committed,
         });
         let workflows_gallery_json = self.workflows_gallery_json_value();
+        let capabilities_state = self.capabilities_state_json();
         let pdf_layout_json = self.pdf_layout_json();
-        let state = json!({
+        let mut state = json!({
             "frame": self.spec.name,
             "focus": focus,
             // The observable blink phase (harness surface): true only
@@ -7993,6 +8436,11 @@ impl AppInteractions {
             "parse": self.parse_state_json(),
             "geometry": self.geometry_json(&bubbles),
         });
+        if let (Some(map), Value::Object(capabilities)) =
+            (state.as_object_mut(), capabilities_state)
+        {
+            map.extend(capabilities);
+        }
         serde_json::to_string(&state).expect("ui state serializes")
     }
 
@@ -8845,6 +9293,9 @@ impl AppInteractions {
         self.thread.clear();
         self.active_session = None;
         self.session_status = None;
+        // A new chat mounts a fresh start-page composer: React's default
+        // session settings, then the sticky overlay the glue re-reads.
+        self.reset_composer_settings();
         had
     }
 
@@ -9073,7 +9524,11 @@ impl AppInteractions {
     /// overlays' image nodes ride the same wire prep as the base
     /// scene's images.
     pub fn overlay_image_ids(&self) -> Vec<String> {
-        OVERLAY_IMAGE_IDS.iter().map(|id| id.to_string()).collect()
+        OVERLAY_IMAGE_IDS
+            .iter()
+            .map(|id| id.to_string())
+            .chain(self.extra_overlay_ids.iter().cloned())
+            .collect()
     }
 
     /// Replace the workflows list from the scanned /workflows page data
@@ -9937,6 +10392,26 @@ impl AppInteractions {
         // Phase 1 woven welcome, the painted sidebar rows — the painted
         // node is REMOVED and the overlay paints once.
         let replace_chip = self.chip_label.is_some();
+        // The capabilities trigger: hidden (no capability offered) yields
+        // the compiled trigger's art; React's "Integrations/Tools" label
+        // or the enabled chips replace the compiled label (desktop — the
+        // mobile trigger stays state-only).
+        let trigger_rest = self
+            .capabilities_trigger_index()
+            .filter(|_| self.spec.name == "desktop")
+            .map(|index| {
+                let control = &self.spec.controls[index];
+                (control.x, control.y, control.w, control.h)
+            });
+        let trigger_mode = self.capabilities_trigger_mode();
+        self.capabilities_label_donor = trigger_rest.and_then(|rect| {
+            document
+                .frame
+                .nodes
+                .iter()
+                .find(|node| Self::is_text_inside(node, rect, 4.0))
+                .cloned()
+        });
         let replace_input = self.focus || !self.text.is_empty();
         let weave_greeting = self
             .greeting
@@ -10193,6 +10668,18 @@ impl AppInteractions {
             if replace_chip && Self::is_text_inside(node, self.spec.chip_rect, 8.0) {
                 continue;
             }
+            if let Some(rect) = trigger_rest {
+                let masked = match trigger_mode {
+                    CapsTriggerMode::Hidden => node_within(node, rect, 4.0),
+                    CapsTriggerMode::ToolsLabel | CapsTriggerMode::Chips => {
+                        Self::is_text_inside(node, rect, 4.0)
+                    }
+                    CapsTriggerMode::Compiled => false,
+                };
+                if masked {
+                    continue;
+                }
+            }
             if replace_input
                 && input_rect
                     .map(|rect| Self::is_text_inside(node, rect, 8.0))
@@ -10280,7 +10767,13 @@ impl AppInteractions {
                 shift_node(node, collapse_shift, 0.0);
             }
         }
+        let popover_box = self.capabilities_layout().map(|layout| layout.box_rect);
         kept.extend(self.overlay_nodes());
+        // The open popover's clear-before-paint: text renders in its own
+        // pass after every shape, so the text it covers drops.
+        if let Some(rect) = popover_box {
+            kept.retain(|node| !caps_occludes_text(node, rect));
+        }
         document.frame.nodes = kept;
         serde_json::to_string(&document).map_err(|err| format!("compose serialization: {err}"))
     }
@@ -10468,6 +10961,15 @@ impl AppInteractions {
             selected_model: "auto".to_string(),
             selected_effort: DEFAULT_THINKING_EFFORT.to_string(),
             model_recommended: Vec::new(),
+            available_capabilities: None,
+            composer_capabilities: None,
+            composer_mcp_servers: Vec::new(),
+            composer_mcp_catalog: ComposerMcpCatalog::Loading,
+            capabilities_picker: None,
+            mcp_activating: None,
+            composer_intents: Vec::new(),
+            capabilities_label_donor: None,
+            extra_overlay_ids: Vec::new(),
             share_dialog: None,
             self_serve: false,
             dev_screen: false,
@@ -10581,6 +11083,13 @@ impl AppInteractions {
     /// tests ride these shims — the same core the wasm methods call).
     pub fn new_native(frame: &str) -> Result<AppInteractions, String> {
         Self::new_core(frame)
+    }
+
+    /// Declare glyph ids beside the register (the native tests' stand-in
+    /// for another lane's register entries).
+    pub fn declare_overlay_image_ids_native(&mut self, ids: &[&str]) {
+        self.extra_overlay_ids
+            .extend(ids.iter().map(|id| id.to_string()));
     }
 
     pub fn compose_native(&mut self, base_json: &str) -> Result<String, String> {
@@ -11726,7 +12235,20 @@ impl AppInteractions {
     /// The files view's back button rect.
     fn share_files_back_rect(&self) -> Rect {
         let (dx, dy, _, _) = self.share_dialog_box();
-        (dx + 24.0, dy + 18.0, 64.0, 28.0)
+        (dx + 24.0, dy + 18.0, 28.0, 28.0)
+    }
+
+    /// The trigger's current-choice glyph (React's GeneralAccessChoice
+    /// icons): Lock for Private, UsersThree for the project presets, and
+    /// the org presets' LinkSimple on a self-serve instance or Buildings
+    /// on a dedicated one.
+    fn share_choice_glyph(&self, preset: &str) -> &'static str {
+        match preset {
+            "PRIVATE" => "icon-lock-primary",
+            "PROJECT" => "icon-users-three-primary",
+            _ if self.self_serve => "icon-link-simple-primary",
+            _ => "icon-buildings-primary",
+        }
     }
 
     /// The files view's rows with their action rects: uploads first
@@ -11804,12 +12326,12 @@ impl AppInteractions {
 
     fn share_footer_rects(&self) -> (Rect, Rect) {
         let (dx, _, dw, _) = self.share_dialog_box();
-        let (_, _, _, trigger_bottom) = self.share_dialog_trigger_rect();
+        let (_, trigger_y, _, trigger_h) = self.share_dialog_trigger_rect();
         let footer_y = if self.share_notice_shown() {
-            let (_, _, _, notice_bottom) = self.share_notice_rect();
-            notice_bottom + 12.0
+            let (_, notice_y, _, notice_h) = self.share_notice_rect();
+            notice_y + notice_h + 12.0
         } else {
-            trigger_bottom + 16.0
+            trigger_y + trigger_h + 16.0
         };
         (
             (dx + 24.0, footer_y, 110.0, 36.0),
@@ -11875,6 +12397,24 @@ impl AppInteractions {
         (edit, remove, send)
     }
 
+    /// The open editor's Save and Cancel slots: React's rail swaps the
+    /// Edit button for the pair, so Save takes the slot left of Cancel
+    /// and Cancel sits just before Remove.
+    fn queue_edit_rects(&self, row: Rect) -> (Rect, Rect) {
+        let (_, remove, _) = self.queue_action_rects(row);
+        let (_, my, mw, mh) = remove;
+        let cancel = (remove.0 - 4.0 - mw, my, mw, mh);
+        let save = (cancel.0 - 4.0 - mw, my, mw, mh);
+        (save, cancel)
+    }
+
+    fn queue_row_editing(&self, index: usize) -> bool {
+        match (self.queue.get(index), &self.queue_edit) {
+            (Some(item), Some(edit)) => edit.item_id == item.id,
+            _ => false,
+        }
+    }
+
     /// The queue row (and action) under a point, when the panel paints
     /// and the row is visible (the collapsed panel shows the header
     /// only).
@@ -11894,7 +12434,15 @@ impl AppInteractions {
             if Self::rect_contains(remove, x, y) {
                 return Some(QueueHit::Remove(index));
             }
-            if Self::rect_contains(edit, x, y) {
+            if self.queue_row_editing(index) {
+                let (save, cancel) = self.queue_edit_rects(row);
+                if Self::rect_contains(save, x, y) {
+                    return Some(QueueHit::Save);
+                }
+                if Self::rect_contains(cancel, x, y) {
+                    return Some(QueueHit::CancelEdit);
+                }
+            } else if Self::rect_contains(edit, x, y) {
                 return Some(QueueHit::Edit(index));
             }
         }
@@ -11936,6 +12484,13 @@ impl AppInteractions {
         let (dx, _, dw, _) = self.search_dialog_box();
         let (_, iy, _, ih) = self.search_dialog_input_rect();
         (dx + 12.0, iy + ih + 8.0, dw - 24.0, 36.0)
+    }
+
+    /// DialogContent's close X: the 16px glyph at top-4 right-4 of the
+    /// input band (the band is the dialog's first row in React).
+    fn search_close_rect(&self) -> (f64, f64, f64, f64) {
+        let (ix, iy, iw, _) = self.search_dialog_input_rect();
+        (ix + iw - 32.0, iy + 16.0, 16.0, 16.0)
     }
 
     fn search_new_chat_hit(&self, x: f64, y: f64) -> bool {
@@ -15376,6 +15931,14 @@ impl AppInteractions {
 
     fn control_active(&self, index: usize) -> bool {
         let control = &self.spec.controls[index];
+        if control.id == "integrations"
+            && self.available_capabilities.is_some()
+            && !self.capabilities_has_any()
+        {
+            // React renders no capabilities trigger when the org offers
+            // no capability at all.
+            return false;
+        }
         if self.workflows_screen && self.spec.name == "desktop" {
             // React's page: the composer card cluster and the sidebar's
             // chat-search affordance are not on the workflows page; the
@@ -16568,6 +17131,16 @@ impl AppInteractions {
             }
             Kind::Submit => {
                 self.submit();
+            }
+            // Once the org's capabilities adopt, the integrations trigger
+            // is React's CapabilitiesSelector trigger (the compiled menu
+            // stays the fail-soft default until then).
+            Kind::Menu(_)
+                if control.id == "integrations" && self.available_capabilities.is_some() =>
+            {
+                if self.capabilities_has_any() {
+                    self.open_capabilities_picker();
+                }
             }
             Kind::Menu(_) => {
                 self.menu = Some(index);
@@ -21593,6 +22166,11 @@ impl AppInteractions {
             ));
         }
 
+        // The composer's capabilities trigger (React's label or chips)
+        // and its open popover.
+        self.paint_capabilities_trigger(&mut nodes);
+        self.paint_capabilities_picker(&mut nodes);
+
         // The collapsed-state expand affordance (the sidebar itself is
         // genuinely re-laid out by compose; this is the way back).
         if self.collapsed {
@@ -24566,39 +25144,20 @@ impl AppInteractions {
                     }
                     let (edit_rect, remove_rect, send_rect) =
                         self.queue_action_rects((rx, ry, rw, rh));
-                    let (ex, ey, ew, eh) = edit_rect;
-                    nodes.push(rounded(
-                        ex,
-                        ey,
-                        ew,
-                        eh,
-                        4.0,
-                        COLOR_WHITE,
-                        COLOR_BORDER,
-                        1.0,
-                        Z_OVERLAY + 32,
-                    ));
-                    nodes.push(text_node(
-                        if editing { "Save" } else { "Edit" },
-                        ex + 8.0,
-                        ey + 3.0,
-                        11.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 33,
-                        Some(ew - 16.0),
-                    ));
-                    if editing {
-                        let (cx2, cy2, cw2, ch2) = (
-                            remove_rect.0 - 4.0 - 56.0,
-                            remove_rect.1,
-                            56.0,
-                            remove_rect.3,
-                        );
+                    // React's rail: Edit, or (while editing) Save then
+                    // Cancel in its place, ahead of Remove and Send now.
+                    let (save_rect, cancel_rect) = self.queue_edit_rects((rx, ry, rw, rh));
+                    let buttons: Vec<(&str, Rect)> = if editing {
+                        vec![("Save", save_rect), ("Cancel", cancel_rect)]
+                    } else {
+                        vec![("Edit", edit_rect)]
+                    };
+                    for (label, (bx, by, bw, bh)) in buttons {
                         nodes.push(rounded(
-                            cx2,
-                            cy2,
-                            cw2,
-                            ch2,
+                            bx,
+                            by,
+                            bw,
+                            bh,
                             4.0,
                             COLOR_WHITE,
                             COLOR_BORDER,
@@ -24606,13 +25165,13 @@ impl AppInteractions {
                             Z_OVERLAY + 32,
                         ));
                         nodes.push(text_node(
-                            "Cancel",
-                            cx2 + 8.0,
-                            cy2 + 3.0,
+                            label,
+                            bx + 8.0,
+                            by + 3.0,
                             11.0,
                             COLOR_TEXT,
                             Z_OVERLAY + 33,
-                            Some(cw2 - 16.0),
+                            Some(bw - 16.0),
                         ));
                     }
                     let (mx, my, mw, mh) = remove_rect;
@@ -24679,9 +25238,11 @@ impl AppInteractions {
         // from React's UI (no compiled modal donor): the centered card,
         // the command input (placeholder while empty; the caret at the
         // query's end while focused), the leading New chat row, the
-        // "Searching…" / "No chats found." states, and the result rows.
-        // React's row icons (PlusIcon/ChatTextIcon) and the spinner are
-        // the icon lane's — the interim paints the labeled rows.
+        // "Searching…" / "No chats found." states, and the result rows,
+        // with React's glyphs: the input's MagnifyingGlass, the items'
+        // PlusIcon/ChatTextIcon (px-2, gap-2), the SpinnerIcon, and
+        // DialogContent's close X. The dialog insets its bands 12px, so
+        // React's offsets ride each band's own rect.
         if let Some(dialog) = self.search_dialog.clone() {
             let (dx, dy, dw, dh) = self.search_dialog_box();
             nodes.push(SceneNode::Shadow {
@@ -24708,7 +25269,12 @@ impl AppInteractions {
                 0.0,
                 Z_DIALOG_BAND + 1,
             ));
-            let (ix, iy, iw, _ih) = self.search_dialog_input_rect();
+            let (ix, iy, iw, ih) = self.search_dialog_input_rect();
+            nodes.push(icon_node(
+                "icon-magnifying-glass",
+                (ix + 12.0, iy, 16.0, ih),
+                Z_DIALOG_BAND + 2,
+            ));
             let (content, color) = if dialog.query.is_empty() {
                 (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED)
             } else {
@@ -24716,12 +25282,17 @@ impl AppInteractions {
             };
             nodes.push(text_node(
                 &content,
-                ix + 12.0,
+                ix + 36.0,
                 iy + 14.0,
                 16.0,
                 color,
                 Z_DIALOG_BAND + 2,
-                Some(iw - 24.0),
+                Some(iw - 36.0 - 40.0),
+            ));
+            nodes.push(icon_node(
+                "icon-x",
+                self.search_close_rect(),
+                Z_DIALOG_BAND + 2,
             ));
             // The caret at the query's end while the dialog holds focus.
             if self.focus && self.caret_on {
@@ -24731,7 +25302,7 @@ impl AppInteractions {
                     self.measure_width(&dialog.query)
                 };
                 nodes.push(SceneNode::Rect {
-                    x: (ix + 12.0 + advance).min(ix + iw - 8.0),
+                    x: (ix + 36.0 + advance).min(ix + iw - 40.0),
                     y: iy + 14.0,
                     width: 2.0,
                     height: 20.0,
@@ -24740,20 +25311,37 @@ impl AppInteractions {
                 });
             }
             let (nx, ny, nw, nh) = self.search_new_chat_rect();
+            nodes.push(icon_node(
+                "icon-plus-muted",
+                (nx + 8.0, ny, 16.0, nh),
+                Z_DIALOG_BAND + 2,
+            ));
             nodes.push(text_node(
                 "New chat",
-                nx + 16.0,
+                nx + 32.0,
                 ny + 9.0,
                 13.0,
                 COLOR_TEXT,
                 Z_DIALOG_BAND + 2,
-                Some(nw - 32.0),
+                Some(nw - 40.0),
             ));
             if dialog.loading && dialog.results.is_empty() {
+                // React's loading row: justify-center gap-2 — the spinner
+                // and its label centered as one group (the glyph paints
+                // static; scene v0 image nodes carry no rotation).
+                let label = "Searching…";
+                let group = 16.0 + 8.0 + self.measure_width(label);
+                let gx = dx + ((dw - group) / 2.0).max(24.0);
+                let label_y = ny + nh + 16.0;
+                nodes.push(icon_node(
+                    "icon-spinner-muted",
+                    (gx, label_y - 1.0, 16.0, 18.0),
+                    Z_DIALOG_BAND + 2,
+                ));
                 nodes.push(text_node(
-                    "Searching…",
-                    dx + 24.0,
-                    ny + nh + 16.0,
+                    label,
+                    gx + 24.0,
+                    label_y,
                     13.0,
                     COLOR_MUTED,
                     Z_DIALOG_BAND + 2,
@@ -24797,7 +25385,12 @@ impl AppInteractions {
                         };
                         let rx = dx + 12.0;
                         let rw = dw - 24.0;
-                        let mut segment_x = rx + 16.0;
+                        nodes.push(icon_node(
+                            "icon-chat-text-muted",
+                            (rx + 8.0, y, 16.0, 36.0),
+                            Z_DIALOG_BAND + 2,
+                        ));
+                        let mut segment_x = rx + 32.0;
                         for (segment, matched) in
                             highlighted_segments(&row.title, &dialog.applied_query)
                         {
@@ -24846,11 +25439,9 @@ impl AppInteractions {
         // Round 14: the share dialog — React's SessionShareView built
         // from React's UI (no compiled modal donor): the centered card,
         // the framing copy, the General access trigger row, the select's
-        // floating choice rows (the current choice's row rings, disabled
-        // rows in muted ink), and the Copy link + Done footer. React's
-        // choice icons are not in the compiled capture — the interim
-        // paints the labeled rows without them (deviation documented;
-        // the glyphs are reported for the icon-asset lane).
+        // floating choice rows (the current choice's row rings and
+        // checks, disabled rows in muted ink), and the Copy link + Done
+        // footer, with React's glyphs from the icon lane.
         if let Some(dialog) = self.share_dialog.clone() {
             let (dx, dy, dw, dh) = self.share_dialog_box();
             nodes.push(SceneNode::Shadow {
@@ -25004,23 +25595,46 @@ impl AppInteractions {
                     1.0,
                     Z_DIALOG_BAND + 3,
                 ));
+                // React's trigger (p-4 gap-3): the current choice's icon
+                // in its size-9 primary/10 well, the copy, and the
+                // SelectTrigger's CaretDown at the right edge.
+                nodes.push(SceneNode::Circle {
+                    cx: tx + 34.0,
+                    cy: ty + th / 2.0,
+                    radius: 18.0,
+                    fill_rgba: COLOR_MUTED_WELL,
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: Z_DIALOG_BAND + 4,
+                });
+                nodes.push(icon_node(
+                    self.share_choice_glyph(&dialog.preset),
+                    (tx + 26.0, ty, 16.0, th),
+                    Z_DIALOG_BAND + 5,
+                ));
                 nodes.push(text_node(
                     &current_label,
-                    tx + 16.0,
+                    tx + 64.0,
                     ty + 12.0,
                     13.0,
                     COLOR_TEXT,
                     Z_DIALOG_BAND + 4,
-                    Some(tw - 32.0),
+                    Some(tw - 64.0 - 40.0),
                 ));
                 nodes.push(text_node(
                     &current_description,
-                    tx + 16.0,
+                    tx + 64.0,
                     ty + 34.0,
                     11.0,
                     COLOR_MUTED,
                     Z_DIALOG_BAND + 4,
-                    Some(tw - 32.0),
+                    Some(tw - 64.0 - 40.0),
+                ));
+                nodes.push(icon_node(
+                    "icon-caret-down-faint",
+                    (tx + tw - 32.0, ty, 16.0, th),
+                    Z_DIALOG_BAND + 4,
                 ));
                 if dialog.options_open {
                     let (ddx, _, ddw, _) = self.share_dialog_trigger_rect();
@@ -25063,6 +25677,13 @@ impl AppInteractions {
                                 Rgba::TRANSPARENT,
                                 0.0,
                                 Z_DIALOG_BAND + 7,
+                            ));
+                            // SelectItem's ItemIndicator: the muted check
+                            // at right-2 on the item's first line.
+                            nodes.push(icon_node(
+                                "icon-check-muted",
+                                (rx + rw - 23.0, ry + 10.0, 16.0, 16.0),
+                                Z_DIALOG_BAND + 8,
                             ));
                         }
                         nodes.push(text_node(
@@ -25118,23 +25739,30 @@ impl AppInteractions {
                     } else {
                         format!("{visibility_count} referenced files may not be accessible")
                     };
+                    // React's banner (p-3 gap-3 items-center): the
+                    // text-warning LockSimpleIcon leads the copy.
+                    nodes.push(icon_node(
+                        "icon-lock-simple-warning",
+                        (nx + 12.0, ny, 16.0, nh),
+                        Z_DIALOG_BAND + 4,
+                    ));
                     nodes.push(text_node(
                         &headline,
-                        nx + 12.0,
+                        nx + 40.0,
                         ny + 10.0,
                         13.0,
                         COLOR_TEXT,
                         Z_DIALOG_BAND + 4,
-                        Some(nw - 24.0 - 108.0),
+                        Some(nw - 52.0 - 108.0),
                     ));
                     nodes.push(text_node(
                         visibility_copy,
-                        nx + 12.0,
+                        nx + 40.0,
                         ny + 30.0,
                         11.0,
                         COLOR_MUTED,
                         Z_DIALOG_BAND + 4,
-                        Some(nw - 24.0 - 108.0),
+                        Some(nw - 52.0 - 108.0),
                     ));
                     let (rx, ry, rw, rh) = self.share_review_rect();
                     nodes.push(rounded(
@@ -25171,14 +25799,31 @@ impl AppInteractions {
                     1.0,
                     Z_DIALOG_BAND + 3,
                 ));
+                // React's Copy link: LinkSimpleIcon, then the
+                // text-success CheckIcon while Copied (px-3 gap-2), and
+                // the muted QuestionIcon gap-3 after the button.
+                nodes.push(icon_node(
+                    if dialog.copied {
+                        "icon-check-success"
+                    } else {
+                        "icon-link-simple"
+                    },
+                    (cx + 12.0, cy, 16.0, ch),
+                    Z_DIALOG_BAND + 4,
+                ));
                 nodes.push(text_node(
                     if dialog.copied { "Copied" } else { "Copy link" },
-                    cx + 12.0,
+                    cx + 36.0,
                     cy + 10.0,
                     13.0,
                     COLOR_TEXT,
                     Z_DIALOG_BAND + 4,
-                    Some(cw - 24.0),
+                    Some(cw - 48.0),
+                ));
+                nodes.push(icon_node(
+                    "icon-question-muted",
+                    (cx + cw + 12.0, cy, 16.0, ch),
+                    Z_DIALOG_BAND + 4,
                 ));
                 let (fx, fy, fw, fh) = done;
                 nodes.push(rounded(
@@ -25206,30 +25851,17 @@ impl AppInteractions {
             // sections with their Share / Shared actions, and the
             // Share-all button at more than one private file.
             } else {
+                // React's back: a ghost h-7 w-7 button carrying the
+                // CaretLeft glyph, the title gap-2 after it.
                 let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
-                nodes.push(rounded(
-                    back_x,
-                    back_y,
-                    back_w,
-                    back_h,
-                    6.0,
-                    COLOR_WHITE,
-                    COLOR_BORDER,
-                    1.0,
-                    Z_DIALOG_BAND + 3,
-                ));
-                nodes.push(text_node(
-                    "Back",
-                    back_x + 10.0,
-                    back_y + 7.0,
-                    13.0,
-                    COLOR_TEXT,
+                nodes.push(icon_node(
+                    "icon-caret-left",
+                    (back_x, back_y, back_w, back_h),
                     Z_DIALOG_BAND + 4,
-                    Some(back_w - 20.0),
                 ));
                 nodes.push(text_node(
                     "Share files",
-                    back_x + back_w + 12.0,
+                    back_x + back_w + 8.0,
                     back_y + 4.0,
                     16.0,
                     COLOR_TEXT,
@@ -41322,6 +41954,29 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-headset",
     "icon-question",
     "icon-user-minus",
+    // The chrome's remaining stand-ins (@phosphor-icons/core 2.1.1; a
+    // color suffix names the baked ink when it is not the foreground:
+    // -muted #a3a39a, -faint #c0c2c1 (the select caret's 50%-opacity
+    // muted), -primary #699a89, -white, -success #48816d, -warning
+    // #a16207). The share dialog's SelectTrigger caret (the Projects
+    // slice's id — the share glyphs ride it).
+    "icon-caret-down-faint",
+    // The search dialog: the New chat item, the result rows, the
+    // Searching… state.
+    "icon-plus-muted",
+    "icon-chat-text-muted",
+    "icon-spinner-muted",
+    // The share dialog: the trigger's current-choice glyphs, the select's
+    // item check, Copy link's copied check and its help glyph, the
+    // private-files notice.
+    "icon-lock-primary",
+    "icon-users-three-primary",
+    "icon-buildings-primary",
+    "icon-link-simple-primary",
+    "icon-check-muted",
+    "icon-check-success",
+    "icon-question-muted",
+    "icon-lock-simple-warning",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
@@ -53898,6 +54553,1293 @@ impl AppInteractions {
                     }
                 }
             }
+        }
+    }
+}
+
+// ── The composer's capabilities + MCP picker (React's CapabilitiesSelector) ──
+// packages/components/src/assistant/capabilities-selector.tsx, the composer
+// variant: one Radix popover holding the Tools group (the capabilities
+// picker) and the MCP section (the MCP picker). Geometry is React-derived
+// (the compiled frame carries the trigger only); the copy is React's.
+
+/// What the capabilities trigger paints over the compiled trigger.
+#[derive(Clone, Copy, PartialEq)]
+enum CapsTriggerMode {
+    /// The compiled art is React's trigger (unadopted, or the
+    /// "Integrations/MCPs" label with nothing enabled).
+    Compiled,
+    /// No capability offered: React renders no trigger.
+    Hidden,
+    /// React's "Integrations/Tools" label (no MCP tools).
+    ToolsLabel,
+    /// The enabled capabilities' chips.
+    Chips,
+}
+
+#[derive(Clone)]
+enum CapsItemKind {
+    Heading {
+        label: &'static str,
+    },
+    Tool {
+        key: &'static str,
+        label: &'static str,
+        checked: bool,
+    },
+    Mcp {
+        server: ComposerMcpServer,
+        checked: bool,
+        activating: bool,
+    },
+    LoadingCaption,
+    SkeletonRow,
+    ErrorAlert,
+    RefreshBanner,
+    Notice(&'static str),
+}
+
+/// One list item: its rect (scroll applied) and whether it lies inside
+/// the list's visible window (only whole visible items paint and answer
+/// taps; the rest scroll into view).
+#[derive(Clone)]
+struct CapsItem {
+    kind: CapsItemKind,
+    rect: Rect,
+    visible: bool,
+}
+
+/// The open popover's geometry: the box, the search row, the list area's
+/// visible window with every item (scroll applied), the Add MCP link, the
+/// alert's Retry button (while visible), and the list's scroll range.
+struct CapsLayout {
+    side: &'static str,
+    box_rect: Rect,
+    search: Option<Rect>,
+    list: Rect,
+    items: Vec<CapsItem>,
+    footer: Option<Rect>,
+    retry: Option<Rect>,
+    max_scroll: f64,
+}
+
+const CAPS_REFRESH_COPY: &str = "Couldn't refresh MCPs. Statuses may be out of date.";
+const CAPS_LOADING_COPY: &str = "Loading MCPs...";
+const CAPS_ERROR_COPY: &str = "Couldn't load MCPs.";
+
+/// React's isCapabilityEnabled: `true` or a config object.
+fn capability_value_enabled(value: &Value) -> bool {
+    matches!(value, Value::Bool(true) | Value::Object(_))
+}
+
+/// A node whose box lies inside `rect` (text by its anchor).
+fn node_within(node: &SceneNode, rect: Rect, pad: f64) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    node_bbox(node).is_some_and(|(x, y, w, h)| {
+        x >= rx - pad && y >= ry - pad && x + w <= rx + rw + pad && y + h <= ry + rh + pad
+    })
+}
+
+/// Whether a text node below the popover's band paints into its box (an
+/// estimate of the text's own box: its layout box, else its wrap width,
+/// else the house per-character estimate).
+fn caps_occludes_text(node: &SceneNode, rect: Rect) -> bool {
+    let SceneNode::Text {
+        text,
+        x,
+        y,
+        font_size_px,
+        z_index,
+        max_width_px,
+        line_height_px,
+        box_width_px,
+        box_height_px,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    if *z_index >= Z_CAPS_BAND {
+        return false;
+    }
+    let estimate = text.chars().count() as f64 * font_size_px * 0.55;
+    let line = line_height_px.unwrap_or(font_size_px * 1.45);
+    let (width, height) = match (box_width_px, box_height_px, max_width_px) {
+        (Some(w), Some(h), _) => (*w, *h),
+        (_, _, Some(max)) if *max > 0.0 => {
+            (max.min(estimate), (estimate / max).ceil().max(1.0) * line)
+        }
+        _ => (estimate, line),
+    };
+    let (rx, ry, rw, rh) = rect;
+    *x < rx + rw && x + width > rx && *y < ry + rh && y + height > ry
+}
+
+impl AppInteractions {
+    fn queue_mcp_catalog_load(&mut self, fresh: bool) {
+        if self.composer_mcp_catalog == ComposerMcpCatalog::Error {
+            self.composer_mcp_catalog = ComposerMcpCatalog::Loading;
+        }
+        self.composer_intents
+            .push(json!({"kind": "loadMcpCatalog", "fresh": fresh}));
+    }
+
+    fn capabilities_has_any(&self) -> bool {
+        self.available_capabilities.is_some_and(|available| {
+            available.code_search || available.mcp_tools || available.web_search
+        })
+    }
+
+    fn capabilities_show_mcps(&self) -> bool {
+        self.available_capabilities
+            .is_some_and(|available| available.mcp_tools)
+    }
+
+    fn capabilities_trigger_index(&self) -> Option<usize> {
+        self.spec
+            .controls
+            .iter()
+            .position(|control| control.id == "integrations")
+    }
+
+    fn capabilities_trigger_rect(&self) -> Option<Rect> {
+        let index = self.capabilities_trigger_index()?;
+        Some(self.effective_rect(&self.spec.controls[index]))
+    }
+
+    fn capabilities_trigger_live(&self) -> bool {
+        self.capabilities_has_any()
+            && self
+                .capabilities_trigger_index()
+                .is_some_and(|index| self.control_active(index))
+    }
+
+    fn capabilities_search_focused(&self) -> bool {
+        self.capabilities_picker.is_some() && self.capabilities_show_mcps()
+    }
+
+    /// React's getEffectiveMcpServers: the selection counts only while
+    /// MCP tools are allowed.
+    fn effective_mcp_servers(&self) -> Vec<String> {
+        if self.capabilities_show_mcps() {
+            self.composer_mcp_servers.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn composer_capability_enabled(&self, key: &str) -> bool {
+        self.composer_capabilities
+            .as_ref()
+            .and_then(|capabilities| capabilities.get(key))
+            .is_some_and(capability_value_enabled)
+    }
+
+    /// The trigger's enabled list in React's order: Web search (Globe),
+    /// Codes search (Gavel), then each effective MCP.
+    fn capabilities_enabled_chips(&self) -> Vec<String> {
+        let mut chips = Vec::new();
+        if self.composer_capability_enabled("webSearch") {
+            chips.push("webSearch".to_string());
+        }
+        if self.composer_capability_enabled("codeSearch") {
+            chips.push("codeSearch".to_string());
+        }
+        for slug in self.effective_mcp_servers() {
+            chips.push(format!("mcp-{slug}"));
+        }
+        chips
+    }
+
+    fn capabilities_trigger_mode(&self) -> CapsTriggerMode {
+        if self.available_capabilities.is_none() {
+            return CapsTriggerMode::Compiled;
+        }
+        if !self.capabilities_has_any() {
+            return CapsTriggerMode::Hidden;
+        }
+        if !self.capabilities_enabled_chips().is_empty() {
+            return CapsTriggerMode::Chips;
+        }
+        if self.capabilities_show_mcps() {
+            CapsTriggerMode::Compiled
+        } else {
+            CapsTriggerMode::ToolsLabel
+        }
+    }
+
+    /// React's setCapabilitySetting: remember the choice
+    /// (storeCapabilityPreference), then the pending capabilities keep
+    /// only the enabled entries (enabledCapabilitiesOnly).
+    fn set_composer_capability(&mut self, key: &str, enabled: bool) {
+        self.composer_intents
+            .push(json!({"kind": "storeCapability", "key": key, "value": enabled}));
+        let mut next = self.composer_capabilities.clone().unwrap_or_default();
+        next.insert(key.to_string(), Value::Bool(enabled));
+        next.retain(|_, value| capability_value_enabled(value));
+        self.composer_capabilities = Some(next);
+    }
+
+    /// React's setMcpServerSetting (remembered): the store write always
+    /// runs; the pending list adds or drops the slug when it changes.
+    fn set_composer_mcp_server(&mut self, slug: &str, enabled: bool) {
+        self.composer_intents
+            .push(json!({"kind": "storeMcpServer", "slug": slug, "enabled": enabled}));
+        let has = self
+            .composer_mcp_servers
+            .iter()
+            .any(|selected| selected == slug);
+        if enabled == has {
+            return;
+        }
+        if enabled {
+            self.composer_mcp_servers.push(slug.to_string());
+        } else {
+            self.composer_mcp_servers
+                .retain(|selected| selected != slug);
+        }
+    }
+
+    /// A fresh start-page composer: React's defaultSessionSettings (no
+    /// capabilities, no MCPs), then the glue's sticky overlay.
+    fn reset_composer_settings(&mut self) {
+        self.composer_capabilities = None;
+        self.composer_mcp_servers.clear();
+        self.capabilities_picker = None;
+        self.mcp_activating = None;
+        self.composer_intents.push(json!({"kind": "restoreSticky"}));
+    }
+
+    /// React's onOpenChange(true): the popover opens with an empty MCP
+    /// query, the search input takes the focus, and the catalog loads.
+    fn open_capabilities_picker(&mut self) {
+        self.menu = None;
+        self.capabilities_picker = Some(CapabilitiesPicker {
+            query: String::new(),
+            scroll: 0.0,
+        });
+        if self.capabilities_show_mcps() {
+            self.focus = false;
+            self.caret_on = true;
+            self.queue_mcp_catalog_load(false);
+        }
+        self.last_action = "capabilities-open".to_string();
+    }
+
+    /// The Retry button's width (React's outline Button: h-7, px-3,
+    /// text-sm font-medium, the default border).
+    fn caps_retry_width(&mut self) -> f64 {
+        self.measure_width_at("Retry", 14.0) + 24.0 + 2.0 * CAPS_BORDER_WIDTH
+    }
+
+    /// The auth button on a row needing sign-in (React's px-1 text-sm
+    /// font-medium text-primary button at the row's right padding).
+    fn caps_authorize_rect(&mut self, row: Rect, label: &str) -> Rect {
+        let (rx, ry, rw, _) = row;
+        let width = self.measure_width_at(label, 14.0) + 8.0;
+        (rx + rw - 8.0 - width, ry + 8.0, width, 20.0)
+    }
+
+    fn caps_refresh_text_width(&mut self) -> f64 {
+        // m-1 inside p-1 (302) less px-3 both sides, the icon, two gaps,
+        // and the Retry button.
+        302.0 - 24.0 - 16.0 - 16.0 - self.caps_retry_width()
+    }
+
+    fn capabilities_max_scroll(&mut self) -> Option<f64> {
+        self.capabilities_layout().map(|layout| layout.max_scroll)
+    }
+
+    /// The open popover's layout — React's markup measured: the search
+    /// row (h-9, border-b), the list area (p-1, gap-1: the refresh
+    /// banner, the Tools group, the MCP groups or their state), and the
+    /// footer (border-t p-1, the h-9 Add MCP link). align="start" at the
+    /// trigger's left edge, sideOffset 8, w-80; side bottom unless less
+    /// than 240px fits below and more fits above; max-h min(22rem, the
+    /// room on that side less the 16px viewport margin).
+    fn capabilities_layout(&mut self) -> Option<CapsLayout> {
+        let picker = self.capabilities_picker.clone()?;
+        if !self.capabilities_trigger_live() {
+            return None;
+        }
+        let available = self.available_capabilities?;
+        let (tx, ty, _, th) = self.capabilities_trigger_rect()?;
+        let show_mcps = available.mcp_tools;
+        let has_tools = available.web_search || available.code_search;
+        let catalog = self.composer_mcp_catalog.clone();
+        let effective = self.effective_mcp_servers();
+
+        // Content-relative items (y from the list area's top).
+        let mut rel: Vec<(CapsItemKind, f64, f64, f64)> = Vec::new();
+        let mut y = 4.0;
+        let mut first = true;
+        let block_gap = |y: &mut f64, first: &mut bool| {
+            if !*first {
+                *y += 4.0;
+            }
+            *first = false;
+        };
+        if let ComposerMcpCatalog::Loaded {
+            refresh_failed: true,
+            ..
+        } = catalog
+        {
+            if show_mcps {
+                block_gap(&mut y, &mut first);
+                let text_w = self.caps_refresh_text_width();
+                let lines = self.measure_lines_at(CAPS_REFRESH_COPY, 14.0, text_w) as f64;
+                let height = 16.0 + (lines * 20.0).max(28.0);
+                rel.push((CapsItemKind::RefreshBanner, y + 4.0, height, 4.0));
+                y += height + 8.0;
+            }
+        }
+        if has_tools {
+            block_gap(&mut y, &mut first);
+            rel.push((
+                CapsItemKind::Heading { label: "Tools" },
+                y,
+                CAPS_HEADING_HEIGHT,
+                0.0,
+            ));
+            y += CAPS_HEADING_HEIGHT;
+            if available.web_search {
+                rel.push((
+                    CapsItemKind::Tool {
+                        key: "webSearch",
+                        label: "Web Search",
+                        checked: self.composer_capability_enabled("webSearch"),
+                    },
+                    y,
+                    CAPS_ROW_HEIGHT,
+                    0.0,
+                ));
+                y += CAPS_ROW_HEIGHT;
+            }
+            if available.code_search {
+                rel.push((
+                    CapsItemKind::Tool {
+                        key: "codeSearch",
+                        label: "Codes Search",
+                        checked: self.composer_capability_enabled("codeSearch"),
+                    },
+                    y,
+                    CAPS_ROW_HEIGHT,
+                    0.0,
+                ));
+                y += CAPS_ROW_HEIGHT;
+            }
+        }
+        if show_mcps {
+            match &catalog {
+                ComposerMcpCatalog::Loading => {
+                    // space-y-1 px-2 py-1: the h-7 caption, then four h-8
+                    // skeleton rows.
+                    block_gap(&mut y, &mut first);
+                    rel.push((CapsItemKind::LoadingCaption, y + 4.0, 28.0, 0.0));
+                    for index in 0..4 {
+                        rel.push((
+                            CapsItemKind::SkeletonRow,
+                            y + 36.0 + index as f64 * 36.0,
+                            32.0,
+                            0.0,
+                        ));
+                    }
+                    y += 180.0;
+                }
+                ComposerMcpCatalog::Error => {
+                    block_gap(&mut y, &mut first);
+                    rel.push((CapsItemKind::ErrorAlert, y + 4.0, 44.0, 4.0));
+                    y += 52.0;
+                }
+                ComposerMcpCatalog::Loaded { servers, .. } => {
+                    let needle = picker.query.trim().to_lowercase();
+                    let filtered: Vec<&ComposerMcpServer> = servers
+                        .iter()
+                        .filter(|server| {
+                            needle.is_empty()
+                                || server.name.to_lowercase().contains(&needle)
+                                || server.slug.to_lowercase().contains(&needle)
+                        })
+                        .collect();
+                    let notice = if servers.is_empty() {
+                        Some("No MCPs available.")
+                    } else if filtered.is_empty() {
+                        Some("No MCPs match your search.")
+                    } else {
+                        None
+                    };
+                    if let Some(copy) = notice {
+                        block_gap(&mut y, &mut first);
+                        rel.push((CapsItemKind::Notice(copy), y, 44.0, 0.0));
+                        y += 44.0;
+                    } else {
+                        for (yours, heading) in [(false, "Available MCPs"), (true, "Your MCPs")] {
+                            let group: Vec<&&ComposerMcpServer> = filtered
+                                .iter()
+                                .filter(|server| server.yours == yours)
+                                .collect();
+                            if group.is_empty() {
+                                continue;
+                            }
+                            block_gap(&mut y, &mut first);
+                            rel.push((
+                                CapsItemKind::Heading { label: heading },
+                                y,
+                                CAPS_HEADING_HEIGHT,
+                                0.0,
+                            ));
+                            y += CAPS_HEADING_HEIGHT;
+                            for server in group {
+                                rel.push((
+                                    CapsItemKind::Mcp {
+                                        server: (**server).clone(),
+                                        checked: effective.contains(&server.slug),
+                                        activating: self.mcp_activating.as_deref()
+                                            == Some(server.slug.as_str()),
+                                    },
+                                    y,
+                                    CAPS_ROW_HEIGHT,
+                                    0.0,
+                                ));
+                                y += CAPS_ROW_HEIGHT;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let content_h = y + 4.0;
+        let search_h = if show_mcps { CAPS_ROW_HEIGHT } else { 0.0 };
+        let footer_h = if show_mcps && catalog != ComposerMcpCatalog::Error {
+            CAPS_FOOTER_HEIGHT
+        } else {
+            0.0
+        };
+
+        let frame_h = self.spec.height;
+        let trigger_bottom = ty + th;
+        let margin = CAPS_MENU_SIDE_OFFSET + CAPS_MENU_VIEWPORT_MARGIN;
+        let room_below = frame_h - trigger_bottom - margin;
+        let room_above = ty - margin;
+        let bottom = room_below >= CAPS_MENU_MIN_HEIGHT_BELOW || room_below >= room_above;
+        let room = if bottom { room_below } else { room_above };
+        let max_h = CAPS_MENU_MAX_HEIGHT.min(room.max(0.0));
+        let box_h = (search_h + content_h + footer_h + 2.0 * CAPS_BORDER_WIDTH).min(max_h);
+        let box_y = if bottom {
+            trigger_bottom + CAPS_MENU_SIDE_OFFSET
+        } else {
+            ty - CAPS_MENU_SIDE_OFFSET - box_h
+        };
+        let box_rect = (tx, box_y, CAPS_MENU_WIDTH, box_h);
+        let (ix, iy, iw) = (
+            tx + CAPS_BORDER_WIDTH,
+            box_y + CAPS_BORDER_WIDTH,
+            CAPS_MENU_WIDTH - 2.0 * CAPS_BORDER_WIDTH,
+        );
+        let search = show_mcps.then_some((ix, iy, iw, CAPS_ROW_HEIGHT));
+        let list_top = iy + search_h;
+        let list_bottom = box_y + box_h - CAPS_BORDER_WIDTH - footer_h;
+        let list = (ix, list_top, iw, (list_bottom - list_top).max(0.0));
+        let max_scroll = (content_h - list.3).max(0.0);
+        let scroll = picker.scroll.clamp(0.0, max_scroll);
+        let footer = (footer_h > 0.0).then_some((
+            ix + 4.0,
+            list_bottom + CAPS_BORDER_WIDTH + 4.0,
+            iw - 8.0,
+            CAPS_ROW_HEIGHT,
+        ));
+        let mut items = Vec::new();
+        let mut retry = None;
+        for (kind, rel_y, height, inset) in rel {
+            let item_y = list_top + rel_y - scroll;
+            let visible = item_y >= list_top - 0.5 && item_y + height <= list_bottom + 0.5;
+            let rect = (ix + 4.0 + inset, item_y, iw - 8.0 - 2.0 * inset, height);
+            match kind {
+                CapsItemKind::ErrorAlert if visible => {
+                    let width = self.caps_retry_width();
+                    retry = Some((rect.0 + rect.2 - 8.0 - width, rect.1 + 8.0, width, 28.0));
+                }
+                CapsItemKind::RefreshBanner if visible => {
+                    let width = self.caps_retry_width();
+                    retry = Some((rect.0 + rect.2 - 12.0 - width, rect.1 + 8.0, width, 28.0));
+                }
+                _ => {}
+            }
+            items.push(CapsItem {
+                kind,
+                rect,
+                visible,
+            });
+        }
+        Some(CapsLayout {
+            side: if bottom { "bottom" } else { "top" },
+            box_rect,
+            search,
+            list,
+            items,
+            footer,
+            retry,
+            max_scroll,
+        })
+    }
+
+    /// A tap inside the open popover's box.
+    fn capabilities_picker_hit(&mut self, layout: &CapsLayout, x: f64, y: f64) {
+        if layout
+            .retry
+            .is_some_and(|rect| Self::rect_contains(rect, x, y))
+        {
+            // React's Retry buttons: the error alert loads the catalog,
+            // the refresh banner refreshes it.
+            let fresh = matches!(self.composer_mcp_catalog, ComposerMcpCatalog::Loaded { .. });
+            self.queue_mcp_catalog_load(fresh);
+            self.last_action = "mcp-catalog-retry".to_string();
+            return;
+        }
+        if layout
+            .footer
+            .is_some_and(|rect| Self::rect_contains(rect, x, y))
+        {
+            // React's <Link href="/settings/mcp" onClick={close}>.
+            self.capabilities_picker = None;
+            self.enter_settings_screen();
+            self.select_settings_page(SettingsPage::Mcps);
+            return;
+        }
+        let Some(item) = layout
+            .items
+            .iter()
+            .find(|item| item.visible && Self::rect_contains(item.rect, x, y))
+            .cloned()
+        else {
+            return;
+        };
+        match item.kind {
+            CapsItemKind::Tool { key, checked, .. } => {
+                self.set_composer_capability(key, !checked);
+                self.last_action = format!("capability-toggle:{key}:{}", !checked);
+            }
+            CapsItemKind::Mcp {
+                server,
+                checked,
+                activating,
+            } => {
+                if server.auth != "ready" {
+                    let label = if server.auth == "reconnect" {
+                        "Reconnect"
+                    } else {
+                        "Connect"
+                    };
+                    let button = self.caps_authorize_rect(item.rect, label);
+                    if Self::rect_contains(button, x, y) {
+                        self.composer_intents
+                            .push(json!({"kind": "authorizeMcp", "slug": server.slug}));
+                        self.last_action = format!("mcp-authorize:{}", server.slug);
+                    }
+                    return;
+                }
+                if activating {
+                    return;
+                }
+                let next = !checked;
+                if next && server.needs_connection {
+                    self.mcp_activating = Some(server.slug.clone());
+                    self.composer_intents
+                        .push(json!({"kind": "activateMcp", "slug": server.slug}));
+                    self.last_action = format!("mcp-activate:{}", server.slug);
+                } else {
+                    self.set_composer_mcp_server(&server.slug, next);
+                    self.last_action = format!("mcp-toggle:{}:{next}", server.slug);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn capabilities_state_json(&mut self) -> Value {
+        let available = self.available_capabilities.map(|available| {
+            json!({
+                "codeSearch": available.code_search,
+                "mcpTools": available.mcp_tools,
+                "webSearch": available.web_search,
+            })
+        });
+        let chips = self.capabilities_enabled_chips();
+        let visible: Vec<String> = chips.iter().take(CAPS_MAX_VISIBLE_ICONS).cloned().collect();
+        let label = match self.available_capabilities {
+            Some(available) if available.mcp_tools => Some("Integrations/MCPs"),
+            Some(_) => Some("Integrations/Tools"),
+            None => None,
+        };
+        let trigger = json!({
+            "hidden": self.capabilities_trigger_mode() == CapsTriggerMode::Hidden,
+            "label": label,
+            "chips": visible,
+            "more": chips.len().saturating_sub(CAPS_MAX_VISIBLE_ICONS),
+        });
+        let rect_json =
+            |rect: Rect| json!({"x": rect.0, "y": rect.1, "width": rect.2, "height": rect.3});
+        let picker = match self.capabilities_layout() {
+            Some(layout) => {
+                let mut rows = Vec::new();
+                let mut notice: Option<&str> = None;
+                for item in &layout.items {
+                    let mut row = rect_json(item.rect);
+                    let map = row.as_object_mut().expect("a rect is an object");
+                    map.insert("visible".into(), json!(item.visible));
+                    match &item.kind {
+                        CapsItemKind::Heading { label } => {
+                            map.insert("kind".into(), json!("heading"));
+                            map.insert("label".into(), json!(label));
+                        }
+                        CapsItemKind::Tool {
+                            key,
+                            label,
+                            checked,
+                        } => {
+                            map.insert("kind".into(), json!("tool"));
+                            map.insert("key".into(), json!(key));
+                            map.insert("label".into(), json!(label));
+                            map.insert("checked".into(), json!(checked));
+                        }
+                        CapsItemKind::Mcp {
+                            server,
+                            checked,
+                            activating,
+                        } => {
+                            let needs_auth = server.auth != "ready";
+                            let authorize_label =
+                                needs_auth.then_some(if server.auth == "reconnect" {
+                                    "Reconnect"
+                                } else {
+                                    "Connect"
+                                });
+                            map.insert("kind".into(), json!("mcp"));
+                            map.insert("slug".into(), json!(server.slug));
+                            map.insert("label".into(), json!(server.name));
+                            map.insert(
+                                "group".into(),
+                                json!(if server.yours { "yours" } else { "available" }),
+                            );
+                            map.insert("checked".into(), json!(*checked && !needs_auth));
+                            map.insert("needsAuth".into(), json!(needs_auth));
+                            map.insert("authorizeLabel".into(), json!(authorize_label));
+                            map.insert("activating".into(), json!(activating));
+                            map.insert("needsConnection".into(), json!(server.needs_connection));
+                            let authorize = authorize_label
+                                .map(|label| rect_json(self.caps_authorize_rect(item.rect, label)));
+                            map.insert("authorize".into(), authorize.unwrap_or(Value::Null));
+                        }
+                        CapsItemKind::LoadingCaption => notice = Some(CAPS_LOADING_COPY),
+                        CapsItemKind::SkeletonRow => {}
+                        CapsItemKind::ErrorAlert => notice = Some(CAPS_ERROR_COPY),
+                        CapsItemKind::Notice(copy) => notice = Some(*copy),
+                        CapsItemKind::RefreshBanner => {}
+                    }
+                    if row.get("kind").is_some() {
+                        rows.push(row);
+                    }
+                }
+                let (catalog, refresh_failed) = match &self.composer_mcp_catalog {
+                    ComposerMcpCatalog::Loading => ("loading", false),
+                    ComposerMcpCatalog::Error => ("error", false),
+                    ComposerMcpCatalog::Loaded { refresh_failed, .. } => {
+                        ("loaded", *refresh_failed)
+                    }
+                };
+                let available = self.available_capabilities;
+                json!({
+                    "side": layout.side,
+                    "box": rect_json(layout.box_rect),
+                    "search": layout.search.map(rect_json),
+                    "list": rect_json(layout.list),
+                    "showMcps": available.is_some_and(|a| a.mcp_tools),
+                    "hasTools": available.is_some_and(|a| a.web_search || a.code_search),
+                    "query": self.capabilities_picker.as_ref().map(|p| p.query.clone()).unwrap_or_default(),
+                    "scroll": self.capabilities_picker.as_ref().map(|p| p.scroll).unwrap_or(0.0),
+                    "maxScroll": layout.max_scroll,
+                    "catalog": catalog,
+                    "refreshFailed": refresh_failed,
+                    "notice": notice,
+                    "rows": rows,
+                    "retry": layout.retry.map(rect_json),
+                    "addMcp": layout.footer.map(rect_json),
+                })
+            }
+            None => Value::Null,
+        };
+        json!({
+            "availableCapabilities": available,
+            "composerSettings": {
+                "capabilities": self.composer_capabilities.clone().map(Value::Object),
+                "mcpServers": self.composer_mcp_servers,
+            },
+            "integrationsTrigger": trigger,
+            "capabilitiesPicker": picker,
+        })
+    }
+
+    /// React's summary button over the compiled trigger (desktop): the
+    /// "Integrations/Tools" label in the compiled label's own style, or
+    /// the enabled chips — two visible (size-5 circles, -space-x-2, the
+    /// button's pl-1.5) and a "+N" count chip. The Globe/Gavel glyphs are
+    /// the icon lane's (the interim paints the chip without them); an MCP
+    /// chip paints React's no-logo McpPluginIcon fallback circle.
+    fn paint_capabilities_trigger(&mut self, nodes: &mut Vec<SceneNode>) {
+        if self.spec.name != "desktop" || !self.capabilities_trigger_live() {
+            return;
+        }
+        let Some((tx, ty, _, th)) = self.capabilities_trigger_rect() else {
+            return;
+        };
+        match self.capabilities_trigger_mode() {
+            CapsTriggerMode::ToolsLabel => {
+                let node = match &self.capabilities_label_donor {
+                    Some(donor) => {
+                        let (dx, dy) = match donor {
+                            SceneNode::Text { x, y, .. } => (*x, *y),
+                            _ => (tx + 12.0, ty + 6.0),
+                        };
+                        clone_text_node(
+                            donor,
+                            "Integrations/Tools".to_string(),
+                            Some(dx + self.collapse_shift()),
+                            Some(dy + self.dock_shift()),
+                            None,
+                            Z_OVERLAY + 6,
+                        )
+                    }
+                    None => text_node(
+                        "Integrations/Tools",
+                        tx + 12.0,
+                        ty + 6.0,
+                        14.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 6,
+                        None,
+                    ),
+                };
+                // The CaretDownIcon (h-3) after the label's gap-1.5.
+                let (label_x, size) = match &node {
+                    SceneNode::Text {
+                        x, font_size_px, ..
+                    } => (*x, *font_size_px),
+                    _ => (tx + 12.0, 14.0),
+                };
+                let caret_x = label_x + self.measure_width_at("Integrations/Tools", size) + 6.0;
+                nodes.push(node);
+                self.push_caps_glyph(
+                    nodes,
+                    "icon-caret-down-muted",
+                    (caret_x, ty + th / 2.0 - 6.0),
+                    12.0,
+                    Z_OVERLAY + 6,
+                );
+            }
+            CapsTriggerMode::Chips => {
+                let chips = self.capabilities_enabled_chips();
+                let visible = chips.len().min(CAPS_MAX_VISIBLE_ICONS);
+                let hidden = chips.len() - visible;
+                let cy = ty + th / 2.0;
+                let mut cx = tx + 6.0 + 10.0;
+                for (index, chip) in chips.iter().take(visible).enumerate() {
+                    nodes.push(SceneNode::Circle {
+                        cx,
+                        cy,
+                        radius: 10.0,
+                        fill_rgba: CAPS_ACCENT,
+                        stroke_rgba: CAPS_ACCENT,
+                        stroke_width: 2.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 6 + index as i64,
+                    });
+                    let z = Z_OVERLAY + 6 + index as i64;
+                    if chip.starts_with("mcp-") {
+                        // McpPluginIcon size-3: the bordered circle around
+                        // the PlugsIcon at 62.5%.
+                        nodes.push(SceneNode::Circle {
+                            cx,
+                            cy,
+                            radius: 6.0,
+                            fill_rgba: COLOR_WHITE,
+                            stroke_rgba: CAPS_HAIRLINE,
+                            stroke_width: 1.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: z,
+                        });
+                        self.push_caps_glyph(
+                            nodes,
+                            "icon-plugs-muted",
+                            (cx - 3.75, cy - 3.75),
+                            7.5,
+                            z,
+                        );
+                    } else {
+                        // The Globe / Gavel at h-3.5.
+                        let icon = if chip == "webSearch" {
+                            "icon-globe"
+                        } else {
+                            "icon-gavel"
+                        };
+                        self.push_caps_glyph(nodes, icon, (cx - 7.0, cy - 7.0), 14.0, z);
+                    }
+                    cx += 12.0;
+                }
+                if hidden > 0 {
+                    nodes.push(SceneNode::Circle {
+                        cx,
+                        cy,
+                        radius: 10.0,
+                        fill_rgba: CAPS_ACCENT,
+                        stroke_rgba: CAPS_ACCENT,
+                        stroke_width: 2.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 6 + visible as i64,
+                    });
+                    let mut count = centered_text(
+                        &format!("+{hidden}"),
+                        cx - 10.0,
+                        cy - 10.0,
+                        20.0,
+                        20.0,
+                        10.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 7 + visible as i64,
+                    );
+                    if let SceneNode::Text { font_weight, .. } = &mut count {
+                        *font_weight = 500;
+                    }
+                    nodes.push(count);
+                }
+                // The CaretDownIcon (h-3) after the chips' -space-x-2 run
+                // and gap-1.5.
+                let chips_width = 20.0 + 12.0 * (visible + usize::from(hidden > 0) - 1) as f64;
+                self.push_caps_glyph(
+                    nodes,
+                    "icon-caret-down-muted",
+                    (tx + 6.0 + chips_width + 6.0, cy - 6.0),
+                    12.0,
+                    Z_OVERLAY + 6,
+                );
+            }
+            CapsTriggerMode::Compiled | CapsTriggerMode::Hidden => {}
+        }
+    }
+
+    fn overlay_glyph_declared(&self, id: &str) -> bool {
+        OVERLAY_IMAGE_IDS.contains(&id) || self.extra_overlay_ids.iter().any(|extra| extra == id)
+    }
+
+    /// A glyph site: the declared glyph at React's box; an id the register
+    /// does not declare keeps the documented interim (the boot registers
+    /// declared ids only).
+    fn push_caps_glyph(
+        &self,
+        nodes: &mut Vec<SceneNode>,
+        id: &str,
+        origin: (f64, f64),
+        size: f64,
+        z: i64,
+    ) {
+        if self.overlay_glyph_declared(id) {
+            nodes.push(SceneNode::Image {
+                image_id: id.to_string(),
+                x: origin.0,
+                y: origin.1,
+                width: size,
+                height: size,
+                z_index: z,
+            });
+        }
+    }
+
+    /// One switch (React's Switch size="sm": h-4 w-7 track, bg-primary
+    /// checked / bg-surface-subtle unchecked; a size-3 thumb inset by
+    /// the 2px transparent border, translate-x-3 when checked).
+    fn paint_caps_switch(
+        nodes: &mut Vec<SceneNode>,
+        row: Rect,
+        checked: bool,
+        disabled: bool,
+        z: i64,
+    ) {
+        let (rx, ry, rw, _) = row;
+        let (sx, sy) = (rx + rw - 8.0 - 28.0, ry + 10.0);
+        let alpha = |color: Rgba| {
+            if disabled {
+                Rgba(color.0, color.1, color.2, 128)
+            } else {
+                color
+            }
+        };
+        nodes.push(rounded(
+            sx,
+            sy,
+            28.0,
+            16.0,
+            8.0,
+            alpha(if checked {
+                COLOR_PRIMARY
+            } else {
+                CAPS_SURFACE_SUBTLE
+            }),
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: sx + 2.0 + 6.0 + if checked { 12.0 } else { 0.0 },
+            cy: sy + 8.0,
+            radius: 6.0,
+            fill_rgba: alpha(DEV_BG),
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+    }
+
+    /// The open popover (React's PopoverContent: rounded-popover, a 1px
+    /// border, shadow-md, bg-surface). Glyphs not in the icon register
+    /// (Globe, Info, Warning, Plugs, the brand logos) paint React's
+    /// layout without them — the icon lane's follow-up.
+    fn paint_capabilities_picker(&mut self, nodes: &mut Vec<SceneNode>) {
+        let Some(layout) = self.capabilities_layout() else {
+            return;
+        };
+        let z = Z_CAPS_BAND;
+        let (bx, by, bw, bh) = layout.box_rect;
+        for (offset_y, blur, spread) in [(4.0, 6.0, -1.0), (2.0, 4.0, -2.0)] {
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 12.0,
+                color_rgba: Rgba(0, 0, 0, 26),
+                offset_x: 0.0,
+                offset_y,
+                blur_radius: blur,
+                spread,
+                z_index: z,
+            });
+        }
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            12.0,
+            COLOR_WHITE,
+            CAPS_HAIRLINE,
+            1.0,
+            z + 1,
+        ));
+        if let Some((sx, sy, sw, sh)) = layout.search {
+            nodes.push(SceneNode::Rect {
+                x: sx,
+                // The border-b's half pixel snaps to its device row.
+                y: (sy + sh - CAPS_BORDER_WIDTH).floor(),
+                width: sw,
+                height: 1.0,
+                color_rgba: CAPS_HAIRLINE,
+                z_index: z + 2,
+            });
+            nodes.push(SceneNode::Image {
+                image_id: "icon-magnifying-glass".to_string(),
+                x: sx + 12.0,
+                y: sy + 10.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: z + 3,
+            });
+            let query = self
+                .capabilities_picker
+                .as_ref()
+                .map(|picker| picker.query.clone())
+                .unwrap_or_default();
+            let text_x = sx + 12.0 + 16.0 + 8.0;
+            let (copy, color) = if query.is_empty() {
+                ("Search MCPs".to_string(), CAPS_MUTED)
+            } else {
+                (query.clone(), COLOR_TEXT)
+            };
+            nodes.push(left_text(
+                &copy,
+                text_x,
+                sy,
+                sw - 48.0,
+                sh,
+                14.0,
+                color,
+                z + 3,
+            ));
+            if self.caret_on {
+                let caret_x = if query.is_empty() {
+                    text_x
+                } else {
+                    text_x + self.measure_width_at(&query, 14.0) + 1.0
+                };
+                nodes.push(SceneNode::Rect {
+                    x: caret_x,
+                    y: sy + 10.0,
+                    width: 1.0,
+                    height: 16.0,
+                    color_rgba: COLOR_TEXT,
+                    z_index: z + 4,
+                });
+            }
+        }
+        for item in layout.items.clone() {
+            if !item.visible {
+                continue;
+            }
+            let (rx, ry, rw, rh) = item.rect;
+            match &item.kind {
+                CapsItemKind::Heading { label } => {
+                    // GroupHeading: h-[30px] items-end px-2 pb-0.5, text-xs
+                    // (drive-next's 20px line box) font-medium muted.
+                    let mut text = left_text(
+                        label,
+                        rx + 8.0,
+                        ry + 8.0,
+                        rw - 16.0,
+                        20.0,
+                        12.0,
+                        CAPS_MUTED,
+                        z + 3,
+                    );
+                    if let SceneNode::Text { font_weight, .. } = &mut text {
+                        *font_weight = 500;
+                    }
+                    nodes.push(text);
+                    if *label == "Tools" {
+                        // The InfoIcon (size-3.5) at the heading's px-2 end,
+                        // its box on the pb-0.5 baseline.
+                        self.push_caps_glyph(
+                            nodes,
+                            "icon-info-muted",
+                            (rx + rw - 8.0 - 14.0, ry + 14.0),
+                            14.0,
+                            z + 3,
+                        );
+                    }
+                }
+                CapsItemKind::Tool {
+                    key,
+                    label,
+                    checked,
+                } => {
+                    // React's size-4 row icon at the px-2 inset (the Globe;
+                    // the foreground MagnifyingGlass), the label after gap-2.
+                    let icon = if *key == "webSearch" {
+                        "icon-globe"
+                    } else {
+                        "icon-magnifying-glass-ink"
+                    };
+                    self.push_caps_glyph(nodes, icon, (rx + 8.0, ry + 10.0), 16.0, z + 3);
+                    nodes.push(left_text(
+                        label,
+                        rx + 32.0,
+                        ry,
+                        rw - 80.0,
+                        rh,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 3,
+                    ));
+                    Self::paint_caps_switch(nodes, item.rect, *checked, false, z + 3);
+                }
+                CapsItemKind::Mcp {
+                    server,
+                    checked,
+                    activating,
+                } => {
+                    // McpPluginIcon inline without a brand logo: the
+                    // bordered size-4 circle around the PlugsIcon at 62.5%
+                    // (the brand logos await the licensing call).
+                    nodes.push(SceneNode::Circle {
+                        cx: rx + 16.0,
+                        cy: ry + 18.0,
+                        radius: 8.0,
+                        fill_rgba: COLOR_WHITE,
+                        stroke_rgba: CAPS_HAIRLINE,
+                        stroke_width: 1.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: z + 3,
+                    });
+                    self.push_caps_glyph(
+                        nodes,
+                        "icon-plugs-muted",
+                        (rx + 11.0, ry + 13.0),
+                        10.0,
+                        z + 4,
+                    );
+                    let needs_auth = server.auth != "ready";
+                    nodes.push(left_text(
+                        &server.name,
+                        rx + 32.0,
+                        ry,
+                        rw - 120.0,
+                        rh,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 3,
+                    ));
+                    if needs_auth {
+                        let label = if server.auth == "reconnect" {
+                            "Reconnect"
+                        } else {
+                            "Connect"
+                        };
+                        let (ax, ay, aw, ah) = self.caps_authorize_rect(item.rect, label);
+                        let mut button =
+                            centered_text(label, ax, ay, aw, ah, 14.0, COLOR_PRIMARY, z + 3);
+                        if let SceneNode::Text { font_weight, .. } = &mut button {
+                            *font_weight = 500;
+                        }
+                        nodes.push(button);
+                    } else {
+                        Self::paint_caps_switch(nodes, item.rect, *checked, *activating, z + 3);
+                    }
+                }
+                CapsItemKind::LoadingCaption => {
+                    nodes.push(left_text(
+                        CAPS_LOADING_COPY,
+                        rx + 8.0,
+                        ry,
+                        rw - 16.0,
+                        rh,
+                        12.0,
+                        CAPS_MUTED,
+                        z + 3,
+                    ));
+                }
+                CapsItemKind::SkeletonRow => {
+                    // A size-4 circle, an h-3 bar, an h-4 w-7 pill.
+                    nodes.push(SceneNode::Circle {
+                        cx: rx + 16.0,
+                        cy: ry + 16.0,
+                        radius: 8.0,
+                        fill_rgba: CAPS_ACCENT,
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: z + 3,
+                    });
+                    nodes.push(rounded(
+                        rx + 32.0,
+                        ry + 10.0,
+                        rw - 8.0 - 28.0 - 8.0 - 32.0,
+                        12.0,
+                        6.0,
+                        CAPS_ACCENT,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 3,
+                    ));
+                    nodes.push(rounded(
+                        rx + rw - 8.0 - 28.0,
+                        ry + 8.0,
+                        28.0,
+                        16.0,
+                        8.0,
+                        CAPS_ACCENT,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 3,
+                    ));
+                }
+                CapsItemKind::ErrorAlert | CapsItemKind::RefreshBanner => {
+                    let banner = matches!(item.kind, CapsItemKind::RefreshBanner);
+                    nodes.push(rounded(
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        10.0,
+                        CAPS_DESTRUCTIVE_FILL,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 2,
+                    ));
+                    // The WarningIcon: items-center in the load alert (px-2);
+                    // mt-0.5 at the banner's px-3 py-2.
+                    let warning = if banner {
+                        (rx + 12.0, ry + 10.0)
+                    } else {
+                        (rx + 8.0, ry + 14.0)
+                    };
+                    self.push_caps_glyph(nodes, "icon-warning-destructive", warning, 16.0, z + 3);
+                    if banner {
+                        let text_w = self.caps_refresh_text_width();
+                        nodes.push(text_node(
+                            CAPS_REFRESH_COPY,
+                            rx + 12.0 + 16.0 + 8.0,
+                            ry + 8.0,
+                            14.0,
+                            CAPS_DESTRUCTIVE,
+                            z + 3,
+                            Some(text_w),
+                        ));
+                    } else {
+                        nodes.push(left_text(
+                            CAPS_ERROR_COPY,
+                            rx + 8.0 + 16.0 + 8.0,
+                            ry,
+                            rw - 120.0,
+                            rh,
+                            14.0,
+                            CAPS_DESTRUCTIVE,
+                            z + 3,
+                        ));
+                    }
+                    if let Some((qx, qy, qw, qh)) = layout.retry {
+                        nodes.push(rounded(
+                            qx,
+                            qy,
+                            qw,
+                            qh,
+                            8.0,
+                            COLOR_WHITE,
+                            CAPS_HAIRLINE,
+                            1.0,
+                            z + 3,
+                        ));
+                        let mut label =
+                            centered_text("Retry", qx, qy, qw, qh, 14.0, COLOR_TEXT, z + 4);
+                        if let SceneNode::Text { font_weight, .. } = &mut label {
+                            *font_weight = 500;
+                        }
+                        nodes.push(label);
+                    }
+                }
+                CapsItemKind::Notice(copy) => {
+                    nodes.push(centered_text(copy, rx, ry, rw, rh, 14.0, CAPS_MUTED, z + 3));
+                }
+            }
+        }
+        if let Some((fx, fy, fw, fh)) = layout.footer {
+            nodes.push(SceneNode::Rect {
+                x: bx + CAPS_BORDER_WIDTH,
+                // The border-t's half pixel snaps to its device row.
+                y: (fy - 4.0 - CAPS_BORDER_WIDTH).floor(),
+                width: bw - 2.0 * CAPS_BORDER_WIDTH,
+                height: 1.0,
+                color_rgba: CAPS_HAIRLINE,
+                z_index: z + 2,
+            });
+            self.push_caps_glyph(nodes, "icon-plus-ink", (fx + 8.0, fy + 10.0), 16.0, z + 3);
+            nodes.push(left_text(
+                "Add MCP",
+                fx + 32.0,
+                fy,
+                fw - 40.0,
+                fh,
+                14.0,
+                COLOR_TEXT,
+                z + 3,
+            ));
         }
     }
 }

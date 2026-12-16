@@ -73,6 +73,150 @@ function readStoredModelPreference(userId) {
   }
 }
 
+// The sticky composer's other picks — React's model-preference-storage
+// keys and semantics for the capabilities picker and the MCP picker. The
+// composer user (React's AssistantInputProvider userId) keys every read
+// and write; it lives at module scope so the attach-time lanes and the
+// core-use tick share it.
+const composerPrefs = { userId: null };
+function capabilitiesPreferenceKey(userId) {
+  return `drive-next:assistant:capabilities-preference:${userId}`;
+}
+function mcpServersPreferenceKey(userId) {
+  return `drive-next:assistant:mcp-servers-preference:${userId}`;
+}
+/** Superseded by the capabilities key; still read once to migrate. */
+function legacyWebSearchPreferenceKey(userId) {
+  return `drive-next:assistant:web-search-preference:${userId}`;
+}
+const CAPABILITY_KEYS = ["codeSearch", "mcpTools", "webSearch"];
+
+/** React's workflowCapabilitiesSchema (unknown keys stripped; a wrong
+ * type fails the whole value) then enabledCapabilitiesOnly. */
+function parseStoredCapabilities(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const isConfig = (value) => value && typeof value === "object" && !Array.isArray(value);
+  const valid = {
+    codeSearch: (value) =>
+      typeof value === "boolean" ||
+      (isConfig(value) &&
+        (value.jurisdiction === undefined || typeof value.jurisdiction === "string")),
+    mcpTools: (value) =>
+      typeof value === "boolean" ||
+      (isConfig(value) &&
+        Array.isArray(value.servers) &&
+        value.servers.length <= 100 &&
+        value.servers.every((slug) => typeof slug === "string" && slug.length > 0)),
+    webSearch: (value) => typeof value === "boolean",
+  };
+  const capabilities = {};
+  for (const key of CAPABILITY_KEYS) {
+    if (parsed[key] === undefined) continue;
+    if (!valid[key](parsed[key])) return null;
+    capabilities[key] = parsed[key];
+  }
+  return capabilities;
+}
+function enabledCapabilitiesOnly(capabilities) {
+  return Object.fromEntries(
+    Object.entries(capabilities).filter(
+      ([, value]) => value === true || (typeof value === "object" && value !== null),
+    ),
+  );
+}
+/** React's mcpServersSchema: non-empty slugs, at most 100. */
+function parseStoredMcpServers(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length > 100) return null;
+  if (!parsed.every((slug) => typeof slug === "string" && slug.length > 0)) return null;
+  return parsed;
+}
+function storageGet(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** React's getStoredCapabilitiesPreference + getStoredMcpServersPreference
+ * (each null when absent, invalid, or empty). */
+export function readStickyComposerPreferences(userId) {
+  if (typeof window === "undefined" || !userId) {
+    return { capabilities: null, mcpServers: null };
+  }
+  let capabilities = null;
+  const raw = storageGet(capabilitiesPreferenceKey(userId));
+  if (raw === null) {
+    // Before capabilities were stored together, web search had its own key.
+    capabilities =
+      storageGet(legacyWebSearchPreferenceKey(userId)) === "true" ? { webSearch: true } : null;
+  } else {
+    const parsed = parseStoredCapabilities(raw);
+    const enabled = parsed ? enabledCapabilitiesOnly(parsed) : null;
+    capabilities = enabled && Object.keys(enabled).length > 0 ? enabled : null;
+  }
+  const rawMcp = storageGet(mcpServersPreferenceKey(userId));
+  const servers = rawMcp === null ? null : parseStoredMcpServers(rawMcp);
+  return {
+    capabilities,
+    mcpServers: servers && servers.length > 0 ? servers : null,
+  };
+}
+
+/** React's storeCapabilityPreference: merge one capability into the
+ * STORED preference (not the live settings), drop the legacy key, and
+ * remove the key once nothing is enabled. */
+export function storeCapabilityPreference(userId, key, value) {
+  if (typeof window === "undefined" || !userId) return;
+  try {
+    const enabled = enabledCapabilitiesOnly({
+      ...readStickyComposerPreferences(userId).capabilities,
+      [key]: value,
+    });
+    window.localStorage.removeItem(legacyWebSearchPreferenceKey(userId));
+    if (Object.keys(enabled).length === 0) {
+      window.localStorage.removeItem(capabilitiesPreferenceKey(userId));
+      return;
+    }
+    window.localStorage.setItem(capabilitiesPreferenceKey(userId), JSON.stringify(enabled));
+  } catch {
+    stats().errors += 1;
+  }
+}
+
+/** React's storeMcpServerPreference: merge one slug into the STORED list;
+ * an emptied list removes the key. */
+export function storeMcpServerPreference(userId, slug, enabled) {
+  if (typeof window === "undefined" || !userId) return;
+  try {
+    const stored = readStickyComposerPreferences(userId).mcpServers ?? [];
+    const next = enabled
+      ? stored.includes(slug)
+        ? stored
+        : [...stored, slug]
+      : stored.filter((selected) => selected !== slug);
+    if (next.length === 0) {
+      window.localStorage.removeItem(mcpServersPreferenceKey(userId));
+      return;
+    }
+    window.localStorage.setItem(mcpServersPreferenceKey(userId), JSON.stringify(next));
+  } catch {
+    stats().errors += 1;
+  }
+}
+
 function stats() {
   if (!globalThis[STATS_KEY]) {
     globalThis[STATS_KEY] = { frames: 0, lastFrameMs: 0, errors: 0 };
@@ -487,9 +631,175 @@ function restoreStickyModel(userId, interactions, presentComposed) {
   }
 }
 
+// React's start-page overlay for the capabilities and MCP picks: read the
+// stored preferences and hand them to the wasm gates
+// (applyStickyComposerPreferences — the org's AvailableCapabilities decide
+// what lands). Nothing stored, nothing applied (hasStickyComposerPreferences).
+function restoreStickyComposer(interactions, presentComposed) {
+  const prefs = readStickyComposerPreferences(composerPrefs.userId);
+  if (prefs.capabilities === null && prefs.mcpServers === null) return;
+  if (interactions.restore_sticky_composer(JSON.stringify(prefs))) {
+    void presentComposed();
+  }
+}
+
+/** The composer user (React's provider userId) — every sticky read and
+ * write keys on it. A new id restores the stored picks. */
+export async function adoptComposerUser(userId, interactions, presentComposed) {
+  if (!userId || userId === composerPrefs.userId) return false;
+  composerPrefs.userId = userId;
+  restoreStickyModel(userId, interactions, presentComposed);
+  restoreStickyComposer(interactions, presentComposed);
+  return true;
+}
+
+// The composer's capabilities picker lanes. AvailableCapabilities has no
+// invoker method: the /assistant start page serves it as the
+// AssistantInputProvider's `availableCapabilities` flight prop (beside
+// `pickerOptions`), so the lane reads that prop with the invoker module's
+// OWN exported decoders on a same-origin fetch — React's NO_CAPABILITIES
+// (the compiled fail-soft) whenever the module or the prop is absent.
+let serverActionsModule = null;
+async function loadServerActionsModule() {
+  if (serverActionsModule) return serverActionsModule;
+  try {
+    serverActionsModule = await import("/nomic-server-actions.js");
+  } catch {
+    return null;
+  }
+  return serverActionsModule;
+}
+
+export async function fetchAvailableCapabilities(
+  interactions,
+  presentComposed,
+  loadModule = loadServerActionsModule,
+) {
+  const module = await loadModule();
+  if (typeof module?.decodeFlightStream !== "function" || typeof module?.extractFlightProp !== "function") {
+    stats().capabilitiesSkipped = (stats().capabilitiesSkipped ?? 0) + 1;
+    return false;
+  }
+  try {
+    const response = await fetch("/assistant", { credentials: "same-origin" });
+    if (!response.ok) {
+      stats().errors += 1;
+      return false;
+    }
+    const capabilities = module.extractFlightProp(
+      module.decodeFlightStream(await response.text()),
+      "availableCapabilities",
+    );
+    if (!capabilities || typeof capabilities !== "object") return false;
+    if (interactions.set_available_capabilities(JSON.stringify(capabilities))) {
+      restoreStickyComposer(interactions, presentComposed);
+      await presentComposed();
+    }
+    return true;
+  } catch {
+    stats().errors += 1;
+    return false;
+  }
+}
+
+// The member catalog (React's McpDialogsProvider fetchCatalog): one fetch
+// in flight; a plain load joins it, a fresh refresh queues one behind it.
+const composerCatalog = { running: null, queued: null };
+function fetchComposerCatalog(fresh, interactions, presentComposed) {
+  if (composerCatalog.running) {
+    if (!fresh) return composerCatalog.running;
+    composerCatalog.queued ??= composerCatalog.running.then(() => {
+      composerCatalog.queued = null;
+      return fetchComposerCatalog(false, interactions, presentComposed);
+    });
+    return composerCatalog.queued;
+  }
+  composerCatalog.running = (async () => {
+    const actions = await loadServerActions();
+    if (typeof actions?.getNomicMcpCatalog !== "function") {
+      // No catalog lane on this deploy: React's failed-fetch state (the
+      // alert's Retry), never an endless skeleton.
+      stats().mcpCatalogSkipped = (stats().mcpCatalogSkipped ?? 0) + 1;
+      interactions.fail_composer_mcp_catalog();
+      await presentComposed();
+      return;
+    }
+    try {
+      const plugins = await actions.getNomicMcpCatalog();
+      interactions.apply_composer_mcp_catalog(JSON.stringify(plugins));
+    } catch {
+      interactions.fail_composer_mcp_catalog();
+    }
+    // The load's prune queues React's forget writes.
+    await drainComposerIntents(interactions, presentComposed);
+    await presentComposed();
+  })().finally(() => {
+    composerCatalog.running = null;
+  });
+  return composerCatalog.running;
+}
+
+// React's toggleMcpServer for an org-offered MCP not yet on the member's
+// list: setUserMcpEnabled, the catalog refresh, then the selection.
+async function activateComposerMcp(slug, interactions, presentComposed) {
+  let ok = false;
+  const actions = await loadServerActions();
+  if (actions) {
+    try {
+      await actions.invoke("setUserMcpEnabled", { slug, enabled: true });
+      await fetchComposerCatalog(true, interactions, presentComposed);
+      ok = true;
+    } catch {
+      stats().errors += 1;
+    }
+  }
+  interactions.confirm_mcp_activation(slug, ok);
+  await drainComposerIntents(interactions, presentComposed);
+  await presentComposed();
+}
+
+/** Run the picker's queued intents (the wasm state's React side effects):
+ * the sticky writes, the catalog loads, the activations, and the
+ * new-chat overlay. The MCP sign-in (authorizeMcp) is the MCP dialogs
+ * lane's — counted, nothing invented. */
+export async function drainComposerIntents(interactions, presentComposed) {
+  let intents;
+  try {
+    intents = JSON.parse(interactions.take_composer_intents());
+  } catch {
+    return 0;
+  }
+  if (!Array.isArray(intents)) return 0;
+  for (const intent of intents) {
+    switch (intent?.kind) {
+      case "storeCapability":
+        storeCapabilityPreference(composerPrefs.userId, intent.key, intent.value);
+        break;
+      case "storeMcpServer":
+        storeMcpServerPreference(composerPrefs.userId, intent.slug, intent.enabled);
+        break;
+      case "loadMcpCatalog":
+        void fetchComposerCatalog(intent.fresh === true, interactions, presentComposed);
+        break;
+      case "activateMcp":
+        void activateComposerMcp(intent.slug, interactions, presentComposed);
+        break;
+      case "authorizeMcp":
+        stats().mcpAuthorizeHandoffs = (stats().mcpAuthorizeHandoffs ?? 0) + 1;
+        break;
+      case "restoreSticky":
+        restoreStickyComposer(interactions, presentComposed);
+        break;
+      default:
+        break;
+    }
+  }
+  return intents.length;
+}
+
 // Round 8: refresh the interactive chats in the list (merge by id — the
 // v0 refetch preserves them, this brings new/updated ones in).
-async function refreshInteractive(interactions, presentComposed) {
+export async function refreshInteractive(interactions, presentComposed) {
   const actions = await loadServerActions();
   if (!actions) return;
   try {
@@ -499,10 +809,7 @@ async function refreshInteractive(interactions, presentComposed) {
     // preference keys use it, matching React's storage.
     const historyUser =
       history?.chatHistory?.find((item) => item?.userId)?.userId ?? null;
-    if (historyUser && historyUser !== seen.userId) {
-      seen.userId = historyUser;
-      restoreStickyModel(historyUser, interactions, presentComposed);
-    }
+    await adoptComposerUser(historyUser, interactions, presentComposed);
     if (merged > 0) {
       await presentComposed();
     } else {
@@ -559,6 +866,10 @@ async function wireFlags(interactions, presentComposed) {
   } catch {
     stats().errors += 1;
   }
+  // The composer's capabilities picker: the org's AvailableCapabilities
+  // (the adoption queues the member catalog's first load, which the
+  // core-use tick drains).
+  await fetchAvailableCapabilities(interactions, presentComposed);
   await refreshInteractive(interactions, presentComposed);
 }
 
@@ -614,7 +925,7 @@ function deleteSession(sessionId, interactions, presentComposed) {
   })();
 }
 
-function wireCoreUse(interactions, presentComposed, insertImageAsset) {
+export function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   const seen = {
     submit: null,
     blocked: null,
@@ -672,7 +983,6 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     moveEnsure: null,
     moveCreate: null,
     moveCommit: null,
-    deleteMoveHandoff: null,
     shareRead: null,
     shareRole: null,
     shareRemove: null,
@@ -697,7 +1007,6 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     deleteConfirm: null,
     deleteMove: null,
     shareFile: null,
-    userId: null,
     model: null,
     queueSteer: null,
     queueCancel: null,
@@ -976,6 +1285,13 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
           if (selected && selected !== "auto") {
             settings.push({ type: "settings.set", key: "model", value: selected });
           }
+          // The capabilities + MCP picks ride as React's
+          // computeSettingsMessages does (capabilities, then mcpServers).
+          try {
+            settings.push(...JSON.parse(interactions.composer_settings_messages()));
+          } catch {
+            stats().errors += 1;
+          }
           const result = await actions.createAssistantSession({
             query: text,
             settingsMessages: settings.length > 0 ? settings : undefined,
@@ -1106,6 +1422,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   });
 
   setInterval(() => {
+    void drainComposerIntents(interactions, presentComposed);
     const state = readState();
     if (!state) return;
     const lastAction = String(state.lastAction ?? "");
@@ -1157,7 +1474,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     const model = state.selectedModel;
     if (model && model !== seen.model) {
       seen.model = model;
-      storeModelPreference(seen.userId, model);
+      storeModelPreference(composerPrefs.userId, model);
     }
     // Round 17: the search dialog's query drives searchSessionsAction —
     // React's 250ms debounce from the last keystroke, one request in
@@ -1616,8 +1933,11 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       return;
     }
     // Round 13: the delete confirmation's outcomes — the destructive
-    // choice deletes; the move choice hands off to the Drive area's
-    // move-files surface (a reported blocker) and deletes nothing.
+    // choice deletes; the move choice hands the session's uploads to the
+    // Drive area's move-files surface (React's delete-session dialog
+    // routing the move choice there) and deletes nothing. The picker
+    // opens in its session mode and the uploads fill it through the same
+    // lane the delete check rides.
     if (lastAction.startsWith("delete-confirm:") && lastAction !== seen.deleteConfirm) {
       seen.deleteConfirm = lastAction;
       deleteSession(lastAction.slice("delete-confirm:".length), interactions, presentComposed);
@@ -1625,9 +1945,12 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     }
     if (lastAction.startsWith("delete-continue:") && lastAction.endsWith(":move") && lastAction !== seen.deleteMove) {
       seen.deleteMove = lastAction;
-      // The Drive hand-off: the move-files dialog is the Drive area's
-      // surface (PR-lane blocker, reported). Nothing deletes here.
       stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
+      void driveSessionMove(
+        lastAction.slice("delete-continue:".length, -":move".length),
+        interactions,
+        presentComposed,
+      );
       return;
     }
     // Round 20: the queued panel's actions ride the session's private
@@ -2133,24 +2456,6 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       const moveFileId = moveRest.slice(0, moveSeparator);
       const moveDestination = moveRest.slice(moveSeparator + 1);
       void driveMoveCommit(moveFileId, moveDestination, interactions, presentComposed);
-    }
-    // Drive slice 3: the Assistant delete flow's Move hand-off —
-    // delete-continue:{sessionId}:move hands the session's uploads to the
-    // Drive area's move-files surface (React's delete-session dialog
-    // routing the move choice there). The picker opens in its session
-    // mode and the uploads fill it through the same lane the delete
-    // check rides.
-    if (
-      lastAction.startsWith("delete-continue:") &&
-      lastAction.endsWith(":move") &&
-      lastAction !== seen.deleteMoveHandoff
-    ) {
-      seen.deleteMoveHandoff = lastAction;
-      void driveSessionMove(
-        lastAction.slice("delete-continue:".length, -":move".length),
-        interactions,
-        presentComposed,
-      );
     }
     // Drive slice 3: the share panel's lanes — the read trigger, the
     // copy link, the role upsert, the revoke, the org scope save, and the
@@ -5031,6 +5336,8 @@ export async function attachNomicData({
       if (id && interactions.set_viewer_id(String(id))) {
         presentComposed();
       }
+      // The same auth userId keys React's sticky composer storage.
+      await adoptComposerUser(id ? String(id) : null, interactions, presentComposed);
     } catch (error) {
       console.warn(`viewer id failed: ${error}`);
       stats().errors += 1;
