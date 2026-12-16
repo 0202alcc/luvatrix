@@ -21499,6 +21499,67 @@ fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
     );
 }
 
+#[test]
+fn the_queue_rail_saves_and_cancels_the_inline_edit_like_react() {
+    // React's queued row while editing swaps the Edit button for Save
+    // (Check → handleSave) and Cancel (X → exitEditMode), ahead of Remove
+    // and Send now. The shell painted Cancel over Save and wired neither:
+    // tapping "Save" re-opened the edit, and nothing cancelled.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    d.apply_conversation(
+        r#"{"data": {"id": "agent-1", "title": "T", "messages": [{"id": "m1", "createdAt": "2026-12-14T01:58:00.000Z", "type": "user", "text": "hi"}]}}"#
+            .to_string(),
+    )
+    .expect("conversation parses");
+    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2);
+    let row = |d: &mut AppInteractions| state(d)["queue"]["items"][0].clone();
+    let edit = row(&mut d)["actions"]["edit"].clone();
+    assert_eq!(tap_value_rect(&mut d, &edit), "queue-edit:q-1");
+    let actions = row(&mut d)["actions"].clone();
+    let (save, cancel, remove) = (
+        actions["save"].clone(),
+        actions["cancel"].clone(),
+        actions["remove"].clone(),
+    );
+    let right = |r: &Value| r["x"].as_f64().unwrap() + r["width"].as_f64().unwrap();
+    assert!(
+        right(&save) <= cancel["x"].as_f64().unwrap()
+            && right(&cancel) <= remove["x"].as_f64().unwrap(),
+        "Save, Cancel, then Remove — no overlap: {actions}"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let save_text = text_node_of(&nodes, "Save")["x"].as_f64().unwrap();
+    let cancel_text = text_node_of(&nodes, "Cancel")["x"].as_f64().unwrap();
+    assert!(save_text < cancel_text, "Save paints left of Cancel");
+    // Save commits the changed draft (React's handleSave).
+    d.set_text("First queued question, edited".to_string());
+    assert_eq!(tap_value_rect(&mut d, &save), "queue-commit:q-1");
+    assert_eq!(
+        state(&mut d)["queueEditCommitted"]["draft"],
+        "First queued question, edited"
+    );
+    assert_eq!(state(&mut d)["queueEdit"], Value::Null);
+    // Cancel exits without saving (React's exitEditMode).
+    let edit = row(&mut d)["actions"]["edit"].clone();
+    tap_value_rect(&mut d, &edit);
+    d.set_text("Discard me".to_string());
+    let cancel = row(&mut d)["actions"]["cancel"].clone();
+    assert_eq!(tap_value_rect(&mut d, &cancel), "queue-edit-cancel:q-1");
+    assert_eq!(state(&mut d)["queueEdit"], Value::Null);
+    assert_ne!(state(&mut d)["focus"], "queue-edit");
+    assert_eq!(row(&mut d)["actions"]["cancel"], Value::Null, "the rail is Edit again");
+    // Escape cancels too (the editor's keydown).
+    let edit = row(&mut d)["actions"]["edit"].clone();
+    tap_value_rect(&mut d, &edit);
+    assert_eq!(d.cancel_queue_edit().last_action(), "queue-edit-cancel:q-1");
+    assert_eq!(state(&mut d)["queueEdit"], Value::Null);
+    assert_eq!(d.cancel_queue_edit().executed(), 0, "nothing to cancel");
+}
+
 fn bar_labels(s: &Value) -> Vec<String> {
     s["driveBar"]
         .as_array()
