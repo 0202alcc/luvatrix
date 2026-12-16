@@ -27713,7 +27713,7 @@ fn the_index_requests_card_follows_reacts_length_rule() {
 // authoritative getTag refetch re-adopts.
 
 const SWITCH_PRIMARY: [u8; 4] = [105, 154, 137, 255];
-const SWITCH_GRAY_300: [u8; 4] = [209, 213, 219, 255];
+const SWITCH_GRAY_300: [u8; 4] = [209, 213, 220, 255];
 
 fn tag_index_switch(d: &mut AppInteractions) -> Value {
     state(d)["tagDetailSwitch"].clone()
@@ -27839,7 +27839,7 @@ fn the_index_switch_flips_optimistically_and_publishes_one_commit() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let rect = tag_index_switch(&mut d);
     let (track, thumb) = painted_switch(&nodes, &rect);
-    assert_eq!(track["color_rgba"], json!([209, 213, 219, 128]), "disabled: half ink");
+    assert_eq!(track["color_rgba"], json!([209, 213, 220, 128]), "disabled: half ink");
     assert_eq!(thumb["color_rgba"], json!([255, 255, 255, 128]), "disabled: half ink");
     assert!(
         node_texts(&nodes)
