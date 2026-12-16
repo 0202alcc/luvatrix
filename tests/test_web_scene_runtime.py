@@ -4493,3 +4493,314 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl_misc_lane():
     )
 
 
+# ── The composer's capabilities + MCP picker: the bridge and glue lanes ─────
+# React's CapabilitiesSelector reads AvailableCapabilities (the /assistant
+# start page's server-rendered prop — read through the invoker module's own
+# exported flight decoders on a same-origin fetch; no invoker method serves
+# it), the member MCP catalog (getNomicMcpCatalog: /settings/mcp's plugins
+# prop = loadMemberMcpPlugins, the same list React's composer loads), and
+# persists the selection under React's exact sticky storage keys
+# (model-preference-storage.ts). The node harness below runs the shipped
+# bridge with a fake browser (localStorage, a document stub, captured
+# intervals) and fake wasm/invoker objects.
+
+_BRIDGE_JS = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+_GLUE_JS = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+
+_BRIDGE_PRELUDE = """
+const store = new Map();
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)); },
+    removeItem: (key) => { store.delete(key); },
+  },
+});
+globalThis.window = globalThis;
+const element = () => ({ style: {}, addEventListener() {}, click() {}, setAttribute() {} });
+globalThis.document = { createElement: element, body: { appendChild() {}, append() {} } };
+const bridge = await import(BRIDGE_URL);
+const intervals = [];
+globalThis.setInterval = (fn) => { intervals.push(fn); return intervals.length; };
+const calls = [];
+const results = {};
+const interactions = new Proxy({}, {
+  get: (_, name) => (...args) => {
+    calls.push([name, ...args]);
+    if (name in results) {
+      const value = results[name];
+      return typeof value === "function" ? value(...args) : value;
+    }
+    if (name === "ui_state_json") return "{}";
+    if (name === "take_composer_intents") return "[]";
+    if (name === "composer_settings_messages") return "[]";
+    return 0;
+  },
+});
+const called = (name) => calls.filter((call) => call[0] === name).map((call) => call.slice(1));
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+"""
+
+
+def _run_bridge_harness(body: str) -> dict:
+    prelude = _BRIDGE_PRELUDE.replace("BRIDGE_URL", json.dumps(_BRIDGE_JS.as_uri()))
+    return _run_node_module_script(prelude + body)
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_the_first_tick_hands_the_delete_flow_move_to_drive():
+    """The delete dialog's Move choice (delete-continue:{id}:move) reaches
+    the Drive hand-off (driveSessionMove → begin_session_move) on the
+    FIRST bridge tick that observes it — a stale round-13 stub above the
+    real handler used to swallow that tick (counting a hand-off that
+    never ran), so the move picker opened one interval late. The second
+    tick must not re-run it."""
+    result = _run_bridge_harness(
+        """
+globalThis.__luvatrixAppUIState = { lastAction: "delete-continue:s-1:move" };
+bridge.wireCoreUse(interactions, async () => {}, () => {});
+intervals[0]();
+const first = called("begin_session_move").map((args) => args[0]);
+intervals[0]();
+const second = called("begin_session_move").map((args) => args[0]);
+console.log(JSON.stringify({ first, second }));
+"""
+    )
+    assert result["first"] == ["s-1"], "the first tick hands the move to Drive"
+    assert result["second"] == ["s-1"], "the hand-off runs once"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_the_sticky_composer_storage_matches_reacts_keys():
+    """React's model-preference-storage for the composer's other picks:
+    capabilities under drive-next:assistant:capabilities-preference:{userId}
+    (enabled-only JSON; the legacy web-search key read once, then removed
+    on the next write; an emptied preference removes the key; a malformed
+    value reads null) and MCP servers under
+    drive-next:assistant:mcp-servers-preference:{userId} (merge against
+    the stored list; empty removes the key; invalid lists read null)."""
+    result = _run_bridge_harness(
+        """
+const u = "user-1";
+const capsKey = `drive-next:assistant:capabilities-preference:${u}`;
+const legacyKey = `drive-next:assistant:web-search-preference:${u}`;
+const mcpKey = `drive-next:assistant:mcp-servers-preference:${u}`;
+const out = {};
+localStorage.setItem(legacyKey, "true");
+out.legacy = bridge.readStickyComposerPreferences(u);
+bridge.storeCapabilityPreference(u, "codeSearch", true);
+out.afterStore = localStorage.getItem(capsKey);
+out.legacyGone = localStorage.getItem(legacyKey) === null;
+bridge.storeCapabilityPreference(u, "webSearch", false);
+bridge.storeCapabilityPreference(u, "codeSearch", false);
+out.emptied = localStorage.getItem(capsKey);
+localStorage.setItem(capsKey, '{"codeSearch": {"jurisdiction": "NYC"}, "webSearch": false, "bogus": true}');
+out.config = bridge.readStickyComposerPreferences(u).capabilities;
+localStorage.setItem(capsKey, '{"webSearch": "yes"}');
+out.badType = bridge.readStickyComposerPreferences(u).capabilities;
+localStorage.setItem(capsKey, "{not json");
+out.badJson = bridge.readStickyComposerPreferences(u).capabilities;
+localStorage.removeItem(capsKey);
+bridge.storeMcpServerPreference(u, "linear", true);
+bridge.storeMcpServerPreference(u, "slack", true);
+bridge.storeMcpServerPreference(u, "linear", true);
+out.mcpTwo = localStorage.getItem(mcpKey);
+bridge.storeMcpServerPreference(u, "linear", false);
+out.mcpOne = bridge.readStickyComposerPreferences(u).mcpServers;
+bridge.storeMcpServerPreference(u, "slack", false);
+out.mcpEmptied = localStorage.getItem(mcpKey);
+localStorage.setItem(mcpKey, '[""]');
+out.mcpBlank = bridge.readStickyComposerPreferences(u).mcpServers;
+localStorage.setItem(mcpKey, JSON.stringify(Array.from({ length: 101 }, (_, i) => `m${i}`)));
+out.mcpTooMany = bridge.readStickyComposerPreferences(u).mcpServers;
+localStorage.setItem(mcpKey, "[]");
+out.mcpEmpty = bridge.readStickyComposerPreferences(u).mcpServers;
+bridge.storeCapabilityPreference(null, "webSearch", true);
+out.noUserWrites = [...store.keys()].filter((key) => key.endsWith(":null") || key.endsWith(":undefined"));
+console.log(JSON.stringify(out));
+"""
+    )
+    assert result["legacy"] == {"capabilities": {"webSearch": True}, "mcpServers": None}
+    assert json.loads(result["afterStore"]) == {"webSearch": True, "codeSearch": True}
+    assert result["legacyGone"], "the legacy key goes on the first write"
+    assert result["emptied"] is None, "an emptied preference removes the key"
+    assert result["config"] == {"codeSearch": {"jurisdiction": "NYC"}}
+    assert result["badType"] is None and result["badJson"] is None
+    assert json.loads(result["mcpTwo"]) == ["linear", "slack"]
+    assert result["mcpOne"] == ["slack"]
+    assert result["mcpEmptied"] is None
+    assert result["mcpBlank"] is None and result["mcpTooMany"] is None
+    assert result["mcpEmpty"] is None, "an empty list reads as no preference"
+    assert result["noUserWrites"] == [], "no userId, no write"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_the_chat_history_user_restores_the_sticky_composer():
+    """The viewer's userId the chat-history rows carry keys React's sticky
+    storage: once it lands, the stored model restores through
+    set_selected_model and the stored capabilities/MCPs through
+    restore_sticky_composer. (Round 19 kept the id on wireCoreUse's
+    local `seen`, out of scope at module level — the harvest threw a
+    swallowed ReferenceError and nothing ever restored.)"""
+    result = _run_bridge_harness(
+        """
+localStorage.setItem("drive-next:assistant:model-preference:user-1", "opus-4-5");
+localStorage.setItem("drive-next:assistant:capabilities-preference:user-1", '{"webSearch": true}');
+localStorage.setItem("drive-next:assistant:mcp-servers-preference:user-1", '["linear"]');
+globalThis.__nomicServerActions = {
+  invoke: async (name) => name === "getChatHistoryAction"
+    ? { chatHistory: [{ id: "c-1", userId: "user-1" }] }
+    : null,
+};
+results.set_selected_model = true;
+results.restore_sticky_composer = true;
+await bridge.refreshInteractive(interactions, async () => {});
+await settle();
+console.log(JSON.stringify({
+  model: called("set_selected_model"),
+  composer: called("restore_sticky_composer").map((args) => JSON.parse(args[0])),
+}));
+"""
+    )
+    assert result["model"] == [["opus-4-5"]]
+    assert result["composer"] == [
+        {"capabilities": {"webSearch": True}, "mcpServers": ["linear"]}
+    ]
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_composer_intents_drive_reacts_storage_catalog_and_activation():
+    """The picker's queued intents (take_composer_intents) run React's
+    side effects: the sticky writes under React's keys, the catalog load
+    through getNomicMcpCatalog (a failure marks the catalog failed), and
+    the activation path (setUserMcpEnabled through the invoker, the
+    refresh, then the confirm)."""
+    result = _run_bridge_harness(
+        """
+const queue = [[
+  { kind: "storeCapability", key: "webSearch", value: true },
+  { kind: "storeMcpServer", slug: "linear", enabled: true },
+  { kind: "loadMcpCatalog", fresh: false },
+  { kind: "activateMcp", slug: "slack" },
+]];
+results.take_composer_intents = () => JSON.stringify(queue.shift() ?? []);
+const invoked = [];
+let catalogCalls = 0;
+globalThis.__nomicServerActions = {
+  invoke: async (name, payload) => { invoked.push([name, payload]); return { ok: true }; },
+  getNomicMcpCatalog: async () => { catalogCalls += 1; return [{ slug: "linear", name: "Linear" }]; },
+};
+await bridge.adoptComposerUser("user-1", interactions, async () => {});
+await bridge.drainComposerIntents(interactions, async () => {});
+for (let i = 0; i < 10; i += 1) await settle();
+const first = {
+  caps: localStorage.getItem("drive-next:assistant:capabilities-preference:user-1"),
+  mcps: localStorage.getItem("drive-next:assistant:mcp-servers-preference:user-1"),
+  applied: called("apply_composer_mcp_catalog").map((args) => JSON.parse(args[0])),
+  invoked,
+  confirmed: called("confirm_mcp_activation"),
+  catalogCalls,
+};
+globalThis.__nomicServerActions.getNomicMcpCatalog = async () => { throw new Error("no plugins prop"); };
+queue.push([{ kind: "loadMcpCatalog", fresh: true }]);
+await bridge.drainComposerIntents(interactions, async () => {});
+for (let i = 0; i < 10; i += 1) await settle();
+console.log(JSON.stringify({ ...first, failed: called("fail_composer_mcp_catalog").length }));
+"""
+    )
+    assert json.loads(result["caps"]) == {"webSearch": True}
+    assert json.loads(result["mcps"]) == ["linear"]
+    assert result["applied"][0] == [{"slug": "linear", "name": "Linear"}]
+    assert ["setUserMcpEnabled", {"slug": "slack", "enabled": True}] in result["invoked"]
+    assert result["confirmed"] == [["slack", True]]
+    assert result["catalogCalls"] >= 2, "the activation refreshes the catalog"
+    assert result["failed"] == 1, "a failed fetch marks the catalog failed"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_available_capabilities_ride_the_assistant_flight_prop():
+    """AvailableCapabilities reach the shell the way React's start page
+    serves them: the /assistant route's flight stream, decoded by the
+    invoker module's own exported decodeFlightStream/extractFlightProp on
+    a same-origin fetch, the `availableCapabilities` prop handed to
+    set_available_capabilities. An absent prop or an unserved module
+    adopts nothing (React's NO_CAPABILITIES — the compiled fail-soft)."""
+    result = _run_bridge_harness(
+        """
+const fetched = [];
+globalThis.fetch = async (url, init) => {
+  fetched.push([url, init?.credentials ?? null]);
+  return { ok: true, text: async () => "<html>" };
+};
+const caps = { codeSearch: false, mcpTools: true, webSearch: true };
+const module = {
+  decodeFlightStream: (html) => `stream:${html}`,
+  extractFlightProp: (stream, key) =>
+    stream === "stream:<html>" && key === "availableCapabilities" ? caps : undefined,
+};
+results.set_available_capabilities = true;
+const adopted = await bridge.fetchAvailableCapabilities(interactions, async () => {}, async () => module);
+const absent = await bridge.fetchAvailableCapabilities(interactions, async () => {}, async () => ({
+  decodeFlightStream: () => "",
+  extractFlightProp: () => undefined,
+}));
+const fetchesBefore = fetched.length;
+const unserved = await bridge.fetchAvailableCapabilities(interactions, async () => {}, async () => null);
+console.log(JSON.stringify({
+  adopted, absent, unserved, fetched, noFetchWhenUnserved: fetched.length === fetchesBefore,
+  handed: called("set_available_capabilities").map((args) => JSON.parse(args[0])),
+}));
+"""
+    )
+    assert result["fetched"][0] == ["/assistant", "same-origin"]
+    assert result["handed"] == [{"codeSearch": False, "mcpTools": True, "webSearch": True}]
+    assert result["adopted"] is True
+    assert result["absent"] is False and result["unserved"] is False
+    assert result["noFetchWhenUnserved"]
+
+
+def test_data_bridge_wires_the_capabilities_picker_lanes():
+    """The attach-time lanes and the session-creation rider: the flag
+    loads read the capabilities, the viewer id adopts the composer user
+    (the sticky keys' id), the tick drains the picker's intents, and a
+    new interactive session carries the composer's settingsMessages
+    (computeSettingsMessages' capabilities + mcpServers) beside the
+    model's."""
+    bridge = _BRIDGE_JS.read_text(encoding="utf-8")
+    assert re.search(
+        r"async function wireFlags[\s\S]{0,2400}?fetchAvailableCapabilities\(", bridge
+    ), "the flag loads read the AvailableCapabilities"
+    assert re.search(
+        r"getViewerId\(\)[\s\S]{0,300}?adoptComposerUser\(", bridge
+    ), "the viewer id keys the sticky storage"
+    assert re.search(
+        r"setInterval\(\(\) => \{\s*void drainComposerIntents\(", bridge
+    ), "every tick drains the picker's intents first"
+    assert re.search(
+        r"composer_settings_messages\(\)[\s\S]{0,400}?createAssistantSession\(\{",
+        bridge,
+    ), "the new session's settingsMessages carry the composer's picks"
+    assert "seen.userId" not in bridge, "the sticky user lives at module scope"
+
+
+def test_interaction_glue_routes_the_capabilities_search_and_dismissal():
+    """The popover's autofocused Search MCPs input takes the hidden native
+    input (seeded from the published query) and blinks its caret; Escape
+    closes the popover (Radix's dismissable layer); the wheel over the
+    open popover scrolls its list."""
+    glue = _GLUE_JS.read_text(encoding="utf-8")
+    assert re.search(
+        r'state\.focus === "capabilities-search"\)\s*\{[\s\S]{0,300}?'
+        r"input\.value = state\.capabilitiesPicker\?\.query",
+        glue,
+    ), "the search input seeds from the published query"
+    assert re.search(
+        r'"capabilities-search"[\s\S]{0,40}?\|\|', glue
+    ) and glue.count('"capabilities-search"') >= 2, "the caret blinks while it owns typing"
+    assert re.search(
+        r'key === "Escape"[\s\S]{0,1600}?interactions\.close_capabilities_picker\(\)', glue
+    ), "Escape closes the popover"
+    assert "interactions.scroll_capabilities_picker(" in glue, "the wheel scrolls the list"
+
+

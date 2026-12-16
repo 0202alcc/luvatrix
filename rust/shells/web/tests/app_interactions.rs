@@ -27909,6 +27909,32 @@ fn sticky_preferences_restore_through_reacts_gates() {
     }
 }
 #[test]
+fn the_sticky_overlay_lands_on_the_pending_settings() {
+    // React's effect overlays onto the CURRENT pending settings
+    // (applyStickyComposerPreferences({prev, ...})): a capability the
+    // stored preference does not name keeps its pending value, and an
+    // empty preference (hasStickyComposerPreferences false) changes
+    // nothing. Only a fresh start page (the new-session reset) starts
+    // from the defaults.
+    let mut d = picker_ready_desktop();
+    tap(&mut d, "integrations");
+    tap_picker_row(&mut d, "Codes Search");
+    assert!(d.restore_sticky_composer(
+        r#"{"capabilities": {"webSearch": true}, "mcpServers": null}"#.to_string()
+    ));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        json!({"codeSearch": true, "webSearch": true})
+    );
+    assert!(!d.restore_sticky_composer(
+        r#"{"capabilities": null, "mcpServers": null}"#.to_string()
+    ));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        json!({"codeSearch": true, "webSearch": true})
+    );
+}
+#[test]
 fn the_composer_settings_messages_ride_reacts_shape() {
     let mut d = picker_ready_desktop();
     assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));

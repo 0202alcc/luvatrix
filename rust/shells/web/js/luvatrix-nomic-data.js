@@ -489,7 +489,7 @@ function restoreStickyModel(userId, interactions, presentComposed) {
 
 // Round 8: refresh the interactive chats in the list (merge by id — the
 // v0 refetch preserves them, this brings new/updated ones in).
-async function refreshInteractive(interactions, presentComposed) {
+export async function refreshInteractive(interactions, presentComposed) {
   const actions = await loadServerActions();
   if (!actions) return;
   try {
@@ -614,7 +614,7 @@ function deleteSession(sessionId, interactions, presentComposed) {
   })();
 }
 
-function wireCoreUse(interactions, presentComposed, insertImageAsset) {
+export function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   const seen = {
     submit: null,
     blocked: null,
