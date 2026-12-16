@@ -477,9 +477,51 @@ export function attachAppInteractions(env) {
   canvas.addEventListener("dragover", (event) => {
     // preventDefault: the browser's file-open guard.
     event.preventDefault();
+    // Global search pass 3: the open folder dialog's zone lights while a
+    // file drag hovers it (React's dragover/dragleave on the zone).
+    if (globalThis[STATE_KEY]?.folderUpload?.open) {
+      const rect = canvas.getBoundingClientRect();
+      const { x, y } = framePointWith(rect, event.clientX, event.clientY);
+      const carriesFiles = Array.from(event.dataTransfer?.types ?? []).includes("Files");
+      if (interactions.folder_upload_drag(x, y, carriesFiles)) {
+        publish();
+        presentComposed();
+      }
+    }
+  });
+  canvas.addEventListener("dragleave", () => {
+    if (
+      globalThis[STATE_KEY]?.folderUpload?.open &&
+      interactions.folder_upload_drag_leave()
+    ) {
+      publish();
+      presentComposed();
+    }
   });
   canvas.addEventListener("drop", (event) => {
     event.preventDefault();
+    // Global search pass 3: the modal folder dialog owns the drop. A drop
+    // on its zone collects the entries now (the DataTransfer goes stale
+    // after this handler) for the bridge's walk; nothing reaches the page
+    // beneath the dialog.
+    if (globalThis[STATE_KEY]?.folderUpload?.open) {
+      const rect = canvas.getBoundingClientRect();
+      const { x, y } = framePointWith(rect, event.clientX, event.clientY);
+      const entries = [];
+      if (interactions.folder_upload_drop(x, y)) {
+        for (const item of Array.from(event.dataTransfer?.items ?? [])) {
+          if (item.kind !== "file") continue;
+          const entry = item.webkitGetAsEntry?.();
+          if (entry) entries.push(entry);
+        }
+      }
+      publish();
+      presentComposed();
+      if (entries.length > 0 && env.onFolderDrop) {
+        env.onFolderDrop(entries);
+      }
+      return;
+    }
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length > 0 && env.onDriveDrop) {
       env.onDriveDrop(files);
@@ -730,6 +772,19 @@ export function attachAppInteractions(env) {
     const outcome = interactions.pdf_delete_selected();
     globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
     if (outcome.executed() > 0) {
+      presentComposed();
+    }
+  });
+
+  // Global search pass 3: Escape closes the folder upload dialog (Radix),
+  // else the open Add files dropdown — whichever element holds focus.
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const state = globalThis[STATE_KEY];
+    if (!state?.folderUpload?.open && !state?.uploadMenu) return;
+    event.preventDefault();
+    if (interactions.close_folder_upload()) {
+      publish();
       presentComposed();
     }
   });

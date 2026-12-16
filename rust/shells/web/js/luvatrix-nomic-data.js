@@ -686,6 +686,8 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     driveHeaderSession: null,
     inviteDraft: null,
     driveHeaderUpload: null,
+    folderUploadPick: null,
+    folderUploadCommit: null,
     share: null,
     searchSelect: null,
     searchQuery: null,
@@ -2297,15 +2299,35 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
             }, 300);
         }
     }
-    // Drive slice 9: the header's Add files intent — the bridge's own
-    // multi-file input opens (raw File objects, the upload lane's bytes
-    // source; the chat's image input stays data-URL-scoped).
+    // Drive slice 9: the Add files dropdown's File upload intent — the
+    // bridge's own multi-file input opens (raw File objects, the upload
+    // lane's bytes source; the chat's image input stays data-URL-scoped).
+    // The intent re-arms once it leaves lastAction, so the next File
+    // upload opens the input again.
+    if (lastAction !== "drive-header-upload") seen.driveHeaderUpload = null;
     if (
       lastAction === "drive-header-upload" &&
       lastAction !== seen.driveHeaderUpload
     ) {
       seen.driveHeaderUpload = lastAction;
       driveUploadInput(interactions, presentComposed);
+    }
+    // Global search pass 3: the folder upload dialog's zone opens the
+    // folder picker; its Upload commit rides the shared upload lane.
+    if (
+      lastAction.startsWith("folder-upload-pick:") &&
+      lastAction !== seen.folderUploadPick
+    ) {
+      seen.folderUploadPick = lastAction;
+      folderUploadInput(interactions, presentComposed);
+    }
+    const folderCommit = state.folderUploadCommitted;
+    if (folderCommit && folderCommit.seq !== seen.folderUploadCommit) {
+      seen.folderUploadCommit = folderCommit.seq;
+      void folderUploadCommit(folderCommit, interactions, presentComposed);
+    }
+    if (!state.folderUpload && !folderCommit && !folderUploadInFlight) {
+      folderBatches.clear();
     }
     // Projects slice 1: entering the projects screen fetches the scanned
     // list (the fresh truth on every entry, like the list-watch's
@@ -5066,9 +5088,15 @@ export async function attachNomicData({
   // Round 8: the five flags' attach-time loads (pins, picker rows,
   // interactive history) — soft-skipped while the invoker is unserved.
   void wireFlags(interactions, presentComposed);
+  // Global search pass 3: Folder upload is offered only where the runtime
+  // can open a directory picker (the no-inert rule).
+  if (interactions.set_folder_upload_capable(folderUploadCapable())) {
+    publish(interactions);
+  }
   globalThis.__luvatrixNomicDataBridge = {
     driveUploadFiles,
     parseUploadFiles,
+    folderUploadDrop: (entries) => folderUploadDrop(entries, interactions, presentComposed),
   };
   globalThis.__luvatrixNomicDataHandle = {
     interactions,
@@ -6154,12 +6182,19 @@ function driveUploadInput(interactions, presentComposed) {
  * PUT → complete with the viewed folder as the base parent (React's
  * baseParentId rule — the server lands root uploads in the viewer's own
  * uploads folder); the list refetches when the files land (React's
- * handleUploadSuccess rule). */
-async function driveUploadFiles(files, interactions, presentComposed) {
+ * handleUploadSuccess rule). The folder lane passes each file's relative
+ * path (React's UploadingFile.path, the complete's filePath) and its own
+ * parent; the count of landed files returns (React's successCount). */
+async function driveUploadFiles(files, interactions, presentComposed, options = {}) {
   const state = readState();
-  const baseParentId = state?.driveTarget?.id ?? undefined;
+  const baseParentId =
+    "baseParentId" in options
+      ? options.baseParentId
+      : (state?.driveTarget?.id ?? undefined);
+  const paths = Array.isArray(options.paths) ? options.paths : null;
   let done = 0;
-  for (const file of files) {
+  let landed = 0;
+  for (const [index, file] of files.entries()) {
     try {
       const initiateResponse = await fetch("/api/upload", {
         method: "POST",
@@ -6219,6 +6254,7 @@ async function driveUploadFiles(files, interactions, presentComposed) {
           parts: [{ PartNumber: 1, ETag: etag }],
           fileName: file.name,
           baseParentId,
+          ...(paths ? { filePath: paths[index] } : {}),
         }),
       });
       if (!completeResponse.ok) {
@@ -6226,6 +6262,7 @@ async function driveUploadFiles(files, interactions, presentComposed) {
       }
       stats().driveUploads = (stats().driveUploads ?? 0) + 1;
       done += 1;
+      landed += 1;
       if (done === files.length) {
         interactions.end_drive_uploads();
       }
@@ -6237,6 +6274,243 @@ async function driveUploadFiles(files, interactions, presentComposed) {
   }
   await fetchAgentList(interactions, presentComposed);
   refetchDriveDirectory(interactions, presentComposed);
+  return landed;
+}
+
+// ── Global search pass 3: the folder upload lane (React's FolderUploadDialog) ─
+// The dialog's two collection paths mirror React's file-drop-utils: the
+// zone's click opens a webkitdirectory input (getFilesFromPicker — each
+// file's webkitRelativePath), a drop walks the dropped entries
+// (getFilesFromDataTransfer — empty directories surface). The wasm state
+// owns the dialog (the grouping, the labels, the commit); the File objects
+// stay here, keyed by batch and path. The commit rides the SAME
+// /api/upload lane the file upload does, each complete carrying the
+// relative path as filePath; the empty subfolders follow through React's
+// createFolderFromPath server action.
+
+const folderBatches = new Map();
+let folderBatchSeq = 0;
+let folderUploadInFlight = false;
+
+/** React's shouldExcludeFile: OS metadata never uploads. */
+function shouldExcludeUpload(name) {
+  return name === ".DS_Store";
+}
+
+/** Whether the runtime can open a directory picker (the dialog's input
+ * is a webkitdirectory input). */
+function folderUploadCapable() {
+  try {
+    return "webkitdirectory" in document.createElement("input");
+  } catch {
+    return false;
+  }
+}
+
+/** React's getFilesFromPicker: each picked file's webkitRelativePath (its
+ * name when the browser gave none), .DS_Store excluded. */
+function filesFromPicker(fileList) {
+  return Array.from(fileList)
+    .filter(
+      (file) =>
+        !shouldExcludeUpload(file.webkitRelativePath?.split("/").pop() ?? file.name),
+    )
+    .map((file) => ({ file, path: file.webkitRelativePath || file.name }));
+}
+
+/** Hand one batch to the open dialog: the wasm state groups the paths by
+ * their top-level folder; a malformed or late batch adopts nothing. */
+async function adoptFolderEntries(entries, emptyFolderPaths, source, interactions, presentComposed) {
+  const batch = ++folderBatchSeq;
+  folderBatches.set(batch, new Map(entries.map((entry) => [entry.path, entry.file])));
+  try {
+    const added = interactions.add_folder_upload_entries(
+      JSON.stringify({
+        batch,
+        source,
+        files: entries.map((entry) => entry.path),
+        emptyFolderPaths,
+      }),
+    );
+    if (added > 0) {
+      await presentComposed();
+    } else {
+      folderBatches.delete(batch);
+      publish(interactions);
+    }
+  } catch (error) {
+    folderBatches.delete(batch);
+    console.warn(`folder entries rejected: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The dialog's zone click: the bridge's own folder input (React keeps it
+ * inside the dialog; the change hands the picked folder over). */
+function folderUploadInput(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  let input = document.getElementById("luvatrix-folder-upload-input");
+  if (!input) {
+    input = document.createElement("input");
+    input.id = "luvatrix-folder-upload-input";
+    input.type = "file";
+    input.webkitdirectory = true;
+    input.style.display = "none";
+    document.body.appendChild(input);
+    input.addEventListener("change", () => {
+      const picked = filesFromPicker(input.files ?? []);
+      input.value = "";
+      if (picked.length > 0) {
+        void adoptFolderEntries(picked, [], "picker", interactions, presentComposed);
+      }
+    });
+  }
+  input.click();
+}
+
+/** A directory's children through the batched readEntries API. */
+function readDirectoryEntries(entry) {
+  return new Promise((resolve, reject) => {
+    const reader = entry.createReader();
+    const entries = [];
+    const readBatch = () => {
+      reader.readEntries((results) => {
+        if (results.length === 0) {
+          resolve(entries);
+        } else {
+          entries.push(...results);
+          readBatch();
+        }
+      }, reject);
+    };
+    readBatch();
+  });
+}
+
+/** React's getAllFilesFromEntry: the uploadable files and the empty
+ * directories under one dropped entry; unreadable entries are skipped. */
+async function walkDroppedEntry(entry, found, basePath = "") {
+  const currentPath = basePath ? `${basePath}/${entry.name}` : entry.name;
+  try {
+    if (entry.isFile) {
+      if (shouldExcludeUpload(entry.name)) return;
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      found.files.push({ file, path: currentPath });
+      return;
+    }
+    if (!entry.isDirectory) return;
+    const visible = (await readDirectoryEntries(entry)).filter(
+      (child) => !shouldExcludeUpload(child.name),
+    );
+    if (visible.length === 0) {
+      found.emptyFolderPaths.push(currentPath);
+      return;
+    }
+    for (const child of visible) {
+      await walkDroppedEntry(child, found, currentPath);
+    }
+  } catch (error) {
+    found.skippedPaths.push(currentPath);
+    console.warn(`couldn't read a dropped entry: ${error}`);
+  }
+}
+
+/** The dialog's drop (the entries the glue collected inside the drop
+ * event): walk them, report the unreadable ones (React toasts them; the
+ * shell has no app-wide toast surface, so they land in the console and
+ * the stats), and hand the folder files and empty directories over. */
+async function folderUploadDrop(entries, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const found = { files: [], emptyFolderPaths: [], skippedPaths: [] };
+  for (const entry of entries) {
+    await walkDroppedEntry(entry, found);
+  }
+  if (found.skippedPaths.length > 0) {
+    stats().folderDropSkipped =
+      (stats().folderDropSkipped ?? 0) + found.skippedPaths.length;
+    console.warn(
+      `couldn't read ${found.skippedPaths.length} dropped item(s); they won't be uploaded: ${found.skippedPaths.slice(0, 3).join(", ")}`,
+    );
+  }
+  if (found.files.length === 0 && found.emptyFolderPaths.length === 0) return;
+  await adoptFolderEntries(found.files, found.emptyFolderPaths, "drop", interactions, presentComposed);
+}
+
+/** React's onSuccess for the empty subfolders: each one through
+ * createFolderFromPath under the upload's parent, in order; then the list
+ * refetches. An unserved invoker fails the step (soft degradation). */
+async function createEmptyFolders(paths, parentId, interactions, presentComposed) {
+  if (paths.length === 0) return;
+  const actions = await loadServerActions();
+  if (!actions?.invoke) {
+    stats().folderUploadSkipped = (stats().folderUploadSkipped ?? 0) + 1;
+    throw new Error("the server-action invoker is not served");
+  }
+  for (const folderPath of paths) {
+    await actions.invoke(
+      "createFolderFromPath",
+      { folderPath, baseParentId: parentId ?? null },
+      { scanRoutes: ["/drive"] },
+    );
+  }
+  await fetchAgentList(interactions, presentComposed);
+  refetchDriveDirectory(interactions, presentComposed);
+}
+
+/** React's handleUpload: the commit's files ride the shared upload lane
+ * (the dialog closes as they begin — React's onUploadStart), then the
+ * empty subfolders are created; a commit with only empty folders creates
+ * them first and closes after. A failure before the uploads begin keeps
+ * the dialog and its folders (React's catch). */
+async function folderUploadCommit(commit, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  folderUploadInFlight = true;
+  const parentId = commit.parentId ?? undefined;
+  let succeeded = false;
+  try {
+    const wanted = Array.isArray(commit.files) ? commit.files : [];
+    const entries = [];
+    for (const { batch, path } of wanted) {
+      const file = folderBatches.get(batch)?.get(path);
+      if (file) entries.push({ file, path });
+    }
+    if (entries.length !== wanted.length) {
+      throw new Error("the picked files are no longer available");
+    }
+    const emptyFolderPaths = Array.isArray(commit.emptyFolderPaths)
+      ? commit.emptyFolderPaths
+      : [];
+    if (entries.length > 0) {
+      interactions.begin_drive_uploads(
+        JSON.stringify(entries.map((entry) => entry.file.name)),
+      );
+      interactions.folder_upload_started();
+      await presentComposed();
+      const landed = await driveUploadFiles(
+        entries.map((entry) => entry.file),
+        interactions,
+        presentComposed,
+        { paths: entries.map((entry) => entry.path), baseParentId: parentId },
+      );
+      if (landed > 0) {
+        await createEmptyFolders(emptyFolderPaths, parentId, interactions, presentComposed);
+      }
+    } else {
+      await createEmptyFolders(emptyFolderPaths, parentId, interactions, presentComposed);
+      interactions.folder_upload_started();
+      await presentComposed();
+    }
+    succeeded = true;
+  } catch (error) {
+    console.warn(`folder upload failed: ${error}`);
+    stats().errors += 1;
+    if (interactions.folder_upload_failed()) {
+      await presentComposed();
+    }
+  } finally {
+    folderUploadInFlight = false;
+    if (succeeded) folderBatches.clear();
+  }
 }
 
 // ── Projects slice 1: the projects lanes (recovered from 7c3be3ea) ──────────

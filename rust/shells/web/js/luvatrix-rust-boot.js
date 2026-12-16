@@ -261,6 +261,14 @@ async function main() {
             void dataBridge.driveUploadFiles(files);
           }
         },
+        onFolderDrop: (entries) => {
+          // The folder dialog's drop: the bridge walks the entries
+          // (React's getFilesFromDataTransfer) into the open dialog.
+          const dataBridge = globalThis.__luvatrixNomicDataBridge;
+          if (dataBridge?.folderUploadDrop) {
+            void dataBridge.folderUploadDrop(entries);
+          }
+        },
         repaint: async (base, interactions) => {
           if (!runtime || !base) return;
           await present(interactions.compose(base));
