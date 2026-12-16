@@ -38982,6 +38982,12 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-headset",
     "icon-question",
     "icon-user-minus",
+    // Global search pass 3: the Add files dropdown's items and the folder
+    // upload dialog's drag-over and uploading glyphs.
+    "icon-file-arrow-up",
+    "icon-box-arrow-up",
+    "icon-upload-simple",
+    "icon-spinner",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
@@ -52483,9 +52489,8 @@ impl AppInteractions {
     }
 
     /// React's DropdownMenuContent (bg-surface, rounded-popover, border,
-    /// p-1, shadow-md) with its items. FileArrowUpIcon and BoxArrowUpIcon
-    /// are the icon lane's (not yet registered): their 16px slots stay
-    /// empty in the interim.
+    /// p-1, shadow-md) with its items: FileArrowUpIcon / BoxArrowUpIcon
+    /// after the item's px-2, then the label.
     fn paint_upload_menu(&mut self, nodes: &mut Vec<SceneNode>, rect: UploadRect) {
         let (x, y, w, h) = rect;
         let z = Z_UPLOAD_MENU;
@@ -52513,7 +52518,13 @@ impl AppInteractions {
             1.0,
             z + 1,
         ));
-        for (label, (ox, oy, ow, _)) in self.upload_menu_option_rects() {
+        for (label, (ox, oy, ow, oh)) in self.upload_menu_option_rects() {
+            let glyph = if label == "Folder upload" {
+                "icon-box-arrow-up"
+            } else {
+                "icon-file-arrow-up"
+            };
+            nodes.push(icon_node(glyph, (ox + 8.0, oy, 16.0, oh), z + 2));
             nodes.push(upload_text(
                 &label,
                 (
@@ -52532,9 +52543,7 @@ impl AppInteractions {
         }
     }
 
-    /// React's FolderUploadDialog over its DialogOverlay. UploadSimpleIcon
-    /// and SpinnerIcon are the icon lane's (not yet registered): their
-    /// slots stay empty in the interim; FolderIcon and XIcon paint.
+    /// React's FolderUploadDialog over its DialogOverlay.
     fn paint_folder_upload_dialog(
         &mut self,
         nodes: &mut Vec<SceneNode>,
@@ -52705,6 +52714,11 @@ impl AppInteractions {
         ));
         let label = folder_upload_label(&dialog);
         let lead = if dialog.uploading { 24.0 } else { 0.0 };
+        if dialog.uploading {
+            // SpinnerIcon (w-4 h-4) after the button's px-3, gap-2 before
+            // the label.
+            nodes.push(icon_node("icon-spinner", (ux + 12.0, uy, 16.0, uh), z + 4));
+        }
         nodes.push(with_weight(
             centered_text(&label, ux + lead, uy, uw - lead, uh, 14.0, ink, z + 4),
             500,
@@ -52748,6 +52762,21 @@ impl AppInteractions {
                 z_index: z + 1,
             });
         }
+        // The zone's h-8 w-8 glyph under its border-2 and p-8: FolderIcon
+        // at rest, UploadSimpleIcon while a file drag hovers.
+        nodes.push(SceneNode::Image {
+            image_id: if drag_over {
+                "icon-upload-simple"
+            } else {
+                "icon-folder"
+            }
+            .to_string(),
+            x: zx + zw / 2.0 - 16.0,
+            y: zy + 34.0,
+            width: 32.0,
+            height: 32.0,
+            z_index: z + 2,
+        });
         if drag_over {
             nodes.push(with_weight(
                 centered_text(FOLDER_ZONE_DROP, zx, zy + 74.0, zw, 20.0, 14.0, ink, z + 2),
@@ -52755,14 +52784,6 @@ impl AppInteractions {
             ));
             return;
         }
-        nodes.push(SceneNode::Image {
-            image_id: "icon-folder".to_string(),
-            x: zx + zw / 2.0 - 16.0,
-            y: zy + 34.0,
-            width: 32.0,
-            height: 32.0,
-            z_index: z + 2,
-        });
         nodes.push(with_weight(
             centered_text(FOLDER_ZONE_TITLE, zx, zy + 74.0, zw, 20.0, 14.0, ink, z + 2),
             500,
