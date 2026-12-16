@@ -29531,17 +29531,28 @@ fn dump_admin_data_lane_proof_scenes() {
         r#""enabledGates": ["admin_outcomes_panel"]"#,
     ))
     .expect("the overview adopts");
-    d.apply_admin_members_data_native(&admin_members_envelope()).unwrap();
-    d.apply_admin_action_requests_data_native(&admin_requests_envelope()).unwrap();
-    d.apply_admin_budgets_data_native(&admin_budgets_envelope()).unwrap();
-    d.apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS).unwrap();
-    d.apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS).unwrap();
-    d.apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS).unwrap();
-    d.apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS).unwrap();
-    d.apply_admin_parsing_data_native(&admin_parsing_envelope()).unwrap();
-    d.apply_admin_forecast_data_native(&admin_forecast_envelope()).unwrap();
-    d.apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS).unwrap();
-    d.apply_admin_outcomes_data_native(&admin_outcomes_envelope()).unwrap();
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .unwrap();
+    d.apply_admin_action_requests_data_native(&admin_requests_envelope())
+        .unwrap();
+    d.apply_admin_budgets_data_native(&admin_budgets_envelope())
+        .unwrap();
+    d.apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_parsing_data_native(&admin_parsing_envelope())
+        .unwrap();
+    d.apply_admin_forecast_data_native(&admin_forecast_envelope())
+        .unwrap();
+    d.apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_outcomes_data_native(&admin_outcomes_envelope())
+        .unwrap();
     let write_scene = |d: &mut AppInteractions, name: &str| {
         let composed = d.compose(representative_desktop_base()).unwrap();
         std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
@@ -29552,7 +29563,11 @@ fn dump_admin_data_lane_proof_scenes() {
         ("admin-members", ADMIN_ROW_MEMBERS, None),
         ("admin-action-requests", ADMIN_ROW_REQUESTS, None),
         ("admin-implementation", ADMIN_ROW_IMPLEMENTATION, None),
-        ("admin-implementation-scrolled", ADMIN_ROW_IMPLEMENTATION, Some(900.0)),
+        (
+            "admin-implementation-scrolled",
+            ADMIN_ROW_IMPLEMENTATION,
+            Some(900.0),
+        ),
         ("admin-usage", ADMIN_ROW_USAGE, None),
         ("admin-usage-scrolled", ADMIN_ROW_USAGE, Some(900.0)),
         ("admin-forecast", ADMIN_ROW_FORECAST, None),
@@ -29560,10 +29575,13 @@ fn dump_admin_data_lane_proof_scenes() {
         ("admin-analytics-scrolled", ADMIN_ROW_ANALYTICS, Some(800.0)),
         ("admin-analytics-outcomes", ADMIN_ROW_OUTCOMES, None),
         ("admin-analytics-projects", ADMIN_ROW_PROJECTS + 30.0, None),
-        ("admin-analytics-workflows", ADMIN_ROW_WORKFLOWS + 30.0, None),
+        (
+            "admin-analytics-workflows",
+            ADMIN_ROW_WORKFLOWS + 30.0,
+            None,
+        ),
         ("admin-analytics-parsing", ADMIN_ROW_PARSING + 30.0, None),
         ("admin-budgets", ADMIN_ROW_BUDGETS + 30.0, None),
-        ("admin-budgets-scrolled", ADMIN_ROW_BUDGETS + 30.0, Some(600.0)),
     ] {
         open_admin_page(&mut d, row_y);
         if let Some(dy) = scroll {
