@@ -27427,3 +27427,156 @@ fn the_detail_slot_after_its_sessions_never_reaches_the_list_affordance() {
     assert_eq!(s["projectCreate"], Value::Null);
     assert_eq!(s["screen"], "project-detail");
 }
+
+// ── Projects capture-spec pass: the project row's context menu ──────────────
+// React's PinnableProjectRow opens a context menu carrying ONE item, the pin
+// toggle (PinMenuItem: "Pin", or "Unpin" once the project is pinned). The
+// shell's long-press (or right-click) is the context-menu gesture its other
+// rows already ride; the selection names the project and the direction, and
+// the bridge writes React's own pinItem / unpinItem payload.
+
+fn project_row_menu_labels(s: &Value) -> Vec<String> {
+    s["projectRowMenu"]["options"]
+        .as_array()
+        .map(|options| {
+            options
+                .iter()
+                .map(|o| o["label"].as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn project_row_menu_option_center(s: &Value, label: &str) -> (f64, f64) {
+    let option = s["projectRowMenu"]["options"]
+        .as_array()
+        .expect("the open card's options")
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option"))
+        .clone();
+    (
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+}
+fn pin_project_p1(d: &mut AppInteractions) {
+    let pins = r#"[{"itemType": "project", "itemId": "p-1", "name": "Reservoir retrofit", "updatedAt": "2026-12-14T03:14:00.000Z"}]"#;
+    d.apply_pins(pins.to_string());
+}
+#[test]
+fn a_long_press_on_a_project_row_offers_reacts_pin_toggle() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(outcome.last_action(), "project-row-menu-open");
+    let s = state(&mut d);
+    assert_eq!(s["projectRowMenu"]["projectId"], "p-2");
+    assert_eq!(project_row_menu_labels(&s), vec!["Pin"]);
+
+    // A pinned project's card offers Unpin (React's isPinned branch).
+    let mut d = projects_list_composed();
+    pin_project_p1(&mut d);
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["projectRowMenu"]["projectId"], "p-1");
+    assert_eq!(project_row_menu_labels(&s), vec!["Unpin"]);
+}
+#[test]
+fn selecting_the_pin_toggle_names_the_project_and_the_direction() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let (ox, oy) = project_row_menu_option_center(&s, "Pin");
+    let outcome = d.row_menu(ox, oy);
+    assert_eq!(outcome.last_action(), "project-row-menu-select:p-2:Pin");
+    assert_eq!(
+        state(&mut d)["projectRowMenu"],
+        Value::Null,
+        "the card closes on its selection"
+    );
+
+    // The tap path executes the option too (the card idiom's routing).
+    let mut d = projects_list_composed();
+    pin_project_p1(&mut d);
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let (ox, oy) = project_row_menu_option_center(&s, "Unpin");
+    let outcome = d.tap(ox, oy);
+    assert_eq!(outcome.last_action(), "project-row-menu-select:p-1:Unpin");
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+}
+#[test]
+fn a_press_off_the_card_closes_the_project_row_menu() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    let outcome = d.row_menu(1500.0, 900.0);
+    assert_eq!(outcome.last_action(), "project-row-menu-close");
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+
+    let mut d = projects_list_composed();
+    d.row_menu(x, y);
+    d.tap(1500.0, 900.0);
+    assert_eq!(
+        state(&mut d)["projectRowMenu"],
+        Value::Null,
+        "an outside tap dismisses the card"
+    );
+}
+#[test]
+fn only_painted_project_rows_open_the_project_row_menu() {
+    // The woven label band and the "+ New project" band are not project
+    // rows.
+    let mut d = projects_list_composed();
+    assert_eq!(d.row_menu(120.0, 352.0).executed(), 0);
+    let (x, y) = painted_projects_point(2);
+    assert_eq!(d.row_menu(x, y).executed(), 0);
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+
+    // The detail's session rows are not project rows.
+    let (mut d, base) = open_project_detail();
+    d.compose(base).expect("the mapped frame composes");
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+}
+#[test]
+fn the_project_row_menu_paints_the_card_idiom() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let (ox, oy) = project_row_menu_option_center(&s, "Pin");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Pin")
+        .expect("the Pin option paints");
+    let lx = label["x"].as_f64().unwrap();
+    let ly = label["y"].as_f64().unwrap();
+    assert!(
+        (lx - ox).abs() < 80.0 && (ly - oy).abs() < 20.0,
+        "the label paints inside its option band"
+    );
+    assert!(
+        nodes.iter().any(|n| {
+            n["type"] == "rounded_rect"
+                && n["color_rgba"] == serde_json::json!([255, 255, 255, 255])
+                && n["x"].as_f64().is_some_and(|bx| bx <= lx)
+                && n["y"].as_f64().is_some_and(|by| by <= ly)
+        }),
+        "the white card paints under the option"
+    );
+}
+#[test]
+fn leaving_the_projects_list_drops_the_project_row_menu() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+}

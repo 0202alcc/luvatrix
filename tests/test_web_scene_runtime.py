@@ -2387,6 +2387,33 @@ def test_data_bridge_redirects_the_created_project_to_its_detail():
     ), "the opened detail fetches its sessions"
 
 
+def test_data_bridge_writes_the_project_pin_toggle():
+    """Projects capture-spec pass: the project row menu's Pin / Unpin
+    selection writes React's own pin payload — pinItem / unpinItem with
+    {itemType: 'project', itemId, projectId: null} (a project pin lives in
+    the Home scope) through the invoker's generic invoke — then re-reads
+    the pins so the pinned-first sort repaints (grep gate over the shipped
+    source; the menu's contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "project-row-menu-select:" in bridge
+    ), "the project row menu's selection is observed"
+    lane = re.search(
+        r"project-row-menu-select:[\s\S]{0,1600}?refreshPins\(", bridge
+    )
+    assert lane, "the write re-reads the pins"
+    body = lane.group(0)
+    assert re.search(
+        r"invoke\(\s*pin\s*\?\s*\"pinItem\"\s*:\s*\"unpinItem\"", body
+    ), "the direction picks React's pinItem or unpinItem action"
+    assert re.search(
+        r"itemType:\s*\"project\"[\s\S]{0,120}?itemId[\s\S]{0,120}?projectId:\s*null",
+        body,
+    ), "the payload is React's Home-scope project pin ref"
+
+
 def test_data_bridge_carries_the_viewer_id_adoption():
     """Projects second pass: the attach lane adopts the viewer's user id
     through the invoker's getViewerId (React's auth context's userId —
