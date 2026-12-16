@@ -4414,6 +4414,43 @@ def test_data_bridge_codes_routes_match_reacts_url_flow():
     assert 'return query ? `/codes?${query}` : "/codes";' in body
 
 
+def test_interaction_glue_opens_the_codes_external_links_in_the_tap_gesture():
+    """Codes parity: the open-external lane. React's /codes external
+    anchors (the model-codes year badges, the documents' Link icons, the
+    agent view's document names) are ``<a target="_blank" rel="noopener
+    noreferrer">``; the wasm state publishes the tapped href as the
+    one-shot ``codes.openExternal`` ({seq, url}) and the interaction glue
+    performs React's navigation — ``open(url, "_blank",
+    "noopener,noreferrer")`` — inside the tap's own gesture (synchronously
+    in dispatchTap, before its first await: a deferred open meets the
+    popup blocker), deduped on the seq, http(s) hrefs only. The lane reads
+    published state and dials no wasm method (grep gate over the shipped
+    glue; the publishing taps are pinned by the wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"function openCodesExternalLink\(intent\) \{[\s\S]*?\n\}", glue)
+    assert match, "the glue carries the open-external lane"
+    lane = match.group(0)
+    assert re.search(
+        r'globalThis\.open\(\s*[\w.]+,\s*"_blank",\s*"noopener,noreferrer"\s*\)', lane
+    ), "the open is React's target=_blank with rel=noopener noreferrer"
+    assert '"https:"' in lane and '"http:"' in lane, "only http(s) hrefs open"
+    assert "interactions." not in lane, "the lane dials no wasm method"
+    dispatch = re.search(r"async function dispatchTap\(event\) \{[\s\S]*?\n  \}", glue)
+    assert dispatch, "the tap dispatch exists"
+    body = dispatch.group(0)
+    open_at = body.find("openCodesExternalLink(")
+    assert open_at >= 0, "the tap dispatch performs the open"
+    first_await = body.find("await ")
+    assert first_await < 0 or open_at < first_await, (
+        "the open runs inside the tap's gesture, before the dispatch's first await"
+    )
+    assert re.search(
+        r"codes\?\.openExternal[\s\S]{0,300}?\.seq !== codesExternalSeq", body
+    ), "the published seq dedupes the one-shot"
+
+
 def test_data_bridge_carries_the_misc_page_lanes():
     """Misc parity: the full-frame pages' lanes — the invoker's
     get*PageData scans feed the wasm state's apply_misc_page_data, each
