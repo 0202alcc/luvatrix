@@ -9242,11 +9242,12 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     let nodes = composed(&mut d, &base);
     // The welcome headline is REPLACED by the hero's headline (the same
     // donor, the same weave the greeting rides): base - welcome + ring +
-    // hero headline + button + icon + button label.
+    // hero headline + button + icon + button label + the StackIcon tile
+    // and its glyph.
     assert_eq!(
         nodes.len(),
-        at_rest.len() - 1 + 5,
-        "the hero (headline + React's button with its glyph) plus the pill's tap ring"
+        at_rest.len() - 1 + 7,
+        "the hero (the stack tile, headline + React's button with its glyph) plus the pill's tap ring"
     );
     let texts = node_texts(&nodes);
     assert!(
@@ -9262,7 +9263,7 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     d.apply_projects_page_data_native("[]", NOW_MS)
         .expect("an empty scan is a valid scan");
     let nodes = composed(&mut d, &base);
-    assert_eq!(nodes.len(), at_rest.len() - 1 + 5);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 7);
     let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
@@ -27952,7 +27953,11 @@ fn the_projects_filters_trigger_paints_reacts_funnel_glyph() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let dot = nodes
         .iter()
-        .find(|n| n["type"] == "circle" && n["radius"] == 3.0)
+        .find(|n| {
+            n["type"] == "circle"
+                && n["radius"] == 3.0
+                && num(n, "cy") == trigger[1] + trigger[3] / 2.0
+        })
         .expect("the active dot paints");
     assert!(
         num(dot, "cx") > trigger[0] + 34.0 + 13.0,
