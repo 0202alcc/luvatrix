@@ -28392,3 +28392,98 @@ fn the_admin_usage_page_paints_the_empty_states_and_rejects_malformed() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No usage events found"), "the last landing stays");
 }
+
+const ADMIN_ROW_PARSING: f64 = 582.0;
+
+/// The /admin/parsing page's scanned data: IndexingSpendPeriodFilter's
+/// props and the server-rendered Parse Spend Events table + pager.
+fn admin_parsing_envelope() -> String {
+    r#"{
+      "currentDateRange": {"from": "2026-11-14T03:20:00.000Z", "to": "2026-12-14T03:20:00.000Z"},
+      "currentPeriod": "30d",
+      "totalEventCount": 27,
+      "currentEventsPage": 1,
+      "totalEventPages": 2,
+      "events": [
+        {"id": "e1", "createdAt": "2026-12-10T09:05:00.000Z", "userName": "Ada Lovelace", "userEmail": "ada@acme.co", "fileName": "Drawings A-101.pdf", "pages": 1204, "costUsd": 12.04},
+        {"id": "e2", "createdAt": "2026-12-03T17:30:00.000Z", "userName": null, "userEmail": null, "fileName": null, "pages": 3, "costUsd": 0.03}
+      ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_parsing_page_paints_the_scanned_events() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PARSING);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_parsing_data_native(&admin_parsing_envelope())
+        .expect("the parsing page adopts");
+    assert_eq!(adopted, 2);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        // The breadcrumb header.
+        "Analytics",
+        "/",
+        "Parsing",
+        // IndexingSpendPeriodFilter.
+        "Nov 14 – Dec 14",
+        "1d",
+        "7d",
+        "30d",
+        "All",
+        // The card.
+        "Parse Spend Events",
+        "Individual parse spend events for this organization",
+        "Export CSV",
+        "Date",
+        "User",
+        "File",
+        "Pages",
+        "Cost",
+        "Dec 10, 9:05 AM",
+        "Ada Lovelace",
+        "ada@acme.co",
+        "Drawings A-101.pdf",
+        "1,204",
+        "$12.04",
+        "Dec 03, 5:30 PM",
+        "Unknown",
+        "Unknown file",
+        "$0.03",
+        // The pager.
+        "27 events total",
+        "1 / 2",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the parsing page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_parsing_page_paints_all_time_and_empty_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PARSING);
+    let all_time = r#"{"currentDateRange": null, "currentPeriod": "all", "totalEventCount": 0, "currentEventsPage": 1, "totalEventPages": 1, "events": []}"#;
+    d.apply_admin_parsing_data_native(all_time)
+        .expect("the empty all-time page adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "All time"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "No parse spend events found for this date range."));
+    assert!(!texts.iter().any(|t| t.ends_with("events total")), "no pager with zero events");
+    for malformed in ["{}", r#"{"events": []}"#, r#"{"events": {}, "totalEventCount": 1}"#] {
+        assert!(d.apply_admin_parsing_data_native(malformed).is_err(), "{malformed}");
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "All time"), "the last landing stays");
+}

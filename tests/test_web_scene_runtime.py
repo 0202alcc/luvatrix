@@ -2300,6 +2300,7 @@ ADMIN_DATA_LANES = [
         "apply_admin_analytics_data",
     ),
     ("usage", "fetchAdminUsageData", "getAdminUsagePageData", "apply_admin_usage_data"),
+    ("parsing", "fetchAdminParsingData", "getAdminParsingPageData", "apply_admin_parsing_data"),
 ]
 
 
