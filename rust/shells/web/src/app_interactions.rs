@@ -53115,21 +53115,10 @@ impl AppInteractions {
                         500,
                     ));
                 }
-                CapsItemKind::Tool {
-                    key,
-                    label,
-                    checked,
-                } => {
-                    if *key == "codeSearch" {
-                        nodes.push(SceneNode::Image {
-                            image_id: "icon-magnifying-glass".to_string(),
-                            x: rx + 8.0,
-                            y: ry + 10.0,
-                            width: 16.0,
-                            height: 16.0,
-                            z_index: z + 3,
-                        });
-                    }
+                CapsItemKind::Tool { label, checked, .. } => {
+                    // The Globe (Web Search) and the foreground MagnifyingGlass
+                    // (Codes Search) are the icon lane's: the label keeps its
+                    // slot after React's size-4 icon + gap-2.
                     nodes.push(left_text(
                         label,
                         rx + 32.0,
@@ -53305,14 +53294,8 @@ impl AppInteractions {
                 color_rgba: CAPS_BORDER,
                 z_index: z + 2,
             });
-            nodes.push(SceneNode::Image {
-                image_id: "icon-plus".to_string(),
-                x: fx + 8.0,
-                y: fy + 10.0,
-                width: 16.0,
-                height: 16.0,
-                z_index: z + 3,
-            });
+            // The foreground PlusIcon is the icon lane's (the register's
+            // icon-plus is white): the label keeps React's slot.
             nodes.push(left_text(
                 "Add MCP",
                 fx + 32.0,
