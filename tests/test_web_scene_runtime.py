@@ -5157,3 +5157,65 @@ def test_model_proof_reports_environment_gaps_instead_of_claiming_a_pass():
     for gap in gaps:
         assert isinstance(gap, str) and gap.strip()
         assert "not installed" in gap, f"a gap names what is missing: {gap}"
+
+
+def test_data_bridge_carries_the_welcome_step_lane():
+    """PG-01 (the #463 boundary item): React's `/welcome/[step]` stepper.
+    The lane scans the page through the invoker's getWelcomeStepPageData
+    and feeds the wasm state's apply_misc_page_data with the
+    ``welcome-step`` screen key; the soft-degrade contract holds (a
+    missing invoker skips, it never throws), and the welcome card's
+    Continue hands the step to the stepper dial instead of the onboarding
+    hub."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "export async function fetchWelcomeStepPageData" in bridge, (
+        "the stepper's scan lane is exported"
+    )
+    assert "getWelcomeStepPageData" in bridge, (
+        "the lane dials the invoker's stepper scan"
+    )
+    assert '"welcome-step"' in bridge, (
+        "the lane adopts under the stepper's own screen key"
+    )
+    assert re.search(
+        r"if\s*\(!actions\?\.getWelcomeStepPageData\)", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+
+    # The hand-off regression (the merged welcome card dialed the
+    # onboarding hub with a step index the dial never took): Continue
+    # must publish the step id to the stepper's own dial.
+    assert "open_welcome_step" in bridge, (
+        "the welcome card's Continue opens the stepper, not the hub"
+    )
+    assert not re.search(
+        r"open_onboarding_screen\(\s*route", bridge
+    ), "the numeric hub hand-off is gone"
+
+
+def test_bridge_dials_live_in_the_wasm_bindgen_impl_welcome_step_lane():
+    """The seam gate for the stepper lane (the misc lane's slice shape):
+    every method the stepper's lanes dial on ``interactions.`` must be
+    exported by the generated wasm glue. A dial that sits in a plain impl
+    block throws (swallowed) in the browser while every native test stays
+    green — the exact wound class #463's seam fix closed."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    section = bridge[bridge.index("// ── Misc parity: the welcome stepper"):]
+    dialed = sorted(set(re.findall(r"interactions\.(\w+)\??\.?\(", section)))
+    assert dialed, "the stepper lanes dial the interactions surface"
+    assert "apply_misc_page_data" in dialed, "the scan dials the adopt"
+    assert "open_welcome_step" in dialed, "the hand-off dials the stepper open"
+    assert "ack_welcome_step_complete" in dialed, "the completing ack dials"
+
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    span = _wasm_bindgen_impl_span(src)
+    missing = [name for name in dialed if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, (
+        "the stepper lanes dial methods the generated glue never exports "
+        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
