@@ -11996,12 +11996,12 @@ impl AppInteractions {
 
     fn share_footer_rects(&self) -> (Rect, Rect) {
         let (dx, _, dw, _) = self.share_dialog_box();
-        let (_, _, _, trigger_bottom) = self.share_dialog_trigger_rect();
+        let (_, trigger_y, _, trigger_h) = self.share_dialog_trigger_rect();
         let footer_y = if self.share_notice_shown() {
-            let (_, _, _, notice_bottom) = self.share_notice_rect();
-            notice_bottom + 12.0
+            let (_, notice_y, _, notice_h) = self.share_notice_rect();
+            notice_y + notice_h + 12.0
         } else {
-            trigger_bottom + 16.0
+            trigger_y + trigger_h + 16.0
         };
         (
             (dx + 24.0, footer_y, 110.0, 36.0),
