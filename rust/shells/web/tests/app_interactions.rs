@@ -29250,6 +29250,51 @@ fn every_admin_page_lane_leaves_the_at_rest_frame_untouched() {
 // card's QuestionIcon. The glyphs ride the shell's own admin ink — muted
 // rows, the primary ink on the active row (the stand-ins' rule).
 
+// ── The Phosphor icon lane: the shell chrome's remaining stand-ins ──────────
+// The icon lane (#447) is the project-wide glyph source: React's own
+// Phosphor sources (@phosphor-icons/core 2.1.1, regular weight unless React
+// passes a weight) captured as vector assets with the ink baked per use.
+// These slices swap the chrome's documented stand-ins — label-only
+// interims, outlined circles, text glyphs — for the real glyph nodes at
+// React's geometry. Every painted icon id must be declared: the boot only
+// registers declared ids, and an undeclared one drops from the wire.
+
+fn icon_nodes<'a>(nodes: &'a [Value], id: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == id)
+        .collect()
+}
+fn icon_node_of<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == id)
+        .unwrap_or_else(|| panic!("the {id} glyph paints"))
+}
+fn text_node_of<'a>(nodes: &'a [Value], text: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == text)
+        .unwrap_or_else(|| panic!("the {text:?} text paints"))
+}
+fn assert_icons_declared(d: &AppInteractions, nodes: &[Value]) {
+    let declared = d.overlay_image_ids();
+    for node in nodes.iter().filter(|n| n["type"] == "image") {
+        let id = node["image_id"].as_str().unwrap_or("");
+        if id.starts_with("icon-") {
+            assert!(
+                declared.contains(&id.to_string()),
+                "{id} paints but the boot never registers it: {declared:?}"
+            );
+        }
+    }
+}
+fn num(node: &Value, key: &str) -> f64 {
+    node[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{key} on {node}"))
+}
+
 const ADMIN_NAV_GLYPHS: &[(&str, &str)] = &[
     ("Overview", "squares-four"),
     ("Settings", "gear"),
@@ -29274,10 +29319,7 @@ fn admin_nav_label<'a>(nodes: &'a [Value], label: &str) -> &'a Value {
     nodes
         .iter()
         .find(|n| {
-            n["type"] == "text"
-                && n["text"] == label
-                && num(n, "x") > 280.0
-                && num(n, "x") < 512.0
+            n["type"] == "text" && n["text"] == label && num(n, "x") > 280.0 && num(n, "x") < 512.0
         })
         .unwrap_or_else(|| panic!("the {label} nav row paints"))
 }
@@ -29295,7 +29337,11 @@ fn the_admin_nav_rows_paint_reacts_phosphor_glyphs() {
     open_admin_overview(&mut d);
     let nodes = composed(&mut d, &representative_desktop_base());
     for (label, glyph) in ADMIN_NAV_GLYPHS {
-        let ink = if *label == "Overview" { "primary" } else { "muted" };
+        let ink = if *label == "Overview" {
+            "primary"
+        } else {
+            "muted"
+        };
         let id = format!("icon-{glyph}-{ink}");
         let text = admin_nav_label(&nodes, label);
         let icon = icon_nodes(&nodes, &id)
@@ -29344,7 +29390,10 @@ fn the_admin_chrome_paints_reacts_carets_bell_and_dismiss() {
     }
     let title = text_node_of(&nodes, "Admin settings");
     let back = icon_node_of(&nodes, "icon-caret-left");
-    assert!(num(back, "x") < num(title, "x"), "the back caret leads the title");
+    assert!(
+        num(back, "x") < num(title, "x"),
+        "the back caret leads the title"
+    );
     let analytics = admin_nav_label(&nodes, "Analytics");
     let caret = nodes
         .iter()
@@ -29366,9 +29415,9 @@ fn the_admin_chrome_paints_reacts_carets_bell_and_dismiss() {
     assert_eq!(num(bell, "x") + 8.0, num(well, "cx"));
     assert_eq!(num(bell, "y") + 8.0, num(well, "cy"));
     assert!(
-        !nodes
-            .iter()
-            .any(|n| n["type"] == "circle" && n["radius"] == 5.0 && num(n, "cx") == num(well, "cx")),
+        !nodes.iter().any(|n| n["type"] == "circle"
+            && n["radius"] == 5.0
+            && num(n, "cx") == num(well, "cx")),
         "the glyph dot stand-in leaves"
     );
     let dismiss = icon_node_of(&nodes, "icon-x-muted");
@@ -29416,7 +29465,10 @@ fn the_admin_settings_tabs_and_developer_key_paint_reacts_glyphs() {
     let nodes = composed(&mut d, &representative_desktop_base());
     let users = text_node_of(&nodes, "Active users");
     let question = icon_node_of(&nodes, "icon-question-muted");
-    assert!(num(question, "x") > num(users, "x"), "the help glyph trails the title");
+    assert!(
+        num(question, "x") > num(users, "x"),
+        "the help glyph trails the title"
+    );
     assert!(!node_texts(&nodes).iter().any(|t| t == "?"));
 
     assert_eq!(d.tap(380.0, 134.0).last_action(), "admin-nav:settings");
@@ -29444,6 +29496,10 @@ fn the_admin_settings_tabs_and_developer_key_paint_reacts_glyphs() {
     assert_eq!(d.tap(380.0, 358.0).last_action(), "admin-nav:developer");
     let nodes = composed(&mut d, &representative_desktop_base());
     let key = icon_node_of(&nodes, "icon-key-muted");
-    assert_eq!((num(key, "x"), num(key, "y")), (1208.0, 308.0), "centered in the size-9 well");
+    assert_eq!(
+        (num(key, "x"), num(key, "y")),
+        (1208.0, 308.0),
+        "centered in the size-9 well"
+    );
     assert_icons_declared(&d, &nodes);
 }
