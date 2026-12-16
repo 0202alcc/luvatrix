@@ -40,41 +40,30 @@ SAMPLE_DXF = STANDALONE_DIR / "samples" / "plan.dxf"
 RESULT_MARKER = "luvatrix-viewer-proof-result"
 ERROR_MARKER = "luvatrix-viewer-proof-error"
 
-# The proof driver page: imports the SHIPPED standalone boot module (the
-# same bootViewer the page runs), auto-opens the bundled sample drawing,
-# draws a markup over the sheet the Notability way, and captures the
-# canvas. The shipped viewer.html itself stays proof-free; the driver is
-# the proof's own page over the same code.
+# The capture assertions both proof pages share, emitted into each page so
+# the two lanes cannot drift: the D6 bar is that webgpu and webgl2 paint the
+# SAME pixels, which is only a real claim if both pages assert them the same
+# way. A copy per page would let one lane's threshold and fingerprinting
+# change without the other, and the parity comparison would quietly stop
+# meaning anything.
 #
-# Every tap comes from the pane's PUBLISHED geometry (the state's
-# ``pdf.layout``), never from literals: the viewer frame is 1280x800 and a
-# desktop literal would miss the pane entirely. Every capture is asserted
-# (non-blank over the pane, and distinct from its siblings) so a blank
-# pane or an unpainted markup fails the run instead of passing quietly.
-_DRIVER_PAGE = """<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>luvatrix 2d viewer proof</title>
-<style>html, body { margin: 0; background: #f1f1ea; } #stage { display: block; }</style>
-</head>
-<body>
-<canvas id="stage" width="1280" height="800"></canvas>
-<div id="notice" hidden></div>
-<input id="file-input" type="file" accept=".pdf,.dxf" hidden>
-<pre id="{result_marker}" style="display:none"></pre>
-<pre id="{error_marker}" style="display:none"></pre>
-<script type="module">
-globalThis.__luvatrixViewerBootManual = true;
-const { bootViewer } = await import("./luvatrix-viewer-main.js");
-
+# ``failure`` throws rather than warns — a blank pane or an unpainted markup
+# must fail the run. ``paneLayout`` reads the pane's PUBLISHED geometry (the
+# state's ``pdf.layout``), never literals: a desktop literal would miss the
+# viewer frame entirely. ``inkFraction`` is the share of pixels differing from
+# the region's modal colour (a blank surface is one flat colour), and
+# ``fingerprint`` is an FNV-1a over the region's bytes, so two byte-identical
+# captures are caught as "the paint changed nothing".
+_CAPTURE_HELPERS = """
 const failure = (message) => {
   throw new Error(`capture assertion failed: ${message}`);
 };
 
-// The pane's published geometry: the pane is open (a DXF adopted) and
-// publishes its panel, thumbnails toggle, and current sheet box. A
-// driver with no published geometry has nothing honest to tap.
-function paneLayout(app) {
-  const state = JSON.parse(app.interactions.ui_state_json());
+// The pane's published geometry: the pane is open (a drawing adopted) and
+// publishes its panel, thumbnails toggle, and current sheet box. A driver
+// with no published geometry has nothing honest to tap.
+function paneLayout(interactions) {
+  const state = JSON.parse(interactions.ui_state_json());
   const layout = state.pdf && state.pdf.layout;
   if (!layout) failure("the open pane published no layout to tap");
   return layout;
@@ -115,7 +104,35 @@ function fingerprint(ctx, rect) {
   }
   return hash.toString(16).padStart(8, "0");
 }
+"""
 
+# The proof driver page: imports the SHIPPED standalone boot module (the
+# same bootViewer the page runs), auto-opens the bundled sample drawing,
+# draws a markup over the sheet the Notability way, and captures the
+# canvas. The shipped viewer.html itself stays proof-free; the driver is
+# the proof's own page over the same code.
+#
+# Every tap comes from the pane's PUBLISHED geometry (the state's
+# ``pdf.layout``), never from literals: the viewer frame is 1280x800 and a
+# desktop literal would miss the pane entirely. Every capture is asserted
+# (non-blank over the pane, and distinct from its siblings) so a blank
+# pane or an unpainted markup fails the run instead of passing quietly.
+_DRIVER_PAGE = """<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>luvatrix 2d viewer proof</title>
+<style>html, body { margin: 0; background: #f1f1ea; } #stage { display: block; }</style>
+</head>
+<body>
+<canvas id="stage" width="1280" height="800"></canvas>
+<div id="notice" hidden></div>
+<input id="file-input" type="file" accept=".pdf,.dxf" hidden>
+<pre id="{result_marker}" style="display:none"></pre>
+<pre id="{error_marker}" style="display:none"></pre>
+<script type="module">
+globalThis.__luvatrixViewerBootManual = true;
+const { bootViewer } = await import("./luvatrix-viewer-main.js");
+
+{capture_helpers}
 async function main() {
   const progress = (label) => {
     document.getElementById("{error_marker}").textContent =
@@ -139,7 +156,7 @@ async function main() {
   progress("document opened");
   const canvas = document.getElementById("stage");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  let pane = paneLayout(app);
+  let pane = paneLayout(app.interactions);
   const shots = [];
   const capture = async (label, minInk) => {
     const ink = inkFraction(ctx, pane.panel);
@@ -170,11 +187,11 @@ async function main() {
   const toggle = pane.thumbsToggle;
   interactions.tap(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
   await app.presentComposed();
-  pane = paneLayout(app);
+  pane = paneLayout(app.interactions);
   await capture("standalone-dxf-thumbs", 0.01);
   interactions.tap(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
   await app.presentComposed();
-  pane = paneLayout(app);
+  pane = paneLayout(app.interactions);
   const sheet = pane.sheetBox;
   if (!sheet) failure("the open pane published no sheet box to draw in");
   interactions.pdf_tool("rectangle");
@@ -229,10 +246,7 @@ import { attachAppInteractions } from "./runtime/luvatrix-app-interactions.js";
 const RESULT_MARKER = "{result_marker}";
 const ERROR_MARKER = "{error_marker}";
 
-const failure = (message) => {
-  throw new Error(`capture assertion failed: ${message}`);
-};
-
+{capture_helpers}
 // The frame the scene actually declares. The specs are the window, the
 // compiled desktop, and the phone (the app's three lanes); an unknown
 // size is a proof bug, not something to guess at.
@@ -241,49 +255,6 @@ function frameFor(width, height) {
   if (width === 390 && height === 844) return "mobile";
   if (width === 1280 && height === 800) return "viewer";
   throw new Error(`no app frame matches the scene's ${width}x${height}`);
-}
-
-function paneLayout(interactions) {
-  const state = JSON.parse(interactions.ui_state_json());
-  const layout = state.pdf && state.pdf.layout;
-  if (!layout) failure("the open pane published no layout to tap");
-  return layout;
-}
-
-// The ink fraction: the share of pixels inside the rect that differ from
-// the rect's own modal colour. A blank surface is one flat colour, so a
-// real paint (the sheet card, its strokes, the pane chrome) is the only
-// way this rises.
-function inkFraction(ctx, rect) {
-  const { data } = ctx.getImageData(
-    Math.round(rect.x), Math.round(rect.y),
-    Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)),
-  );
-  const counts = new Map();
-  let total = 0;
-  for (let i = 0; i < data.length; i += 4) {
-    const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
-    counts.set(key, (counts.get(key) || 0) + 1);
-    total += 1;
-  }
-  let modal = 0;
-  for (const count of counts.values()) modal = Math.max(modal, count);
-  return total === 0 ? 0 : (total - modal) / total;
-}
-
-// The capture fingerprint: an FNV-1a over the rect's bytes. Two
-// byte-identical captures mean the second paint changed nothing.
-function fingerprint(ctx, rect) {
-  const { data } = ctx.getImageData(
-    Math.round(rect.x), Math.round(rect.y),
-    Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)),
-  );
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < data.length; i += 1) {
-    hash ^= data[i];
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
 }
 
 async function main() {
@@ -534,18 +505,26 @@ def _serve(serve_dir: Path, port: int | None) -> tuple[int, subprocess.Popen]:
     raise RuntimeError("the standalone viewer's static server did not come up")
 
 
+def _render_proof_page(template: str) -> str:
+    """Fill a proof page: the shared capture helpers, then the markers."""
+    return (
+        template.replace("{capture_helpers}", _CAPTURE_HELPERS)
+        .replace("{result_marker}", RESULT_MARKER)
+        .replace("{error_marker}", ERROR_MARKER)
+    )
+
+
 def _run_proof(serve_dir: Path, out_dir: Path, port: int) -> int:
     import web_scene_gate as gate
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    page = _DRIVER_PAGE.replace("{result_marker}", RESULT_MARKER).replace(
-        "{error_marker}", ERROR_MARKER
-    )
-    (serve_dir / "viewer-proof.html").write_text(page, encoding="utf-8")
-    app_page = _APP_DRIVER_PAGE.replace("{result_marker}", RESULT_MARKER).replace(
-        "{error_marker}", ERROR_MARKER
-    )
-    (serve_dir / "app-dxf-proof.html").write_text(app_page, encoding="utf-8")
+    for template, name in (
+        (_DRIVER_PAGE, "viewer-proof.html"),
+        (_APP_DRIVER_PAGE, "app-dxf-proof.html"),
+    ):
+        (serve_dir / name).write_text(
+            _render_proof_page(template), encoding="utf-8"
+        )
     status = 0
     # The D6 parity bar: the standalone boot walks webgpu then webgl2, so
     # the proof asks Chrome for each lane in turn and records which one

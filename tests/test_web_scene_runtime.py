@@ -4323,6 +4323,69 @@ def test_the_2d_viewer_proofs_fail_on_a_blank_or_duplicate_capture():
     )
 
 
+def test_the_2d_viewer_proof_pages_share_one_copy_of_the_capture_assertions():
+    """The D6 parity bar is that webgpu and webgl2 paint the SAME pixels,
+    which only means something if both proof pages assert them the same
+    way. Each page carried its own copy of the four capture helpers, so a
+    threshold or fingerprint change to one left the other asserting
+    differently and the parity comparison quietly stopped proving parity.
+
+    One shared source, emitted into both pages: each helper is defined
+    exactly once in the tool, and the text each page receives is
+    byte-identical.
+    """
+    import importlib.util
+
+    source = (ROOT / "tools" / "serve_2d_viewer_standalone.py").read_text(encoding="utf-8")
+    for helper in (
+        "const failure = (message)",
+        "function paneLayout(",
+        "function inkFraction(",
+        "function fingerprint(",
+    ):
+        assert source.count(helper) == 1, (
+            f"{helper!r} must have exactly one definition in the tool, "
+            f"found {source.count(helper)}"
+        )
+
+    spec = importlib.util.spec_from_file_location(
+        "serve_2d_viewer_standalone_helpers",
+        ROOT / "tools" / "serve_2d_viewer_standalone.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    pages = {
+        name: module._render_proof_page(template)
+        for name, template in (
+            ("viewer-proof.html", module._DRIVER_PAGE),
+            ("app-dxf-proof.html", module._APP_DRIVER_PAGE),
+        )
+    }
+    for name, page in pages.items():
+        assert "{capture_helpers}" not in page, (
+            f"{name} still carries the unrendered helper placeholder"
+        )
+        for helper in (
+            "const failure = (message)",
+            "function paneLayout(",
+            "function inkFraction(",
+            "function fingerprint(",
+        ):
+            assert page.count(helper) == 1, (
+                f"{name} must receive exactly one copy of {helper!r}, "
+                f"found {page.count(helper)}"
+            )
+        # The emitted block is the shared source verbatim, not a paraphrase.
+        assert module._CAPTURE_HELPERS.strip() in page, (
+            f"{name} must carry the shared capture assertions verbatim"
+        )
+    assert (
+        module._CAPTURE_HELPERS.strip() in pages["viewer-proof.html"]
+        and module._CAPTURE_HELPERS.strip() in pages["app-dxf-proof.html"]
+    ), "both lanes assert through the same helper text"
+
+
 def test_data_bridge_carries_the_dxf_2d_viewer_lane():
     """The 2D viewer's DXF lane (Alec's Dec 16 direction: one 2D viewer
     for PDF and DXF): the pdfRequest observer's file-info resolution
