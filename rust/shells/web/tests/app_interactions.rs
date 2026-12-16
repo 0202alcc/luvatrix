@@ -27393,7 +27393,10 @@ fn add_files_offers_folder_upload_second_once_the_runtime_can_run_it() {
     assert!(state(&mut d)["uploadMenu"].is_null());
 
     assert!(d.set_folder_upload_capable(true));
-    assert!(!d.set_folder_upload_capable(true), "the report is idempotent");
+    assert!(
+        !d.set_folder_upload_capable(true),
+        "the report is idempotent"
+    );
     assert_eq!(d.tap(340.0, 120.0).last_action(), "upload-menu-open");
     assert_eq!(
         upload_menu_labels(&mut d),
@@ -27459,7 +27462,11 @@ fn folder_upload_opens_reacts_dialog_with_its_copy_and_a_disabled_upload() {
         assert!(texts.iter().any(|t| t == copy), "{copy:?} paints: {texts:?}");
     }
     let (ux, uy) = rect_center(&dialog["upload"]);
-    assert_eq!(d.tap(ux, uy).executed(), 0, "Upload is disabled with no folders");
+    assert_eq!(
+        d.tap(ux, uy).executed(),
+        0,
+        "Upload is disabled with no folders"
+    );
     assert!(state(&mut d)["folderUploadCommitted"].is_null());
     assert_eq!(folder_upload(&mut d)["open"], true);
 }
@@ -27501,8 +27508,18 @@ fn the_zone_opens_the_folder_picker_and_picked_files_group_by_top_level_folder()
         .expect("the pick adopts");
     assert_eq!(folder_upload(&mut d)["groups"][2]["items"], 1);
     let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
-    for copy in ["Plans", "2 items", "Specs", "1 item", "Notes", "Upload (4 files)"] {
-        assert!(texts.iter().any(|t| t == copy), "{copy:?} paints: {texts:?}");
+    for copy in [
+        "Plans",
+        "2 items",
+        "Specs",
+        "1 item",
+        "Notes",
+        "Upload (4 files)",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "{copy:?} paints: {texts:?}"
+        );
     }
 }
 
@@ -27512,13 +27529,22 @@ fn dropped_folders_keep_their_files_and_carry_empty_subfolders() {
     register_test_font(&mut d);
     open_search_folder_dialog(&mut d);
     let (zx, zy) = rect_center(&folder_upload(&mut d)["dropZone"]);
-    assert!(d.folder_upload_drag(zx, zy, true), "a file drag over the zone lights it");
+    assert!(
+        d.folder_upload_drag(zx, zy, true),
+        "a file drag over the zone lights it"
+    );
     assert_eq!(folder_upload(&mut d)["dragOver"], true);
     let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
     assert!(texts.iter().any(|t| t == "Drop folders here"), "{texts:?}");
     assert!(!texts.iter().any(|t| t == "Drag one or more folders here"));
-    assert!(!d.folder_upload_drag(zx, zy, true), "hovering changes nothing");
-    assert!(d.folder_upload_drag(5.0, 5.0, true), "leaving the zone clears it");
+    assert!(
+        !d.folder_upload_drag(zx, zy, true),
+        "hovering changes nothing"
+    );
+    assert!(
+        d.folder_upload_drag(5.0, 5.0, true),
+        "leaving the zone clears it"
+    );
     assert!(
         !d.folder_upload_drag(zx, zy, false),
         "a drag carrying no files never lights the zone (React's types check)"
@@ -27529,7 +27555,10 @@ fn dropped_folders_keep_their_files_and_carry_empty_subfolders() {
     assert_eq!(folder_upload(&mut d)["dragOver"], false);
 
     d.folder_upload_drag(zx, zy, true);
-    assert!(!d.folder_upload_drop(5.0, 5.0), "a drop off the zone is not the dialog's");
+    assert!(
+        !d.folder_upload_drop(5.0, 5.0),
+        "a drop off the zone is not the dialog's"
+    );
     assert!(d.folder_upload_drop(zx, zy));
     assert_eq!(folder_upload(&mut d)["dragOver"], false);
     // React's handleDrop keeps folder files only; empty dirs ride along.
@@ -27552,7 +27581,8 @@ fn dropped_folders_keep_their_files_and_carry_empty_subfolders() {
     assert_eq!(dialog["totalFiles"], 1);
     assert_eq!(dialog["totalEmptyFolders"], 2);
     assert_eq!(dialog["uploadLabel"], "Upload (1 file, 2 empty folders)");
-    let loose_only = json!({"batch": 8, "source": "drop", "files": ["a.txt"], "emptyFolderPaths": []});
+    let loose_only =
+        json!({"batch": 8, "source": "drop", "files": ["a.txt"], "emptyFolderPaths": []});
     assert_eq!(
         d.add_folder_upload_entries_native(&loose_only.to_string())
             .expect("well-formed"),
@@ -27570,7 +27600,10 @@ fn removing_a_folder_and_cancel_follow_reacts_dialog_and_restore_the_frame() {
     d.set_folder_upload_capable(true);
     let before = d.compose(mapped_desktop_base()).expect("compose runs");
     d.tap(340.0, 120.0);
-    assert_eq!(tap_upload_menu_option(&mut d, "Folder upload"), "folder-upload-open");
+    assert_eq!(
+        tap_upload_menu_option(&mut d, "Folder upload"),
+        "folder-upload-open"
+    );
     d.add_folder_upload_entries_native(&picked(1, &["Plans/a.pdf"]))
         .unwrap();
     d.add_folder_upload_entries_native(&picked(2, &["Specs/b.pdf"]))
@@ -27695,7 +27728,11 @@ fn malformed_folder_entries_adopt_nothing() {
             d.add_folder_upload_entries_native(bad).is_err(),
             "{bad} errors"
         );
-        assert_eq!(folder_group_names(&mut d), vec!["Plans"], "{bad} adopts nothing");
+        assert_eq!(
+            folder_group_names(&mut d),
+            vec!["Plans"],
+            "{bad} adopts nothing"
+        );
     }
     assert!(d.close_folder_upload());
     assert_eq!(
@@ -27741,12 +27778,18 @@ fn the_folder_dialog_is_modal_and_leaves_with_its_destination() {
     let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
     assert!(!texts.iter().any(|t| t == "Upload Folders"), "{texts:?}");
     assert!(d.open_search_screen("site".to_string()));
-    assert!(folder_upload(&mut d).is_null(), "React unmounted it with the page");
+    assert!(
+        folder_upload(&mut d).is_null(),
+        "React unmounted it with the page"
+    );
 
     let mut drive = desktop();
     register_test_font(&mut drive);
     open_drive_folder_dialog(&mut drive);
-    assert!(drive.open_search_screen("site".to_string()));
+    assert!(
+        drive.open_onboarding_screen(),
+        "React navigates away from /drive"
+    );
     assert!(folder_upload(&mut drive).is_null());
 }
 

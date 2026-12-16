@@ -51744,7 +51744,9 @@ fn parse_folder_paths(
                 .as_str()
                 .ok_or_else(|| format!("folder entries' {field} holds a non-string"))?;
             if !valid_relative_path(path) {
-                return Err(format!("folder entries' {field} holds an invalid path {path:?}"));
+                return Err(format!(
+                    "folder entries' {field} holds an invalid path {path:?}"
+                ));
             }
             Ok(path.to_string())
         })
@@ -52283,7 +52285,8 @@ impl AppInteractions {
             _ => return Err("folder entries carry no known source".to_string()),
         };
         let files = parse_folder_paths(entries.get("files"), "files", true)?;
-        let empty_paths = parse_folder_paths(entries.get("emptyFolderPaths"), "emptyFolderPaths", false)?;
+        let empty_paths =
+            parse_folder_paths(entries.get("emptyFolderPaths"), "emptyFolderPaths", false)?;
         let Some(dialog) = self.folder_upload.as_mut() else {
             return Ok(0);
         };
@@ -52415,7 +52418,17 @@ impl AppInteractions {
             spread: -1.0,
             z_index: z,
         });
-        nodes.push(rounded(x, y, w, h, 12.0, COLOR_WHITE, COLOR_PAGE_BORDER, 1.0, z + 1));
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            1.0,
+            z + 1,
+        ));
         for (label, (ox, oy, _, _)) in self.upload_menu_option_rects() {
             nodes.push(upload_text(
                 &label,
@@ -52433,7 +52446,11 @@ impl AppInteractions {
     /// React's FolderUploadDialog over its DialogOverlay. UploadSimpleIcon
     /// and SpinnerIcon are the icon lane's (not yet registered): their
     /// slots stay empty in the interim; FolderIcon and XIcon paint.
-    fn paint_folder_upload_dialog(&mut self, nodes: &mut Vec<SceneNode>, layout: &FolderUploadLayout) {
+    fn paint_folder_upload_dialog(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        layout: &FolderUploadLayout,
+    ) {
         let Some(dialog) = self.folder_upload.clone() else {
             return;
         };
@@ -52460,7 +52477,17 @@ impl AppInteractions {
             spread: -3.0,
             z_index: z + 1,
         });
-        nodes.push(rounded(dx, dy, dw, dh, 20.0, COLOR_PAGE_BG, COLOR_PAGE_BORDER, 1.0, z + 2));
+        nodes.push(rounded(
+            dx,
+            dy,
+            dw,
+            dh,
+            20.0,
+            COLOR_PAGE_BG,
+            COLOR_PAGE_BORDER,
+            1.0,
+            z + 2,
+        ));
         nodes.push(icon_node("icon-x", layout.close, z + 3));
         nodes.push(upload_text(
             FOLDER_DIALOG_TITLE,
@@ -52488,7 +52515,17 @@ impl AppInteractions {
         nodes.push(description);
 
         if let Some((lx, ly, lw, lh)) = layout.list {
-            nodes.push(rounded(lx, ly, lw, lh, 10.0, Rgba::TRANSPARENT, COLOR_PAGE_BORDER, 1.0, z + 3));
+            nodes.push(rounded(
+                lx,
+                ly,
+                lw,
+                lh,
+                10.0,
+                Rgba::TRANSPARENT,
+                COLOR_PAGE_BORDER,
+                1.0,
+                z + 3,
+            ));
             for row in &layout.rows {
                 let group = &dialog.groups[row.index];
                 let (rx, ry, rw, rh) = row.row;
@@ -52502,7 +52539,11 @@ impl AppInteractions {
                         z_index: z + 3,
                     });
                 }
-                nodes.push(icon_node("icon-folder", (rx + 12.0, ry + 14.0, 16.0, 16.0), z + 4));
+                nodes.push(icon_node(
+                    "icon-folder",
+                    (rx + 12.0, ry + 14.0, 16.0, 16.0),
+                    z + 4,
+                ));
                 let items_label =
                     folder_items_label(group.files.len() + group.empty_subfolder_paths.len());
                 let label_w = self.measure_width_at(&items_label, 14.0);
@@ -52560,7 +52601,17 @@ impl AppInteractions {
         } else {
             (COLOR_DISABLED_FILL, COLOR_DISABLED_TEXT)
         };
-        nodes.push(rounded(ux, uy, uw, uh, 8.0, fill, Rgba::TRANSPARENT, 0.0, z + 3));
+        nodes.push(rounded(
+            ux,
+            uy,
+            uw,
+            uh,
+            8.0,
+            fill,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 3,
+        ));
         let label = folder_upload_label(&dialog);
         let lead = if dialog.uploading { 24.0 } else { 0.0 };
         nodes.push(with_weight(
@@ -52572,7 +52623,13 @@ impl AppInteractions {
     /// React's drop zone: the dashed rounded card (border-2), the folder
     /// glyph and its two lines at rest, the primary-tinted Drop folders
     /// here while a file drag hovers.
-    fn paint_folder_zone(&mut self, nodes: &mut Vec<SceneNode>, zone: UploadRect, drag_over: bool, z: i64) {
+    fn paint_folder_zone(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        zone: UploadRect,
+        drag_over: bool,
+        z: i64,
+    ) {
         let (zx, zy, zw, zh) = zone;
         let (fill, border, gap_fill, ink) = if drag_over {
             (
