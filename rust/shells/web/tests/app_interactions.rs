@@ -28599,3 +28599,195 @@ fn the_admin_forecast_page_paints_the_empty_copy_and_rejects_malformed() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t.starts_with("No per-user usage recorded yet")), "the last landing stays");
 }
+
+const ADMIN_ROW_IMPLEMENTATION: f64 = 328.0;
+
+/// The /admin/implementation page's scanned data: the target and health
+/// cards' props, the template banner's additions, the rollout calendar's
+/// rows, and the server-rendered overview cards (needs attention, stages,
+/// wins, cohorts at risk).
+fn admin_implementation_envelope() -> String {
+    r#"{
+      "target": {"targetDate": "2027-03-31", "daysLeft": 107, "done": 12, "total": 40},
+      "health": {"health": "YELLOW", "overridden": false, "note": "Waiting on SSO approval.", "overdueCount": 2, "blockedCount": 1, "dueSoonCount": 5},
+      "templateUpdate": {"additions": [{"key": "k1", "title": "Schedule an admin training"}], "templateVersion": 7},
+      "timeline": {
+        "rows": [
+          {"label": "Kickoff", "end": "4/4", "left": 0, "width": 20, "fill": 100, "tone": "success"},
+          {"label": "Connect", "end": "3/8", "left": 15, "width": 35, "fill": 37.5, "tone": "danger"}
+        ],
+        "ticks": [{"day": "2026-11-01", "label": "Nov", "fraction": 0.1}, {"day": "2026-12-01", "label": "Dec", "fraction": 0.4}],
+        "todayFraction": 0.45,
+        "targetFraction": 0.9
+      },
+      "attention": [
+        {"title": "Connect SharePoint", "blocked": true, "owner": {"name": "Ada Lovelace", "email": "ada@acme.co"}, "ownerFallback": null, "dueDate": "2026-12-01", "overdue": true, "stage": "Connect"},
+        {"title": "Pick pilot cohort", "blocked": false, "owner": null, "ownerFallback": "Nomic team", "dueDate": null, "overdue": false, "stage": "Kickoff"}
+      ],
+      "stages": [{"label": "Kickoff", "done": 4, "total": 4}, {"label": "Connect", "done": 3, "total": 8}],
+      "wins": {"count": 3, "hoursSaved": 120.4, "annualizedHoursSaved": 2400, "items": [{"person": "Ada Lovelace", "summary": "cut RFI turnaround to a day", "annualizedHours": 800}]},
+      "cohortsAtRisk": [{"name": "Field engineers", "risks": ["No champion", "Quiet for 3 weeks"]}],
+      "cohortCount": 4
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_implementation_page_paints_the_scanned_plan() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_IMPLEMENTATION);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS)
+        .expect("the implementation page adopts");
+    assert_eq!(adopted, 2, "the adopt reports the attention rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        // The section rail (React's ImplementationNav at lg).
+        "Plan",
+        "Team",
+        "Wins",
+        "Reports",
+        // The PageTitle.
+        "The shared plan for rolling Nomic out here: who owns what, when it is due, and what this instance already shows as done.",
+        // The template banner.
+        "1 new recommended task",
+        "Schedule an admin training",
+        "Add to plan",
+        "No thanks",
+        // The target card.
+        "PROGRESS",
+        "12",
+        "/ 40 tasks",
+        "31 Mar 2027",
+        "30%",
+        "107 days until Mar 31, 2027",
+        // The health card.
+        "STATUS",
+        "At risk",
+        "2 overdue",
+        "1 blocked",
+        "5 due in 14 days",
+        "Waiting on SSO approval.",
+        // The rollout calendar.
+        "Rollout timeline",
+        "Stages follow dated plan work. Sessions land on Enablement; wins on Value.",
+        "Kickoff",
+        "4/4",
+        "Connect",
+        "3/8",
+        "Nov",
+        "Dec",
+        "Today",
+        "Session",
+        "Win",
+        "Target",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the implementation page carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(d.scroll_admin_native(4000.0), "the overview scrolls to its lower cards");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Needs attention",
+        "Overdue or blocked right now. Due-soon is normal and stays on the plan.",
+        "Open the plan",
+        "Task",
+        "Owner",
+        "Due",
+        "Stage",
+        "Connect SharePoint",
+        "Blocked",
+        "Ada Lovelace",
+        "Dec 1, 2026",
+        "Pick pilot cohort",
+        "Nomic team",
+        "Stages",
+        "How far each stage of the rollout has got.",
+        "4 / 4",
+        "3 / 8",
+        "What people have got out of it so far.",
+        "All wins",
+        "recorded",
+        "120",
+        "hours saved",
+        "~2,400",
+        "hours a year at scale",
+        "cut RFI turnaround to a day",
+        "(~800 hours a year at scale)",
+        "Cohorts at risk",
+        "Groups with nobody driving them, or that have gone quiet.",
+        "All cohorts",
+        "Cohort",
+        "What needs attention",
+        "Field engineers",
+        "No champion",
+        "Quiet for 3 weeks",
+        "Export a status report",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the implementation page's lower cards carry '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_implementation_page_paints_the_empty_plan_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_IMPLEMENTATION);
+    // No plan document: React's ImplementationEmptyState (today and the
+    // 16-week target default ride the viewer's clock).
+    d.apply_admin_implementation_data_native(
+        r#"{"empty": {"organizationName": "Acme Builders", "suggestedTaskCount": 32}}"#,
+        NOW_MS,
+    )
+    .expect("the empty plan adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Start an implementation plan",
+        "One checklist shared by the Nomic and Acme Builders teams: who owns which part of the rollout, when it is due, and what is already done. Tasks that can be checked against this instance — integrations, indexing, seats, spend limits, published workflows — update themselves.",
+        "Start date",
+        "14 Dec 2026",
+        "Target completion",
+        "5 Apr 2027",
+        "32 suggested tasks across four stages. Rename, reassign or dismiss anything that does not apply.",
+        "Create plan",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the empty plan carries '{expected}': {texts:?}"
+        );
+    }
+    // A plan with nothing overdue and no wins or cohorts: React's copies.
+    let quiet = r#"{"target": {"targetDate": "2026-12-01", "daysLeft": -13, "done": 0, "total": 0}, "health": {"health": "GREEN", "overridden": true, "note": null, "overdueCount": 0, "blockedCount": 0, "dueSoonCount": 0}, "attention": [], "stages": [], "wins": {"count": 0, "hoursSaved": 0, "annualizedHoursSaved": 0, "items": []}, "cohortsAtRisk": [], "cohortCount": 0}"#;
+    d.apply_admin_implementation_data_native(quiet, NOW_MS)
+        .expect("the quiet plan adopts");
+    d.scroll_admin_native(4000.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    d.scroll_admin_native(-4000.0);
+    let top_texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in ["On track", "Set manually.", "0%", "13 days past Dec 1, 2026"] {
+        assert!(top_texts.iter().any(|t| t == expected), "the quiet plan carries '{expected}': {top_texts:?}");
+    }
+    for expected in [
+        "Nothing overdue or blocked.",
+        "Nothing recorded yet. One named person and one number is enough to start.",
+        "No cohorts defined yet.",
+    ] {
+        assert!(texts.iter().any(|t| t == expected), "the quiet plan carries '{expected}': {texts:?}");
+    }
+    for malformed in ["{}", r#"{"target": {"done": 1}}"#, r#"{"empty": "Acme"}"#] {
+        assert!(d.apply_admin_implementation_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+    }
+}
