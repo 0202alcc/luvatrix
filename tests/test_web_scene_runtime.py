@@ -4529,3 +4529,117 @@ def test_every_declared_overlay_icon_ships_a_phosphor_asset():
         if not form or form.group(1) != form.group(2):
             malformed.append(icon_id)
     assert not malformed, f"assets outside the lane's capture form: {malformed}"
+
+
+def _decode_function_span(glue: str) -> str:
+    start = glue.index("export async function decodeImageBytesRgba(")
+    end = glue.index("\nexport ", start + 1)
+    return glue[start:end]
+
+
+def test_scene_runtime_types_svg_blobs_before_the_image_decode():
+    """The icon lane's decode seam: the overlay glyphs are SVG, and an
+    untyped Blob carrying SVG markup never decodes through <img> (raster
+    formats sniff from their magic bytes; SVG has no sniff). The shipped
+    decoder types the blob ``image/svg+xml`` when the leading bytes are SVG
+    markup (``<svg`` / ``<?xml``) and leaves the raster blobs untyped —
+    PNG/JPEG/WebP keep the browser's byte sniffing (the pdf, CAD, and
+    onboarding raster lanes ride the same decoder)."""
+    glue = GLUE_PATH.read_text(encoding="utf-8")
+    span = _decode_function_span(glue)
+    assert '"image/svg+xml"' in glue, "the decoder types SVG blobs"
+    assert '"<svg"' in glue and '"<?xml"' in glue, "the SVG type follows the leading bytes"
+    assert re.search(
+        r"new Blob\(\[bytes\],\s*\w+\)|new Blob\(\[bytes\],\s*\{\s*type", span
+    ), "the decode blob carries the sniffed type"
+    for raster_type in ("image/png", "image/jpeg", "image/webp"):
+        assert raster_type not in span, (
+            f"the raster lanes keep the browser's byte sniffing ({raster_type} is never forced)"
+        )
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_overlay_svg_icons_decode_through_the_shipped_glue_in_chrome(tmp_path: Path):
+    """End to end in headless Chrome: the SHIPPED scene-runtime glue fetches
+    and decodes a shipped overlay icon (icon-funnel.svg) to a 16x16 RGBA
+    raster with ink, and a PNG still decodes through the same path — the
+    boot's overlay registration rides exactly this call."""
+    import socket
+    import time
+    import zlib
+
+    serve = tmp_path / "decode"
+    serve.mkdir()
+    shutil.copy(GLUE_PATH, serve / "luvatrix-scene-runtime.js")
+    icons_dir = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    shutil.copy(icons_dir / "icon-funnel.svg", serve / "icon-funnel.svg")
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        )
+
+    rows = b"\x00" + b"\x10\x20\x30\xff" * 2
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+    (serve / "dot.png").write_bytes(png)
+    (serve / "decode.html").write_text(
+        """<!doctype html><meta charset="utf-8"><script type="module">
+import { fetchImageAssetRgba } from "./luvatrix-scene-runtime.js";
+globalThis.__luvatrixGateOutcome = (async () => {
+  const out = { status: "ok" };
+  for (const [name, url] of [["svg", "./icon-funnel.svg"], ["png", "./dot.png"]]) {
+    try {
+      const rgba = await fetchImageAssetRgba(url);
+      let ink = 0;
+      for (let i = 3; i < rgba.bytes.length; i += 4) if (rgba.bytes[i] > 0) ink += 1;
+      out[name] = { width: rgba.width, height: rgba.height, ink };
+    } catch (error) {
+      out[name] = { error: String(error && error.message || error) };
+    }
+  }
+  return out;
+})();
+</script>""",
+        encoding="utf-8",
+    )
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        port = int(reserve.getsockname()[1])
+    server = subprocess.Popen(
+        [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1",
+         "--directory", str(serve)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        import urllib.request
+
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/decode.html", timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        outcome = _gate()._run_chrome_gate(
+            f"http://127.0.0.1:{port}/decode.html",
+            "webgl2",
+            disable_gpu_backend=True,
+            timeout_seconds=60,
+        )
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+    assert outcome["png"] == {"width": 2, "height": 1, "ink": 2}, outcome
+    svg = outcome["svg"]
+    assert "error" not in svg, f"the shipped SVG glyph fails to decode in Chrome: {outcome}"
+    assert (svg["width"], svg["height"]) == (16, 16), outcome
+    assert svg["ink"] > 0, outcome
