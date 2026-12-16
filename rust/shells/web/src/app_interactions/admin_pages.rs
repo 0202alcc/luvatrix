@@ -22,6 +22,7 @@ pub(super) struct AdminPagesData {
     workflows: Option<WorkflowsPage>,
     projects: Option<ProjectsPage>,
     analytics: Option<AnalyticsPage>,
+    usage: Option<UsagePage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -3436,5 +3437,592 @@ impl AppInteractions {
             });
         }
         top + 480.0
+    }
+}
+
+// ── the usage page (usage-page-server.tsx) ──────────────────────────────────
+
+/// spendUsageTypeForModel → SPEND_USAGE_TYPE_LABEL (getUsageTypeLabel).
+fn usage_type_label(model: &str) -> &'static str {
+    let normalized = model.to_lowercase();
+    if normalized.starts_with("nomic-parse") {
+        "Indexing"
+    } else if normalized == "in region computer usage" || normalized == "general computer usage" {
+        "Computer"
+    } else {
+        "Assistant"
+    }
+}
+
+/// The daily chart's seriesColor: the type palette, else the vendor's hue
+/// shaded by React's name hash (JS's int32 shift semantics), else a
+/// muted hue.
+fn series_color(name: &str, vendor: Option<&str>) -> Rgba {
+    match name {
+        "Indexing" => return Rgba(0x3B, 0x82, 0xF6, 255),
+        "Assistant" => return Rgba(0x8B, 0x5C, 0xF6, 255),
+        "Computer" => return Rgba(0x10, 0xB9, 0x81, 255),
+        _ => {}
+    }
+    let to_int32 = |value: f64| -> i32 {
+        let wrapped = (value as i128).rem_euclid(1 << 32);
+        (if wrapped >= 1 << 31 { wrapped - (1 << 32) } else { wrapped }) as i32
+    };
+    let mut hash = 0.0_f64;
+    for unit in name.encode_utf16() {
+        let shifted = to_int32(hash).wrapping_shl(5) as f64;
+        hash = unit as f64 + (shifted - hash);
+    }
+    let hash = hash.abs() as i64;
+    let (hue, saturation, lightness) = match vendor {
+        Some("anthropic") => (18.0, 0.60, (45 + hash % 30) as f64 / 100.0),
+        Some("google") => (217.0, 0.60, (45 + hash % 30) as f64 / 100.0),
+        Some("openai") => (160.0, 0.60, (45 + hash % 30) as f64 / 100.0),
+        _ => ((hash % 360) as f64, 0.15, 0.60),
+    };
+    hsl_to_rgba(hue, saturation, lightness)
+}
+
+fn hsl_to_rgba(hue: f64, saturation: f64, lightness: f64) -> Rgba {
+    let c = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let h = hue / 60.0;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as i64 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = lightness - c / 2.0;
+    let channel = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Rgba(channel(r), channel(g), channel(b), 255)
+}
+
+/// formatCurrencyRounded: "$1,235".
+fn currency_rounded(value: f64) -> String {
+    let rounded = value.round() as i64;
+    if rounded < 0 {
+        format!("-${}", grouped(-rounded))
+    } else {
+        format!("${}", grouped(rounded))
+    }
+}
+
+/// The usage-events Date cell (FormattedDate month short, day 2-digit,
+/// hour numeric, minute 2-digit): "Dec 03, 5:30 PM".
+fn usage_event_stamp(iso: &str) -> String {
+    match iso8601_to_epoch_ms(iso) {
+        Some(ms) => {
+            let (_, m, d, hh, mm, _) = utc_civil(ms);
+            let (hour, meridiem) = match hh {
+                0 => (12, "AM"),
+                1..=11 => (hh, "AM"),
+                12 => (12, "PM"),
+                _ => (hh - 12, "PM"),
+            };
+            format!("{} {d:02}, {hour}:{mm:02} {meridiem}", MONTHS_SHORT[(m - 1) as usize])
+        }
+        None => String::new(),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct UsageEventRow {
+    stamp: String,
+    user_email: Option<String>,
+    type_label: &'static str,
+    model: String,
+    tokens: Option<f64>,
+    cost: f64,
+}
+
+/// The DailyUsageChart's processed series (React's processedData): the
+/// groups by total (desc) and, per day, each group's cumulative value.
+#[derive(Clone, Debug, Default)]
+struct DailySeries {
+    days: Vec<i64>,
+    groups: Vec<(String, Rgba)>,
+    /// cumulative[day][group]
+    cumulative: Vec<Vec<f64>>,
+    max_cumulative: f64,
+}
+
+#[derive(Clone, Debug)]
+struct UsagePage {
+    organization_name: Option<String>,
+    org_used: f64,
+    org_included: f64,
+    billing_frequency: String,
+    period_label: String,
+    reset_label: String,
+    from_day: i64,
+    to_day: i64,
+    quick_select: Option<&'static str>,
+    daily: DailySeries,
+    by_user: Option<(Vec<(String, f64)>, String)>,
+    events: Vec<UsageEventRow>,
+    has_more_events: bool,
+}
+
+/// The billing-period day (BILLING_DAY: month short, day, year — UTC for a
+/// utc_day boundary).
+fn billing_day(iso: &str) -> String {
+    format_date(iso)
+}
+
+/// formatDateString ("yyyy-MM-dd" → "Nov 14, 2026").
+fn format_date_string(ymd: &str) -> String {
+    epoch_day(ymd)
+        .map(|day| {
+            let (y, ..) = utc_civil(day as f64 * 86_400_000.0);
+            format!("{}, {y}", month_day(day))
+        })
+        .unwrap_or_default()
+}
+
+/// Process the daily chart's points like React (spend metric, by model):
+/// the UTC days across the range, the groups sorted by total, and each
+/// group's running cumulative value per day.
+fn daily_series(points: &[Value], start_day: i64, end_day: i64) -> DailySeries {
+    let mut groups: Vec<(String, Option<String>, f64)> = Vec::new();
+    let mut values: Vec<(i64, String, f64)> = Vec::new();
+    for point in points {
+        let (Some(day), Some(model)) = (
+            str_field(point, "date").and_then(|date| epoch_day(&date)),
+            str_field(point, "model"),
+        ) else {
+            continue;
+        };
+        let cost = num_field(point, "cost").unwrap_or(0.0);
+        match groups.iter_mut().find(|(name, _, _)| *name == model) {
+            Some((_, vendor, total)) => {
+                *total += cost;
+                *vendor = str_field(point, "vendor");
+            }
+            None => groups.push((model.clone(), str_field(point, "vendor"), cost)),
+        }
+        values.push((day, model, cost));
+    }
+    if groups.is_empty() {
+        return DailySeries::default();
+    }
+    groups.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    let days: Vec<i64> = (start_day..=end_day).collect();
+    let mut running = vec![0.0; groups.len()];
+    let mut cumulative: Vec<Vec<f64>> = Vec::new();
+    for day in &days {
+        for (index, (name, _, _)) in groups.iter().enumerate() {
+            running[index] += values
+                .iter()
+                .filter(|(d, model, _)| d == day && model == name)
+                .map(|(_, _, cost)| *cost)
+                .sum::<f64>();
+        }
+        cumulative.push(running.clone());
+    }
+    DailySeries {
+        max_cumulative: running.iter().sum(),
+        days,
+        groups: groups
+            .iter()
+            .map(|(name, vendor, _)| (name.clone(), series_color(name, vendor.as_deref())))
+            .collect(),
+        cumulative,
+    }
+}
+
+/// Parse the usage page's scan: the summary (with its org usage) is
+/// required; the range, chart, by-user rows, and events ride along.
+fn parse_usage_page(json: &str, now_ms: f64) -> Result<UsagePage, String> {
+    let object = parse_object(json, "usage")?;
+    let summary = object
+        .get("summary")
+        .filter(|summary| summary.is_object())
+        .ok_or_else(|| "usage page data carries no summary".to_string())?;
+    let org = summary
+        .get("orgUsage")
+        .filter(|org| org.is_object())
+        .ok_or_else(|| "the usage summary carries no orgUsage".to_string())?;
+    let range = object.get("dateRange").cloned().unwrap_or(Value::Null);
+    let today = (now_ms / 86_400_000.0).floor() as i64;
+    let from_day = str_field(&range, "from").and_then(|from| epoch_day(&from)).unwrap_or(today - 30);
+    let to_day = str_field(&range, "to").and_then(|to| epoch_day(&to)).unwrap_or(today);
+    // getActiveQuickSelect: a range ending today whose span is 1/7/~30 days.
+    let span_days = match (
+        str_field(&range, "from").and_then(|from| iso8601_to_epoch_ms(&from)),
+        str_field(&range, "to").and_then(|to| iso8601_to_epoch_ms(&to)),
+    ) {
+        (Some(from), Some(to)) => ((to - from) / 86_400_000.0).round() as i64,
+        _ => to_day - from_day,
+    };
+    let quick_select = if to_day == today {
+        match span_days {
+            1 => Some("1d"),
+            7 => Some("7d"),
+            29..=31 => Some("30d"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let daily = object.get("daily").cloned().unwrap_or(Value::Null);
+    let chart_start = str_field(&daily, "periodStart").and_then(|at| epoch_day(&at)).unwrap_or(from_day);
+    let chart_end = str_field(&daily, "periodEnd").and_then(|at| epoch_day(&at)).unwrap_or(to_day);
+    let points = daily.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+    let by_user = object.get("usageByUser").filter(|value| value.is_object()).map(|card| {
+        let mut rows: Vec<(String, f64)> = card
+            .get("rows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Some((str_field(row, "userEmail")?, num_field(row, "cost").unwrap_or(0.0))))
+            .collect();
+        rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let label = format!(
+            "{} - {}",
+            format_date_string(&str_field(card, "periodStart").unwrap_or_default()),
+            format_date_string(&str_field(card, "periodEnd").unwrap_or_default())
+        );
+        (rows, label)
+    });
+    let events = object.get("events").cloned().unwrap_or(Value::Null);
+    let rows = events
+        .get("initialEvents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|event| {
+            let model = str_field(event, "model")?;
+            if model == "chat-title-generator" {
+                return None;
+            }
+            Some(UsageEventRow {
+                stamp: usage_event_stamp(&str_field(event, "timestamp").unwrap_or_default()),
+                user_email: str_field(event, "user_email").filter(|email| !email.is_empty()),
+                type_label: usage_type_label(&model),
+                model,
+                tokens: num_field(event, "tokens"),
+                cost: num_field(event, "cost").unwrap_or(0.0),
+            })
+        })
+        .collect();
+    Ok(UsagePage {
+        organization_name: object
+            .get("organizationName")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|name| !name.is_empty()),
+        org_used: num_field(org, "used").unwrap_or(0.0),
+        org_included: num_field(org, "includedAmount").unwrap_or(0.0),
+        billing_frequency: str_field(summary, "billingFrequency").unwrap_or_else(|| "Monthly".to_string()),
+        period_label: format!(
+            "{} – {}",
+            billing_day(&str_field(summary, "periodStart").unwrap_or_default()),
+            billing_day(&str_field(summary, "periodEnd").unwrap_or_default())
+        ),
+        reset_label: format!("Resets {}", billing_day(&str_field(summary, "resetDate").unwrap_or_default())),
+        from_day,
+        to_day,
+        quick_select,
+        daily: daily_series(&points, chart_start, chart_end),
+        by_user,
+        events: rows,
+        has_more_events: events.get("initialNextCursor").and_then(Value::as_str).is_some(),
+    })
+}
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_usage_data`
+    /// (the range's quick-select rides `now_ms`). Returns the event rows.
+    pub(super) fn apply_admin_usage_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_usage_page(page_json, now_ms)?;
+        let count = parsed.events.len() as u32;
+        self.admin_pages.usage = Some(parsed);
+        self.admin_pages.generation += 1;
+        Ok(count)
+    }
+
+    /// The usage page's body (space-y-6): the organization name, the
+    /// summary cards, the range controls, the daily chart, the by-user
+    /// card (the business-plan gate), and the events table; React's
+    /// UsagePageSkeleton until the scan lands.
+    pub(super) fn admin_usage_page_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.usage.clone() else {
+            return Self::admin_titled_page_body("Usage", None, Self::admin_usage_skeleton_body());
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_title(&mut nodes, "Usage", None, z_admin(2));
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let mut y = ADMIN_CARDS_TOP;
+        if let Some(name) = &page.organization_name {
+            nodes.push(text_node(name, x, y, 14.0, COLOR_TEXT, z_admin(3), None));
+            y += 20.0 + 24.0;
+        }
+        // UsageSummaryCards: the billing line + the org usage card.
+        let mut lx = x;
+        for (text, color) in [
+            ("Billing Period:", COLOR_MUTED),
+            (page.billing_frequency.as_str(), COLOR_TEXT),
+            ("·", COLOR_MUTED),
+            (page.period_label.as_str(), COLOR_TEXT),
+        ] {
+            if color == COLOR_TEXT {
+                nodes.push(text_node_weighted(text, lx, y, 14.0, color, z_admin(3), None, 500));
+            } else {
+                nodes.push(text_node(text, lx, y, 14.0, color, z_admin(3), None));
+            }
+            lx += self.measure_width_at(text, 14.0) + 6.0;
+        }
+        y += 20.0 + 8.0;
+        let card_h = 118.0;
+        Self::admin_body_card(&mut nodes, x, y, w, card_h, z_admin(2));
+        let ix = x + ADMIN_UI_CARD_INSET;
+        nodes.push(text_node_weighted("Organization included usage", ix, y + 12.0, 14.0, COLOR_MUTED, z_admin(3), None, 500));
+        let used = format_usd(page.org_used);
+        let total = format_usd(page.org_included);
+        nodes.push(text_node_weighted(&used, ix, y + 38.0, 20.0, COLOR_TEXT, z_admin(3), None, 600));
+        let mut ax = ix + self.measure_width_at(&used, 20.0) + 6.0;
+        nodes.push(text_node_weighted("/", ax, y + 38.0, 20.0, COLOR_MUTED, z_admin(3), None, 600));
+        ax += self.measure_width_at("/", 20.0) + 6.0;
+        nodes.push(text_node_weighted(&total, ax, y + 38.0, 20.0, COLOR_MUTED, z_admin(3), None, 600));
+        let percent = if page.org_included > 0.0 {
+            (page.org_used / page.org_included * 100.0).min(100.0)
+        } else {
+            0.0
+        };
+        Self::admin_progress(&mut nodes, ix, y + 76.0, w - 48.0, 6.0, percent, z_admin(3));
+        nodes.push(text_node(&page.reset_label, ix, y + 90.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        y += card_h + 24.0;
+        // UsageRangeControls.
+        let range = formatted_date_range(page.from_day, page.to_day);
+        let range_w = self.measure_width_at(&range, 13.0) + 44.0;
+        nodes.push(rounded(x, y, range_w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+        nodes.push(text_node(&range, x + 12.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
+        nodes.push(text_node("v", x + range_w - 20.0, y + 9.0, 10.0, COLOR_MUTED, z_admin(4), None));
+        let active = ["1d", "7d", "30d"].iter().position(|option| page.quick_select == Some(*option));
+        self.admin_quick_select(&mut nodes, &["1d", "7d", "30d"], active, x + range_w + 12.0, y - 2.0);
+        y += 32.0 + 24.0;
+        y = self.admin_daily_usage_card(&mut nodes, &page.daily, y) + 24.0;
+        if let Some((rows, label)) = &page.by_user {
+            y = self.admin_usage_by_user_card(&mut nodes, rows, label, y) + 24.0;
+        }
+        y = self.admin_usage_events_card(&mut nodes, &page, y);
+        self.admin_pages.content_bottom = y;
+        nodes
+    }
+
+    /// DailyUsageChart: the header + the view/metric selects, the stacked
+    /// cumulative spend (React's areaY, painted as per-day stacked columns
+    /// — scene v0 has no path nodes), and the legend; React's empty copy
+    /// with no points. Returns the card's bottom.
+    fn admin_daily_usage_card(&mut self, nodes: &mut Vec<SceneNode>, series: &DailySeries, top: f64) -> f64 {
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        body.push(text_node_weighted("Daily Usage", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+        body.push(text_node("Usage per day (UTC) across the selected range", ix, top + 54.0, 14.0, COLOR_MUTED, z_admin(3), None));
+        self.admin_select(&mut body, "Spend", ix + iw - 100.0, top + 30.0, 100.0, z_admin(3));
+        let view_w = self.admin_select_width("By Model");
+        self.admin_select(&mut body, "By Model", ix + iw - 100.0 - 8.0 - view_w, top + 30.0, view_w, z_admin(3));
+        let plot_top = top + 24.0 + 52.0 + 24.0;
+        let bottom;
+        if series.groups.is_empty() {
+            Self::admin_centered_paragraph(&mut body, "No usage data for this range", ix, plot_top + 150.0, iw, 14.0, COLOR_MUTED, 400);
+            bottom = plot_top + 320.0 + ADMIN_UI_CARD_INSET;
+        } else {
+            const MARGIN_LEFT: f64 = 60.0;
+            const MARGIN_RIGHT: f64 = 40.0;
+            const MARGIN_TOP: f64 = 20.0;
+            const MARGIN_BOTTOM: f64 = 70.0;
+            let chart_h = 320.0 - MARGIN_TOP - MARGIN_BOTTOM;
+            let left = ix + MARGIN_LEFT;
+            let span = iw - MARGIN_LEFT - MARGIN_RIGHT;
+            let y_max = (series.max_cumulative * 1.15).max(1e-9);
+            let base = plot_top + MARGIN_TOP + chart_h;
+            for tick in 0..=4 {
+                let value = y_max * tick as f64 / 4.0;
+                let ty = base - chart_h * value / y_max;
+                body.push(SceneNode::Rect {
+                    x: left,
+                    y: ty,
+                    width: span,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z_admin(3),
+                });
+                let label = currency_rounded(value);
+                let lw = self.measure_width_at(&label, 12.0);
+                body.push(text_node(&label, left - 8.0 - lw, ty - 8.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            }
+            let days = series.days.len().max(1) as f64;
+            let column_w = (span / days - 1.0).max(1.0);
+            for (index, stack) in series.cumulative.iter().enumerate() {
+                let cx = left + span * index as f64 / days;
+                let mut y0 = 0.0;
+                for (group, value) in stack.iter().enumerate() {
+                    if *value <= 0.0 {
+                        continue;
+                    }
+                    let y1 = y0 + value;
+                    let top_y = base - chart_h * y1 / y_max;
+                    let h = chart_h * value / y_max;
+                    let mut color = series.groups[group].1;
+                    color.3 = 217;
+                    body.push(SceneNode::Rect {
+                        x: cx,
+                        y: top_y,
+                        width: column_w,
+                        height: h,
+                        color_rgba: color,
+                        z_index: z_admin(4),
+                    });
+                    y0 = y1;
+                }
+            }
+            let picks = if series.days.len() == 1 {
+                vec![0]
+            } else {
+                vec![0, series.days.len() / 2, series.days.len() - 1]
+            };
+            for index in picks {
+                let label = month_day(series.days[index]);
+                body.push(text_node(&label, left + span * index as f64 / days, base + 8.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            }
+            body.push(text_node("Cumulative Spend", left - MARGIN_LEFT + 4.0, plot_top, 12.0, COLOR_MUTED, z_admin(3), None));
+            // The legend (the first eight groups + the overflow count).
+            let mut lx = ix;
+            let legend_y = plot_top + 320.0 + 16.0;
+            for (name, color) in series.groups.iter().take(8) {
+                body.push(rounded(lx, legend_y + 2.0, 12.0, 12.0, 2.0, *color, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+                body.push(text_node(name, lx + 18.0, legend_y, 12.0, COLOR_MUTED, z_admin(3), Some(180.0)));
+                lx += 18.0 + self.measure_width_at(name, 12.0).min(180.0) + 16.0;
+            }
+            if series.groups.len() > 8 {
+                body.push(text_node(&format!("+{} more", series.groups.len() - 8), lx, legend_y, 12.0, COLOR_MUTED, z_admin(3), None));
+            }
+            bottom = legend_y + 16.0 + ADMIN_UI_CARD_INSET;
+        }
+        nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        bottom
+    }
+
+    /// UsageByUserCard: the period label, the top ten by cost (Show
+    /// more... past ten), and the Total row. Returns the card's bottom.
+    fn admin_usage_by_user_card(&mut self, nodes: &mut Vec<SceneNode>, rows: &[(String, f64)], label: &str, top: f64) -> f64 {
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        body.push(text_node_weighted("By User", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+        body.push(text_node(label, ix, top + 52.0, 14.0, COLOR_MUTED, z_admin(3), None));
+        let columns = admin_columns(ix, iw, &[("User", None, false), ("Cost", Some(200.0), true)]);
+        let mut y = top + 24.0 + 48.0 + 24.0;
+        self.admin_table_header(&mut body, &columns, y, z_admin(3));
+        y += 41.0;
+        const ROW_H: f64 = 52.0;
+        if rows.is_empty() {
+            self.admin_empty_row(&mut body, "No usage data for this period", ix, iw, y, z_admin(3));
+            y += 84.0;
+        } else {
+            for (email, cost) in rows.iter().take(10) {
+                if self.admin_row_visible(y, ROW_H) {
+                    let text_y = y + center_text(ROW_H, 14.0);
+                    self.admin_cell(&mut body, &columns[0], email, text_y, 14.0, COLOR_TEXT, z_admin(3));
+                    self.admin_cell(&mut body, &columns[1], &format_usd(*cost), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                    Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
+                }
+                y += ROW_H;
+            }
+            if rows.len() > 10 {
+                body.push(text_node("Show more...", ix + 8.0, y + center_text(ROW_H, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+                y += ROW_H;
+            }
+            let total: f64 = rows.iter().map(|(_, cost)| *cost).sum();
+            let text_y = y + center_text(ROW_H, 14.0);
+            body.push(SceneNode::Rect {
+                x: ix,
+                y,
+                width: iw,
+                height: 2.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            body.push(text_node_weighted("Total", ix + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+            let total_text = format_usd(total);
+            let tw = self.measure_width_at(&total_text, 14.0);
+            body.push(text_node_weighted(&total_text, ix + iw - 8.0 - tw, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+            y += ROW_H;
+        }
+        y += ADMIN_UI_CARD_INSET;
+        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        y
+    }
+
+    /// UsageEventsTable: the export trigger, the Date/User/Type/Model/
+    /// Tokens/Cost rows, and the count footer once the cursor is spent.
+    /// Returns the card's bottom.
+    fn admin_usage_events_card(&mut self, nodes: &mut Vec<SceneNode>, page: &UsagePage, top: f64) -> f64 {
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        let export_w = self.admin_button_width("Export CSV") + 16.0;
+        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
+        body.push(text_node("v", ix + iw - 18.0, top + 33.0, 10.0, COLOR_MUTED, z_admin(4), None));
+        let columns = admin_columns(
+            ix,
+            iw,
+            &[
+                ("Date", Some(200.0), false),
+                ("User", Some(240.0), false),
+                ("Type", Some(160.0), false),
+                ("Model", None, false),
+                ("Tokens", Some(160.0), true),
+                ("Cost", Some(140.0), true),
+            ],
+        );
+        let mut y = top + 24.0 + 32.0 + 16.0;
+        self.admin_table_header(&mut body, &columns, y, z_admin(3));
+        y += 41.0;
+        const ROW_H: f64 = 52.0;
+        if page.events.is_empty() {
+            self.admin_empty_row(&mut body, "No usage events found", ix, iw, y, z_admin(3));
+            y += 84.0;
+        }
+        for event in &page.events {
+            if self.admin_row_visible(y, ROW_H) {
+                let text_y = y + center_text(ROW_H, 14.0);
+                self.admin_cell(&mut body, &columns[0], &event.stamp, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                let user = event.user_email.clone().unwrap_or_else(|| "-".to_string());
+                self.admin_cell(&mut body, &columns[1], &user, text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_badge(&mut body, event.type_label, columns[2].x + 8.0, y + (ROW_H - 22.0) / 2.0, BadgeVariant::Secondary, z_admin(3));
+                self.admin_cell(&mut body, &columns[3], &event.model, text_y, 14.0, COLOR_TEXT, z_admin(3));
+                let tokens = event.tokens.map(format_tokens).unwrap_or_else(|| "-".to_string());
+                self.admin_cell(&mut body, &columns[4], &tokens, text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[5], &format_usd(event.cost), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
+            }
+            y += ROW_H;
+        }
+        y += 4.0;
+        if !page.has_more_events && !page.events.is_empty() {
+            let count = page.events.len();
+            let label = format!("{count} event{} total", if count == 1 { "" } else { "s" });
+            Self::admin_centered_paragraph(&mut body, &label, ix, y + 16.0, iw, 12.0, COLOR_MUTED, 400);
+            y += 48.0;
+        }
+        y += ADMIN_UI_CARD_INSET;
+        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        y
     }
 }

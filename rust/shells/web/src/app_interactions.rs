@@ -8969,6 +8969,16 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/usage's server-rendered page data
+    /// (getAdminUsagePageData() — the summary, range, daily chart,
+    /// by-user, and events props). The range's quick-select rides
+    /// `now_ms`. Returns the event rows; a malformed envelope adopts
+    /// nothing and errors.
+    pub fn apply_admin_usage_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_admin_usage_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10896,6 +10906,11 @@ impl AppInteractions {
     /// Admin data lanes: the analytics page's native adopt.
     pub fn apply_admin_analytics_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_admin_analytics_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the usage page's native adopt.
+    pub fn apply_admin_usage_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        self.apply_admin_usage_data_core(page_json, now_ms)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33331,7 +33346,7 @@ impl AppInteractions {
             "mcp" => Self::admin_mcp_empty_body(),
             "implementation" => Self::admin_implementation_fallback_body(),
             "developer" => Self::admin_developer_empty_body(),
-            "usage" => Self::admin_titled_page_body("Usage", None, Self::admin_usage_skeleton_body()),
+            "usage" => self.admin_usage_page_body(),
             "forecast" => Self::admin_titled_page_body(
                 "Forecast",
                 Some(
