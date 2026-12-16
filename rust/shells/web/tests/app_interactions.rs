@@ -27274,3 +27274,263 @@ fn dump_admin_proof_scenes() {
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
 }
+
+// ── Admin data lanes: the MeasuredSuspense pages' scanned page data ─────────
+// Each page whose server scan had no shell lane (PR #460's follow-up) adopts
+// its route's server-rendered client props through its own invoker dial
+// (getAdmin<Page>PageData on drive-next → apply_admin_<page>_data) and paints
+// React's with-data structure; until the dial lands the page keeps painting
+// React's while-streaming skeleton. A malformed envelope adopts nothing.
+
+/// Open one admin page through its nav row (the Overview row first resets
+/// the rail's computed chain).
+fn open_admin_page(d: &mut AppInteractions, row_y: f64) {
+    d.tap(380.0, 104.0);
+    if (row_y - 104.0).abs() > f64::EPSILON {
+        d.tap(380.0, row_y);
+    }
+}
+
+const ADMIN_ROW_MEMBERS: f64 = 214.0;
+
+/// The /admin/members page's scanned props (the SeatsPanel's and the
+/// MembersManagementCard's flight props — members-page-server.tsx), spend
+/// limits on with a monthly default.
+fn admin_members_envelope() -> String {
+    r#"{
+      "seats": {
+        "usedSeats": 14, "seatLimit": 12, "unlimitedSeats": false, "isOverLimit": true,
+        "spendLimitsEnabled": true, "defaultLimitCents": 5000, "defaultPeriod": "MONTHLY",
+        "seatControl": {"kind": "contact_nomic"}
+      },
+      "query": {"tab": "all", "role": "all", "q": "", "spend": "all", "sort": "name", "page": 1},
+      "list": {
+        "kind": "members",
+        "total": 3,
+        "users": [
+          {"id": "u1", "kind": "member", "membershipId": "m1", "email": "ada@acme.co", "name": "Ada Lovelace", "roleSlug": "admin", "disabled": false, "seat": "seated", "directoryManaged": false, "createdAt": "2026-03-04T10:00:00.000Z", "lastActiveAt": "2026-12-13T15:30:00.000Z"},
+          {"id": "u2", "kind": "directory", "membershipId": "m2", "email": "bob@acme.co", "name": null, "roleSlug": "member", "disabled": false, "seat": "waiting", "directoryManaged": true, "createdAt": "2026-05-20T10:00:00.000Z", "lastActiveAt": null},
+          {"id": "u3", "kind": "not-in-org", "membershipId": null, "email": "cy@acme.co", "name": "Cy Young", "roleSlug": null, "disabled": true, "seat": "disabled", "directoryManaged": false, "createdAt": "2025-11-02T10:00:00.000Z", "lastActiveAt": null}
+        ]
+      },
+      "membershipsSynced": true,
+      "isAtOrOverLimit": true,
+      "isOverLimit": true,
+      "spendLimitsConfig": {
+        "enabled": true, "projectBudgetsEnabled": false, "defaultLimitCents": 5000, "defaultPeriod": "MONTHLY",
+        "users": [
+          {"id": "u1", "email": "ada@acme.co", "name": "Ada Lovelace", "currentSpendCents": 4200, "customLimitCents": null, "effectiveLimitCents": 5000},
+          {"id": "u2", "email": "bob@acme.co", "name": null, "currentSpendCents": 6000, "customLimitCents": 5000, "effectiveLimitCents": 5000}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_members_page_paints_the_scanned_members() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    // Until the lane lands, the page keeps React's while-streaming body.
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_CARD), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_members_data_native(&admin_members_envelope())
+        .expect("the members page adopts");
+    assert_eq!(adopted, 3, "the adopt reports the listed rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !rect_at(&nodes, ADMIN_MEMBERS_CARD),
+        "the skeleton yields to the scanned page"
+    );
+    for expected in [
+        // The PageTitle and the SeatsPanel (seat-limit badge, spend limits
+        // switch's default, the contact_nomic seat control).
+        "Members",
+        "Used Seats",
+        "14",
+        "Seat Limit",
+        "12",
+        "Over limit by 2",
+        "Spend limits",
+        "Default",
+        "$50.00/user per month",
+        "Manage Seats",
+        // The card's tabs and toolbar.
+        "Active",
+        "Waiting",
+        "Disabled",
+        "Invited",
+        "All",
+        "Search by name or email",
+        "Any usage",
+        "Export CSV",
+        "Invite",
+        "Every cap refills at the start of each month (UTC); unused budget does not carry over.",
+        // The table header (spend limits on: the cadence rides the headers).
+        "User",
+        "Status",
+        "Role",
+        "Joined",
+        "Last active",
+        "Org usage this month",
+        "Monthly cap",
+        "Spend status",
+        // The rows: name + email, the status badges, the role cells, the
+        // dates, and the spend cells (u3 rides the default spend row).
+        "Ada Lovelace",
+        "ada@acme.co",
+        "Admin",
+        "3/4/2026",
+        "12/13/2026, 3:30:00 PM",
+        "$42.00",
+        "Near limit",
+        "bob@acme.co",
+        "Waiting for seat",
+        "Member",
+        "Never",
+        "$60.00",
+        "Over limit",
+        "Cy Young",
+        "Not in org",
+        "$0.00",
+        // The pagination footer.
+        "Showing 1–3 of 3",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the members page carries '{expected}': {texts:?}"
+        );
+    }
+    // A nameless member renders the email once (no second line).
+    assert_eq!(
+        texts.iter().filter(|t| *t == "bob@acme.co").count(),
+        1,
+        "the nameless row's email is its only identity line"
+    );
+}
+
+#[test]
+fn the_admin_members_page_paints_the_invites_and_empty_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    // The invited tab: React's invite rows (the expired outline badge, the
+    // not-signed-in member's secondary badge, the dash last-active cell),
+    // spend limits off (no spend columns), unlimited seats (no badge).
+    let invites = r#"{
+      "seats": {"usedSeats": 4, "seatLimit": 0, "unlimitedSeats": true, "isOverLimit": false, "spendLimitsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "seatControl": {"kind": "none"}},
+      "query": {"tab": "invited", "role": "all", "q": "", "spend": "all", "sort": "name", "page": 1},
+      "list": {"kind": "invites", "total": 2, "invites": [
+        {"membershipId": null, "invitationId": "inv1", "email": "dee@acme.co", "name": null, "roleSlug": "member", "status": "expired", "invitedAt": "2026-10-01T09:00:00.000Z"},
+        {"membershipId": "m9", "invitationId": null, "email": "eve@acme.co", "name": "Eve Ng", "roleSlug": "admin", "status": "active", "invitedAt": "2026-09-15T09:00:00.000Z"}
+      ]},
+      "membershipsSynced": true, "isAtOrOverLimit": false, "isOverLimit": false,
+      "spendLimitsConfig": {"enabled": false, "projectBudgetsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "users": []}
+    }"#;
+    d.apply_admin_members_data_native(invites)
+        .expect("the invited tab adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Unlimited",
+        "dee@acme.co",
+        "Expired",
+        "Eve Ng",
+        "eve@acme.co",
+        "Not signed in",
+        "10/1/2026",
+        "-",
+        "Showing 1–2 of 2",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the invited tab carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Within limit" || t.starts_with("Over limit by")),
+        "unlimited seats render no seat-limit badge"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Spend status" || t == "Export CSV"),
+        "spend columns and the CSV export stay off the invited tab with limits off"
+    );
+    // An empty unfiltered list paints React's organization empty copy; a
+    // filtered one paints the filters copy.
+    let empty = r#"{
+      "seats": {"usedSeats": 4, "seatLimit": 0, "unlimitedSeats": true, "isOverLimit": false, "spendLimitsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "seatControl": {"kind": "none"}},
+      "query": {"tab": "all", "role": "all", "q": "", "spend": "all", "sort": "name", "page": 1},
+      "list": {"kind": "members", "total": 0, "users": []},
+      "membershipsSynced": true, "isAtOrOverLimit": false, "isOverLimit": false,
+      "spendLimitsConfig": {"enabled": false, "projectBudgetsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "users": []}
+    }"#
+    .to_string();
+    d.apply_admin_members_data_native(&empty)
+        .expect("the empty list adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No users found for this organization."),
+        "the empty organization copy paints: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Showing 0–0 of 0"));
+    let filtered = empty.replace(r#""q": """#, r#""q": "zed""#);
+    d.apply_admin_members_data_native(&filtered)
+        .expect("the filtered list adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No users match your current filters."),
+        "the filtered empty copy paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_admin_members_malformed_envelope_adopts_nothing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .expect("the members page adopts");
+    for malformed in [
+        "not json",
+        "[]",
+        r#"{"seats": {"usedSeats": 1}}"#,
+        r#"{"list": {"kind": "members", "users": [], "total": 0}}"#,
+        r#"{"seats": {"usedSeats": 1, "seatLimit": 2}, "list": {"kind": "guests", "users": [], "total": 0}}"#,
+        r#"{"seats": {"usedSeats": 1, "seatLimit": 2}, "list": {"kind": "members", "users": "nope", "total": 0}}"#,
+    ] {
+        assert!(
+            d.apply_admin_members_data_native(malformed).is_err(),
+            "the malformed envelope {malformed} is rejected"
+        );
+    }
+    // The previously adopted page stays the truth (fail-closed).
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Ada Lovelace"));
+    assert!(texts.iter().any(|t| t == "Over limit by 2"));
+}
+
+#[test]
+fn the_admin_page_lanes_leave_the_at_rest_frame_untouched() {
+    // Adopting an admin page's scan is a data-layer change: with the admin
+    // surface closed the at-rest frame stays byte-identical.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .expect("the members page adopts");
+    let after = composed_nodes(&d.compose(base.clone()).expect("compose at rest"));
+    assert_eq!(after.len(), before.len(), "no overlays at rest with admin data present");
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}
