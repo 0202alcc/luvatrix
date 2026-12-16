@@ -38946,6 +38946,20 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-clock-amber",
     "icon-folder-open-slate",
     "icon-warning-circle-rose",
+    // The assistant pickers' glyphs (#476 paints them): the foreground
+    // Globe / Gavel / MagnifyingGlass / Plus (-ink only where a legacy
+    // non-ink asset owns the bare name), the muted Info / Plugs /
+    // CaretDown / PencilSimple, and React's --destructive Warning
+    // (-destructive #b91d1a, drive-next's red-600 as Chrome paints it).
+    "icon-globe",
+    "icon-gavel",
+    "icon-magnifying-glass-ink",
+    "icon-plus-ink",
+    "icon-info-muted",
+    "icon-warning-destructive",
+    "icon-plugs-muted",
+    "icon-caret-down-muted",
+    "icon-pencil-simple-muted",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
