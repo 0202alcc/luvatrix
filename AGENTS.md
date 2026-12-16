@@ -30,6 +30,7 @@ Repository-level operating rules and quick-start context for human and AI contri
    - `android`: reserved extra with no pip dependencies; the Android SDK and Gradle stay outside pip.
    - Trading-dashboard examples import a separate Coinbase API package. There is no `luvatrix[trading]` extra. `[tool.uv.sources]` names `coinbasetraderbot`, and that package is not a project dependency.
 4. Do not add eager top-level imports of macOS, iOS, Vulkan, or web modules from public API or CLI import paths. Missing extras should fail only when the matching renderer is selected, with an actionable install hint.
+5. Never commit font files whose license forbids redistribution. The Figma design's typeface, Switzer, is under the ITF Free Font License, which prohibits distributing it through a public repository or PyPI. Developers stage it outside the repository and point `LUVATRIX_FONT_DIRS` at it. See `docs/font-licensing.md`.
 
 ## App Protocol Conventions
 1. App folders use `app.toml` plus a Python entrypoint such as `app_main:create`.
