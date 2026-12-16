@@ -8914,6 +8914,15 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/action-requests' server-rendered
+    /// page data (getAdminActionRequestsPageData() — the
+    /// ActionRequestsManagementCard's props). Returns the request count; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_action_requests_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_action_requests_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10811,6 +10820,11 @@ impl AppInteractions {
     /// fail-closed twin).
     pub fn apply_admin_members_data_native(&mut self, page_json: &str) -> Result<u32, String> {
         self.apply_admin_members_data_core(page_json)
+    }
+
+    /// Admin data lanes: the requests page's native adopt.
+    pub fn apply_admin_action_requests_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_action_requests_data_core(page_json)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33243,11 +33257,7 @@ impl AppInteractions {
                 None,
                 Self::admin_members_skeleton_body(),
             ),
-            "action-requests" => Self::admin_titled_page_body(
-                "Requests",
-                None,
-                Self::admin_workflows_table_skeleton_body(0.0),
-            ),
+            "action-requests" => self.admin_requests_body(),
             "integrations" => Self::admin_integrations_empty_body(),
             "mcp" => Self::admin_mcp_empty_body(),
             "implementation" => Self::admin_implementation_fallback_body(),
@@ -34690,8 +34700,10 @@ impl AppInteractions {
                     return Some(self.outcome(1));
                 }
                 // The row navigates its page (React's router.push); a
-                // fresh page URL carries no settings ?tab.
+                // fresh page URL carries no settings ?tab, and the page
+                // remounts with its local view state at the defaults.
                 self.admin_settings_tab = None;
+                self.admin_pages.reset_page_state();
                 self.admin_nav = Some(row.slug.to_string());
                 self.last_action = format!("admin-nav:{}", row.slug);
                 return Some(self.outcome(1));
@@ -34709,6 +34721,9 @@ impl AppInteractions {
             }
             return None;
         }
+        if let Some(outcome) = self.dispatch_admin_page_tap(&nav, x, y) {
+            return Some(outcome);
+        }
         if nav != "overview" {
             return None;
         }
@@ -34718,6 +34733,7 @@ impl AppInteractions {
                 let (rx, ry, rw, rh) = ADMIN_BANNER_REVIEW;
                 if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
                     self.admin_settings_tab = None;
+                    self.admin_pages.reset_page_state();
                     self.admin_nav = Some("action-requests".to_string());
                     self.last_action = "admin-nav:action-requests".to_string();
                     return Some(self.outcome(1));

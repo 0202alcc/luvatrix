@@ -2279,6 +2279,12 @@ def test_data_bridge_carries_the_admin_overview_lane():
 ADMIN_DATA_LANES = [
     # (nav slug, exported fetch, drive-next invoker dial, wasm adopter)
     ("members", "fetchAdminMembersData", "getAdminMembersPageData", "apply_admin_members_data"),
+    (
+        "action-requests",
+        "fetchAdminActionRequestsData",
+        "getAdminActionRequestsPageData",
+        "apply_admin_action_requests_data",
+    ),
 ]
 
 

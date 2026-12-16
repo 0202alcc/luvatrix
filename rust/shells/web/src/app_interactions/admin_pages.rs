@@ -17,6 +17,18 @@ use super::*;
 #[derive(Clone, Debug, Default)]
 pub(super) struct AdminPagesData {
     members: Option<MembersPage>,
+    action_requests: Option<RequestsPage>,
+    /// The requests card's History tab (React's local tab state; a page
+    /// navigation remounts it on Pending).
+    requests_history: bool,
+}
+
+impl AdminPagesData {
+    /// A page navigation remounts React's page: its local view state
+    /// (tabs, toggles) returns to the defaults.
+    pub(super) fn reset_page_state(&mut self) {
+        self.requests_history = false;
+    }
 }
 
 // ── shared formatting (React's admin-format-utils / Intl shapes) ────────────
@@ -86,6 +98,30 @@ fn grouped(value: i64) -> String {
         format!("-{out}")
     } else {
         out
+    }
+}
+
+/// formatUsd (admin-format-utils): grouped USD with two decimals, and
+/// "$<0.01" for a positive amount under a cent.
+fn format_usd(value: f64) -> String {
+    if value > 0.0 && value < 0.01 {
+        return "$<0.01".to_string();
+    }
+    let rounded = (value * 100.0).round() / 100.0;
+    let whole = rounded.abs().trunc() as i64;
+    let cents = ((rounded.abs() - rounded.abs().trunc()) * 100.0).round() as i64;
+    let sign = if rounded < 0.0 { "-" } else { "" };
+    format!("{sign}${}.{cents:02}", grouped(whole))
+}
+
+/// formatDate (admin-format-utils): "Dec 10, 2026" (en-US, UTC).
+fn format_date(iso: &str) -> String {
+    match iso8601_to_epoch_ms(iso) {
+        Some(ms) => {
+            let (y, m, d, ..) = utc_civil(ms);
+            format!("{} {d}, {y}", MONTHS_SHORT[(m - 1) as usize])
+        }
+        None => String::new(),
     }
 }
 
@@ -549,21 +585,42 @@ impl AppInteractions {
         y: f64,
         z: i64,
     ) -> f64 {
+        let plain: Vec<(&str, bool)> = tabs.iter().map(|tab| (*tab, false)).collect();
+        self.admin_tabs_with_icons(nodes, &plain, active, x, y, z)
+    }
+
+    /// The TabsList with per-trigger leading icons (the icon slot rides
+    /// ahead of the label, React's h-4 w-4 icon + gap).
+    fn admin_tabs_with_icons(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        tabs: &[(&str, bool)],
+        active: Option<usize>,
+        x: f64,
+        y: f64,
+        z: i64,
+    ) -> f64 {
         let widths: Vec<f64> = tabs
             .iter()
-            .map(|tab| self.measure_width_at(tab, 13.0) + 20.0)
+            .map(|(tab, icon)| self.measure_width_at(tab, 13.0) + 20.0 + if *icon { 20.0 } else { 0.0 })
             .collect();
         let rail_w = widths.iter().sum::<f64>() + 6.0;
         nodes.push(rounded(x, y, rail_w, 36.0, 8.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z));
         let mut cursor = x + 3.0;
-        for (index, (tab, w)) in tabs.iter().zip(widths.iter()).enumerate() {
+        for (index, ((tab, icon), w)) in tabs.iter().zip(widths.iter()).enumerate() {
             let is_active = active == Some(index);
             if is_active {
                 nodes.push(rounded(cursor, y + 3.0, *w, 30.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z + 1));
             }
+            let label_x = if *icon {
+                Self::admin_icon_slot(nodes, cursor + 18.0, y + 18.0, 6.0, z + 2);
+                cursor + 30.0
+            } else {
+                cursor + 10.0
+            };
             nodes.push(text_node(
                 tab,
-                cursor + 10.0,
+                label_x,
                 y + 3.0 + center_text(30.0, 13.0),
                 13.0,
                 if is_active { COLOR_TEXT } else { COLOR_MUTED },
@@ -1294,5 +1351,349 @@ impl AppInteractions {
         let actions = columns.last().expect("the actions column");
         Self::admin_kebab(nodes, actions.x + actions.w / 2.0, y + row_h / 2.0, z_admin(3));
         Self::admin_row_rule(nodes, columns, y + row_h, z_admin(3));
+    }
+}
+
+// ── the requests page (action-requests-page-server.tsx) ─────────────────────
+
+#[derive(Clone, Debug)]
+struct ActionRequest {
+    kind: String,
+    status: String,
+    requester_email: String,
+    requester_name: Option<String>,
+    decider_email: Option<String>,
+    can_review: bool,
+    reviewer_label: String,
+    amount_before_cents: Option<f64>,
+    amount_after_cents: Option<f64>,
+    pool_name: Option<String>,
+    reason: Option<String>,
+    created_at: String,
+}
+
+#[derive(Clone, Debug)]
+struct RequestsPage {
+    requests: Vec<ActionRequest>,
+    is_at_or_over_limit: bool,
+}
+
+/// Parse the requests page's scan: the card's `requests` array (required)
+/// and the seat flag. A row missing its requester or kind skips.
+fn parse_requests_page(json: &str) -> Result<RequestsPage, String> {
+    let object = parse_object(json, "requests")?;
+    let rows = object
+        .get("requests")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "requests page data carries no requests array".to_string())?;
+    let requests = rows
+        .iter()
+        .filter_map(|row| {
+            Some(ActionRequest {
+                kind: str_field(row, "kind")?,
+                status: str_field(row, "status")?,
+                requester_email: str_field(row, "requesterEmail")?,
+                requester_name: str_field(row, "requesterName").filter(|name| !name.is_empty()),
+                decider_email: str_field(row, "deciderEmail"),
+                can_review: bool_field(row, "canReview"),
+                reviewer_label: str_field(row, "reviewerLabel").unwrap_or_default(),
+                amount_before_cents: num_field(row, "amountBeforeCents"),
+                amount_after_cents: num_field(row, "amountAfterCents"),
+                pool_name: str_field(row, "poolName"),
+                reason: str_field(row, "reason"),
+                created_at: str_field(row, "createdAt").unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(RequestsPage {
+        requests,
+        is_at_or_over_limit: object
+            .get("isAtOrOverLimit")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// KIND_LABELS.
+fn request_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "SPEND_LIMIT" => "Spend increase",
+        "ORG_ACCESS" => "Access request",
+        "POOL_TOP_UP" => "Pool top-up",
+        _ => "—",
+    }
+}
+
+/// requestDetails: "before → after", the bare amount, or the dash.
+fn request_details(request: &ActionRequest) -> String {
+    match (request.amount_before_cents, request.amount_after_cents) {
+        (Some(before), Some(after)) => {
+            format!("{} → {}", format_usd(before / 100.0), format_usd(after / 100.0))
+        }
+        (None, Some(after)) => format_usd(after / 100.0),
+        _ => "—".to_string(),
+    }
+}
+
+impl AppInteractions {
+    /// A centered paragraph (React's EmptyState / centered copy).
+    fn admin_centered_paragraph(
+        nodes: &mut Vec<SceneNode>,
+        text: &str,
+        x: f64,
+        y: f64,
+        w: f64,
+        size: f64,
+        color: Rgba,
+        weight: i64,
+    ) {
+        let mut node = text_node_weighted(text, x, y, size, color, z_admin(3), Some(w), weight);
+        if let SceneNode::Text {
+            align_horizontal,
+            box_width_px,
+            ..
+        } = &mut node
+        {
+            *align_horizontal = AlignHorizontal::Center;
+            *box_width_px = Some(w);
+        }
+        nodes.push(node);
+    }
+
+    /// React's EmptyState: the icon, the title, and the description,
+    /// centered in the content column. Returns its height.
+    fn admin_empty_state(nodes: &mut Vec<SceneNode>, title: &str, description: &str, x: f64, w: f64, y: f64) -> f64 {
+        let cx = x + w / 2.0;
+        nodes.push(SceneNode::Circle {
+            cx,
+            cy: y + 44.0,
+            radius: 20.0,
+            fill_rgba: COLOR_TRACK,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z_admin(3),
+        });
+        Self::admin_icon_slot(nodes, cx, y + 44.0, 7.0, z_admin(4));
+        Self::admin_centered_paragraph(nodes, title, x, y + 76.0, w, 14.0, COLOR_TEXT, 500);
+        let desc_w = 520.0_f64.min(w);
+        Self::admin_centered_paragraph(nodes, description, cx - desc_w / 2.0, y + 100.0, desc_w, 14.0, COLOR_MUTED, 400);
+        168.0
+    }
+
+    /// Admin data lanes: the portable core behind
+    /// `apply_admin_action_requests_data`. Returns the request count.
+    pub(super) fn apply_admin_action_requests_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_requests_page(page_json)?;
+        let count = parsed.requests.len() as u32;
+        self.admin_pages.action_requests = Some(parsed);
+        Ok(count)
+    }
+
+    /// The requests card's top (the card's p-5 inset) and its seat banner's
+    /// height when React renders it.
+    fn admin_requests_banner_h(page: &RequestsPage) -> f64 {
+        let pending_access = page
+            .requests
+            .iter()
+            .any(|r| r.status == "PENDING" && r.kind == "ORG_ACCESS");
+        if page.is_at_or_over_limit && pending_access {
+            92.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The Pending/History triggers' rects (the paint and the tap dispatch
+    /// share them). None until the page's scan landed.
+    fn admin_requests_tab_rects(&mut self) -> Option<[(f64, f64, f64, f64); 2]> {
+        let page = self.admin_pages.action_requests.clone()?;
+        let pending = page.requests.iter().filter(|r| r.status == "PENDING").count();
+        let y = ADMIN_CARDS_TOP + 20.0 + Self::admin_requests_banner_h(&page) + 3.0;
+        let first = self.measure_width_at(&format!("Pending ({pending})"), 13.0) + 20.0;
+        let second = self.measure_width_at("History", 13.0) + 20.0 + 20.0;
+        let x = ADMIN_CONTENT_X + 20.0 + 3.0;
+        Some([(x, y, first, 30.0), (x + first, y, second, 30.0)])
+    }
+
+    /// The requests page's body: the scanned queue when its lane landed,
+    /// else React's WorkflowsTableSkeleton fallback.
+    pub(super) fn admin_requests_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.action_requests.clone() else {
+            return Self::admin_titled_page_body("Requests", None, Self::admin_workflows_table_skeleton_body(0.0));
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_title(&mut nodes, "Requests", None, z_admin(2));
+        let card_x = ADMIN_CONTENT_X;
+        let card_w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let inner_x = card_x + 20.0;
+        let inner_right = card_x + card_w - 20.0;
+        let top = ADMIN_CARDS_TOP;
+        let mut body: Vec<SceneNode> = Vec::new();
+        let mut y = top + 20.0;
+        let banner_h = Self::admin_requests_banner_h(&page);
+        if banner_h > 0.0 {
+            body.push(rounded(inner_x, y, inner_right - inner_x, banner_h - 16.0, 8.0, ADMIN_COLOR_WARNING_FILL, COLOR_WARNING, 1.0, z_admin(3)));
+            Self::admin_icon_slot(&mut body, inner_x + 32.0, y + 30.0, 7.0, z_admin(4));
+            body.push(text_node_weighted(
+                "Your organization has reached its member limit",
+                inner_x + 56.0,
+                y + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z_admin(4),
+                None,
+                600,
+            ));
+            body.push(text_node(
+                "People you approve now wait for a seat, and get in once one is free. View members to free a seat or add more to your plan.",
+                inner_x + 56.0,
+                y + 38.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(4),
+                Some(inner_right - inner_x - 72.0),
+            ));
+            y += banner_h;
+        }
+        let pending: Vec<&ActionRequest> = page.requests.iter().filter(|r| r.status == "PENDING").collect();
+        let decided: Vec<&ActionRequest> = page.requests.iter().filter(|r| r.status != "PENDING").collect();
+        let approvable = pending.iter().filter(|r| r.can_review).count();
+        let history = self.admin_pages.requests_history;
+        let pending_label = format!("Pending ({})", pending.len());
+        self.admin_tabs_with_icons(
+            &mut body,
+            &[(pending_label.as_str(), false), ("History", true)],
+            Some(usize::from(history)),
+            inner_x,
+            y,
+            z_admin(3),
+        );
+        if !history && approvable > 0 {
+            let label = format!("Approve all ({approvable})");
+            let w = self.admin_button_width(&label);
+            self.admin_button(&mut body, &label, inner_right - w, y + 2.0, true, z_admin(3));
+        }
+        y += 36.0 + 8.0;
+        let rows: &[&ActionRequest] = if history { &decided } else { &pending };
+        if rows.is_empty() {
+            let (title, description) = if history {
+                (
+                    "No reviewed requests",
+                    "After a request is approved or denied, it is recorded here along with the outcome and the administrator who reviewed it.",
+                )
+            } else {
+                (
+                    "No pending requests",
+                    "Requests from members of your organization that require administrator approval appear here, such as a request to raise a spend limit or to regain access.",
+                )
+            };
+            y += Self::admin_empty_state(&mut body, title, description, inner_x, inner_right - inner_x, y);
+        } else {
+            let mut specs: Vec<(&str, Option<f64>, bool)> = vec![
+                ("Requester", Some(260.0), false),
+                ("Type", Some(160.0), false),
+                ("Details", Some(220.0), false),
+                ("Reason", None, false),
+                ("Requested", Some(150.0), false),
+            ];
+            if history {
+                specs.push(("Reviewed by", Some(200.0), false));
+                specs.push(("Status", Some(120.0), true));
+            } else {
+                specs.push(("Actions", Some(200.0), false));
+            }
+            let columns = admin_columns(inner_x, inner_right - inner_x, &specs);
+            self.admin_table_header(&mut body, &columns, y, z_admin(3));
+            y += 41.0;
+            const ROW_H: f64 = 60.0;
+            for request in rows {
+                if y < ADMIN_FRAME_BOTTOM {
+                    self.admin_request_row(&mut body, &columns, request, history, y, ROW_H);
+                }
+                y += ROW_H;
+            }
+        }
+        let card_h = y + 20.0 - top;
+        nodes.push(rounded(card_x, top, card_w, card_h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        nodes
+    }
+
+    /// One RequestRow.
+    fn admin_request_row(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        columns: &[AdminColumn],
+        request: &ActionRequest,
+        history: bool,
+        y: f64,
+        row_h: f64,
+    ) {
+        let text_y = y + center_text(row_h, 14.0);
+        let requester = &columns[0];
+        match &request.requester_name {
+            Some(name) => {
+                nodes.push(text_node_weighted(name, requester.x + 8.0, y + 10.0, 14.0, COLOR_TEXT, z_admin(3), Some(requester.w - 16.0), 500));
+                nodes.push(text_node(&request.requester_email, requester.x + 8.0, y + 31.0, 12.0, COLOR_MUTED, z_admin(3), Some(requester.w - 16.0)));
+            }
+            None => {
+                nodes.push(text_node_weighted(&request.requester_email, requester.x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(requester.w - 16.0), 500));
+            }
+        }
+        self.admin_cell(nodes, &columns[1], request_kind_label(&request.kind), text_y, 14.0, COLOR_TEXT, z_admin(3));
+        let details = request_details(request);
+        match &request.pool_name {
+            Some(pool) => {
+                nodes.push(text_node(&details, columns[2].x + 8.0, y + 10.0, 14.0, COLOR_TEXT, z_admin(3), None));
+                nodes.push(text_node(pool, columns[2].x + 8.0, y + 31.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            }
+            None => self.admin_cell(nodes, &columns[2], &details, text_y, 14.0, COLOR_TEXT, z_admin(3)),
+        }
+        let reason = request.reason.clone().unwrap_or_else(|| "—".to_string());
+        self.admin_cell(nodes, &columns[3], &reason, text_y, 14.0, COLOR_MUTED, z_admin(3));
+        self.admin_cell(nodes, &columns[4], &format_date(&request.created_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
+        if history {
+            let decider = request.decider_email.clone().unwrap_or_else(|| "—".to_string());
+            self.admin_cell(nodes, &columns[5], &decider, text_y, 14.0, COLOR_MUTED, z_admin(3));
+            let (label, variant) = match request.status.as_str() {
+                "APPROVED" => ("Approved", BadgeVariant::Success),
+                "REJECTED" => ("Rejected", BadgeVariant::Error),
+                _ => ("Pending", BadgeVariant::Warning),
+            };
+            let w = self.measure_width_at(label, 12.0) + 16.0;
+            let status = &columns[6];
+            self.admin_badge(nodes, label, status.x + status.w - 8.0 - w, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+        } else {
+            let actions = columns[5].clone();
+            if request.can_review {
+                let w = self.admin_button(nodes, "Approve", actions.x + 8.0, y + (row_h - 32.0) / 2.0, true, z_admin(3));
+                let deny_x = actions.x + 8.0 + w + 8.0;
+                nodes.push(text_node("Deny", deny_x + 12.0, y + center_text(row_h, 13.0), 13.0, COLOR_TEXT, z_admin(3), None));
+            } else {
+                self.admin_badge(nodes, &request.reviewer_label, actions.x + 8.0, y + (row_h - 22.0) / 2.0, BadgeVariant::Outline, z_admin(3));
+            }
+        }
+        Self::admin_row_rule(nodes, columns, y + row_h, z_admin(3));
+    }
+
+    /// The admin pages' own tap zones (React's page-local controls). None
+    /// when the tap lands on no page control.
+    pub(super) fn dispatch_admin_page_tap(&mut self, nav: &str, x: f64, y: f64) -> Option<TapOutcome> {
+        if nav == "action-requests" {
+            let rects = self.admin_requests_tab_rects()?;
+            for (index, (tx, ty, tw, th)) in rects.iter().enumerate() {
+                if x >= *tx && x <= tx + tw && y >= *ty && y <= ty + th {
+                    let history = index == 1;
+                    self.admin_pages.requests_history = history;
+                    self.last_action = format!(
+                        "admin-requests-tab:{}",
+                        if history { "history" } else { "pending" }
+                    );
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        None
     }
 }
