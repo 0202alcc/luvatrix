@@ -3329,8 +3329,8 @@ fn the_search_dialog_shows_react_s_loading_and_empty_states() {
     register_test_font(&mut d);
     tap(&mut d, "sidebar-search");
 
-    // Loading with no results: React's "Searching…" interim (the spinner
-    // glyph is the icon lane's; the interim paints the labeled state).
+    // Loading with no results: React's "Searching…" state (the spinner
+    // glyph leads the label — see the icon lane's search-dialog tests).
     d.set_search_loading(true);
     let nodes = composed(&mut d, &mapped_desktop_base());
     assert!(
