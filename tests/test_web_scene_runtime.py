@@ -4643,3 +4643,20 @@ globalThis.__luvatrixGateOutcome = (async () => {
     assert "error" not in svg, f"the shipped SVG glyph fails to decode in Chrome: {outcome}"
     assert (svg["width"], svg["height"]) == (16, 16), outcome
     assert svg["ink"] > 0, outcome
+
+
+def test_rust_boot_fetches_the_overlay_icons_concurrently():
+    """The icon lane carries over a hundred glyphs: the boot fetches and
+    decodes the declared overlay assets concurrently (one settled batch,
+    so one failed glyph never blocks the rest) and inserts them into the
+    runtime in declaration order — a sequential await per glyph would
+    turn every icon into a serial round trip before the first present."""
+    boot = (ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js").read_text(
+        encoding="utf-8"
+    )
+    lane = re.search(r"overlay_image_ids\(\)[\s\S]{0,1200}?insert_asset", boot)
+    assert lane, "the boot registers the declared glyphs"
+    assert "Promise.allSettled(" in lane.group(0), (
+        "the overlay glyphs fetch + decode as one concurrent settled batch"
+    )
+    assert "skipping unloaded overlay asset" in boot, "a failed glyph still drops, never fatal"
