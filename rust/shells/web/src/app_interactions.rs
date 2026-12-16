@@ -22796,14 +22796,21 @@ impl AppInteractions {
                 0.0,
                 Z_OVERLAY + 50,
             ));
+            // React's Button (size sm): the white PlusIcon at px-3, the
+            // label gap-2 after it.
+            nodes.push(icon_node(
+                "icon-plus",
+                (page_right - 140.0 + 12.0, 60.0, 16.0, 36.0),
+                Z_OVERLAY + 51,
+            ));
             nodes.push(text_node(
                 "Create workflow",
-                page_right - 124.0,
+                page_right - 140.0 + 36.0,
                 71.0,
                 14.0,
                 COLOR_WHITE,
                 Z_OVERLAY + 51,
-                Some(120.0),
+                Some(96.0),
             ));
             // ── the search bar (React's SearchBar) ──
             nodes.push(rounded(
@@ -22817,6 +22824,13 @@ impl AppInteractions {
                 1.0,
                 Z_OVERLAY + 50,
             ));
+            // React's SearchBar: the muted MagnifyingGlass add-on leads
+            // the query.
+            nodes.push(icon_node(
+                "icon-magnifying-glass",
+                (page_x + 12.0, 112.0, 16.0, 36.0),
+                Z_OVERLAY + 51,
+            ));
             let query = self.workflows_search.as_deref().unwrap_or("");
             let (bar_text, bar_color) = if query.trim().is_empty() {
                 ("Search workflows", COLOR_MUTED)
@@ -22825,12 +22839,12 @@ impl AppInteractions {
             };
             nodes.push(text_node(
                 bar_text,
-                page_x + 12.0,
+                page_x + 36.0,
                 122.0,
                 14.0,
                 bar_color,
                 Z_OVERLAY + 51,
-                Some(420.0),
+                Some(396.0),
             ));
             // React's filter trigger: the sliders glyph at the input's
             // right edge (the icon-asset lane's image node — an
@@ -38920,6 +38934,18 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-caret-right-muted",
     "icon-plugs-primary",
     "icon-lightning-primary",
+    // The codes lane's fixed-ink variants (#472 paints them): the year
+    // pills' white trailing glyph, a missing year's muted X, the Status
+    // badge's muted missing state (12px), and the legends' / agent view's
+    // state glyphs in the CODES_COLOR_* inks (-emerald #10b981, -amber
+    // #f59e0b, -slate #94a3b8, -rose #f43f5e).
+    "icon-arrow-square-out-white",
+    "icon-x-muted",
+    "icon-warning-circle-muted",
+    "icon-check-emerald",
+    "icon-clock-amber",
+    "icon-folder-open-slate",
+    "icon-warning-circle-rose",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives

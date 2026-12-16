@@ -27453,7 +27453,10 @@ fn overlay_image_ids_carries_the_codes_ink_variants() {
         "icon-folder-open-slate",
         "icon-warning-circle-rose",
     ] {
-        assert!(ids.contains(&id.to_string()), "the {id} variant is declared: {ids:?}");
+        assert!(
+            ids.contains(&id.to_string()),
+            "the {id} variant is declared: {ids:?}"
+        );
     }
 }
 
@@ -27472,7 +27475,11 @@ fn the_workflows_page_paints_reacts_plus_and_search_glyphs() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let create = text_node_of(&nodes, "Create workflow");
     let plus = icon_node_of(&nodes, "icon-plus");
-    assert_eq!(num(create, "x"), num(plus, "x") + 24.0, "the label follows gap-2");
+    assert_eq!(
+        num(create, "x"),
+        num(plus, "x") + 24.0,
+        "the label follows gap-2"
+    );
     assert_eq!(num(plus, "x"), 1896.0 - 140.0 + 12.0, "the button's px-3");
     assert_eq!(num(plus, "y"), 60.0 + (36.0 - 16.0) / 2.0);
     let search = state(&mut d)["workflowsSearch"].clone();
