@@ -29209,8 +29209,9 @@ const ONBOARDING_ROWS_TOP: f64 = 394.0;
 /// The overlay z-band the hub paints in (above the search page's band).
 const ONBOARDING_Z_BASE: i64 = 400;
 /// React's token composites over the compiled page background: the
-/// surface-selected / muted teal-600 at 8% and 50%, the badge's gray-100,
-/// and the primary/20 progress track.
+/// success teal-600, the surface-selected / muted teal-600 at 8% and 50%,
+/// the badge's gray-100, and the primary/20 progress track.
+const ONBOARDING_SUCCESS: Rgba = Rgba(72, 129, 109, 255);
 const ONBOARDING_SURFACE_SELECTED: Rgba = Rgba(240, 245, 243, 255);
 const ONBOARDING_MUTED_FILL: Rgba = Rgba(247, 250, 249, 255);
 const ONBOARDING_BADGE_FILL: Rgba = Rgba(241, 241, 234, 255);
@@ -32811,8 +32812,8 @@ fn single_download_target(selected: &[String], rows: &[SearchHit]) -> Option<Str
 // React-derived (the compiled Figma snapshot carries no admin frame — the
 // call is documented per screen in the PR body): the admin Sidebar's band,
 // the Overview page's cards, and the tap geometry they publish. The icons'
-// glyphs ride the icon lane (React's Phosphor sources, in the shell's admin
-// ink: muted rows, primary on the active row). The chart's line/area marks ride the
+// glyphs ride the #447 icon lane; the icon slots paint as outlined circles
+// (the interim labeled-controls rule). The chart's line/area marks ride the
 // same interim: the scene carries no path nodes, so the series paints as
 // point markers connected by dotted segments.
 
@@ -32828,6 +32829,7 @@ type AdminUsersTotals = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
 struct AdminNavRow {
     label: &'static str,
     slug: &'static str,
+    sub: bool,
     caret: bool,
     rect: (f64, f64, f64, f64),
 }
@@ -32997,6 +32999,7 @@ impl AppInteractions {
                 nav_rows.push(AdminNavRow {
                     label: row_label,
                     slug,
+                    sub,
                     caret,
                     rect: (row_x, y, row_w, ADMIN_NAV_ROW_PITCH - 2.0),
                 });
@@ -33262,10 +33265,14 @@ impl AppInteractions {
             z_index: z(1),
         });
         // ── the SurfaceSidebarHeader: the back caret + the surface title ──
-        nodes.push(icon_node(
-            "icon-caret-left",
-            (ADMIN_NAV_X + 6.0, ADMIN_HEADER_Y + 2.0, 16.0, 16.0),
+        nodes.push(text_node(
+            "<",
+            ADMIN_NAV_X + 4.0,
+            ADMIN_HEADER_Y,
+            14.0,
+            COLOR_TEXT,
             z(2),
+            None,
         ));
         nodes.push(text_node(
             "Admin settings",
@@ -33313,20 +33320,21 @@ impl AppInteractions {
                     z(2),
                 ));
             }
-            // The row's icon (React's h-4 w-4 at the size=sm button's
-            // px-1.5; sub-items too — the menu button's [&>svg]:size-4
-            // wins), the label gap-1.5 after it.
-            if let Some(glyph) = admin_nav_glyph(row.label) {
-                let ink = if active { "primary" } else { "muted" };
-                nodes.push(icon_node(
-                    &format!("icon-{glyph}-{ink}"),
-                    (row.rect.0 + 6.0, row.rect.1, 16.0, row.rect.3),
-                    z(3),
-                ));
-            }
+            // The icon slot: the outlined-circle interim (the icon lane's;
+            // the sub-items' icons read smaller, React's h-3.5 vs h-4).
+            nodes.push(SceneNode::Circle {
+                cx: row.rect.0 + 8.0,
+                cy: row.rect.1 + row.rect.3 / 2.0,
+                radius: if row.sub { 5.0 } else { 6.0 },
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
             nodes.push(text_node(
                 row.label,
-                row.rect.0 + 28.0,
+                row.rect.0 + 24.0,
                 row.rect.1 + 6.0,
                 13.0,
                 if active { COLOR_TEXT } else { COLOR_MUTED },
@@ -33334,21 +33342,17 @@ impl AppInteractions {
                 None,
             ));
             if row.caret {
-                // The collapsible's caret (React's h-3 w-3 CaretDown /
-                // CaretRight at right-2 p-1).
-                let glyph = if self.admin_analytics_open {
-                    "icon-caret-down-muted"
-                } else {
-                    "icon-caret-right-muted"
-                };
-                nodes.push(SceneNode::Image {
-                    image_id: glyph.to_string(),
-                    x: ADMIN_NAV_RIGHT - 24.0,
-                    y: row.rect.1 + row.rect.3 / 2.0 - 6.0,
-                    width: 12.0,
-                    height: 12.0,
-                    z_index: z(3),
-                });
+                // The collapsible's caret (React's CaretDown/CaretRight).
+                let glyph = if self.admin_analytics_open { "v" } else { ">" };
+                nodes.push(text_node(
+                    glyph,
+                    ADMIN_NAV_RIGHT - 18.0,
+                    row.rect.1 + 7.0,
+                    11.0,
+                    COLOR_MUTED,
+                    z(3),
+                    None,
+                ));
             }
         }
         // ── the active page's body ──
@@ -33431,8 +33435,7 @@ impl AppInteractions {
                 1.0,
                 z(2),
             ));
-            // React's bell: the rounded-full primary/10 p-2 well and the
-            // size-4 text-primary BellIcon.
+            // The bell's stand-in: the light primary circle + the glyph dot.
             nodes.push(SceneNode::Circle {
                 cx: bx + 32.0,
                 cy: by + bh / 2.0,
@@ -33443,11 +33446,16 @@ impl AppInteractions {
                 stroke_align: StrokeAlign::Inside,
                 z_index: z(3),
             });
-            nodes.push(icon_node(
-                "icon-bell-primary",
-                (bx + 24.0, by, 16.0, bh),
-                z(4),
-            ));
+            nodes.push(SceneNode::Circle {
+                cx: bx + 32.0,
+                cy: by + bh / 2.0,
+                radius: 5.0,
+                fill_rgba: COLOR_PRIMARY,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(4),
+            });
             let count = data.banner_count.unwrap_or(0);
             let label = if count == 1 {
                 "1 pending request awaiting review".to_string()
@@ -33494,16 +33502,19 @@ impl AppInteractions {
                 z(4),
                 None,
             ));
-            // The dismiss: React's size-3.5 XIcon centered in its button.
+            // The dismiss X: the two strokes' stand-in.
             let (dx, dy, dw, dh) = ADMIN_BANNER_DISMISS;
-            nodes.push(SceneNode::Image {
-                image_id: "icon-x-muted".to_string(),
-                x: dx + dw / 2.0 - 7.0,
-                y: dy + dh / 2.0 - 7.0,
-                width: 14.0,
-                height: 14.0,
+            let cx = dx + dw / 2.0;
+            let cy = dy + dh / 2.0;
+            nodes.push(SceneNode::Rect {
+                x: cx - 5.0,
+                y: cy - 0.75,
+                width: 10.0,
+                height: 1.5,
+                color_rgba: COLOR_MUTED,
                 z_index: z(4),
             });
+            let _ = (cx, cy, dx, dy, dw, dh);
         }
         // The PageTitle.
         nodes.push(text_node(
@@ -33565,19 +33576,23 @@ impl AppInteractions {
             ));
             for (step_row, step) in layout.steps.iter().zip(data.steps.iter()) {
                 let (_, ry, _, _rh) = step_row.row;
-                // The state icon (React's size-4): CheckCircle (fill,
-                // success) when done, the muted CircleDashed to do, the
-                // warning WarningCircle when the check is unknown.
-                let glyph = match step.done {
-                    Some(true) => "icon-check-circle-fill-success",
-                    Some(false) => "icon-circle-dashed-muted",
-                    None => "icon-warning-circle-warning",
+                // The state icon's stand-in: filled (done) / outlined
+                // (todo) / warning (unknown) circle.
+                let (fill, stroke) = match step.done {
+                    Some(true) => (COLOR_RING, Rgba::TRANSPARENT),
+                    Some(false) => (Rgba::TRANSPARENT, COLOR_MUTED),
+                    None => (Rgba::TRANSPARENT, ADMIN_COLOR_WARNING),
                 };
-                nodes.push(icon_node(
-                    glyph,
-                    (ADMIN_CONTENT_X, ry + 6.0, 16.0, 16.0),
-                    z(3),
-                ));
+                nodes.push(SceneNode::Circle {
+                    cx: ADMIN_CONTENT_X + 8.0,
+                    cy: ry + 14.0,
+                    radius: 7.0,
+                    fill_rgba: fill,
+                    stroke_rgba: stroke,
+                    stroke_width: 1.5,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: z(3),
+                });
                 nodes.push(text_node(
                     &step.title,
                     ADMIN_CONTENT_X + 28.0,
@@ -33768,11 +33783,14 @@ impl AppInteractions {
             z(3),
             None,
         ));
-        // React's size-4 muted QuestionIcon after the title.
-        nodes.push(icon_node(
-            "icon-question-muted",
-            (gx + ADMIN_CARD_INSET + 110.0, gy + ADMIN_CARD_INSET + 4.0, 16.0, 16.0),
+        nodes.push(text_node(
+            "?",
+            gx + ADMIN_CARD_INSET + 110.0,
+            gy + ADMIN_CARD_INSET + 2.0,
+            13.0,
+            COLOR_MUTED,
             z(3),
+            None,
         ));
         if let Some((period, _, _, _)) = data
             .users_totals
@@ -33961,17 +33979,20 @@ impl AppInteractions {
                     z(2),
                 ));
             }
-            // The SecondaryNav row's icon (size-4 at px-4), the label
-            // gap-2 after it.
-            let ink = if active { "primary" } else { "muted" };
-            nodes.push(icon_node(
-                &format!("icon-{}-{ink}", admin_settings_tab_glyph(tab)),
-                (tx + 16.0, ty, 16.0, th),
-                z(3),
-            ));
+            // The icon slot (the interim outlined-circle rule).
+            nodes.push(SceneNode::Circle {
+                cx: tx + 16.0,
+                cy: ty + th / 2.0,
+                radius: 7.0,
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
             nodes.push(text_node(
                 admin_settings_tab_label(tab),
-                tx + 40.0,
+                tx + 32.0,
                 ty + 6.0,
                 13.0,
                 if active { COLOR_TEXT } else { COLOR_MUTED },
@@ -34724,8 +34745,7 @@ impl AppInteractions {
             ));
         }
         // The Active tab's dashed empty card (the dashed border's
-        // stand-in: the plain border) with React's size-9 bg-muted well
-        // and its size-4 muted KeyIcon.
+        // stand-in: the plain border; the key icon's interim circle).
         nodes.push(rounded(
             596.0,
             276.0,
@@ -34747,11 +34767,6 @@ impl AppInteractions {
             stroke_align: StrokeAlign::Inside,
             z_index: z(3),
         });
-        nodes.push(icon_node(
-            "icon-key-muted",
-            (1208.0, 308.0, 16.0, 16.0),
-            z(4),
-        ));
         nodes.push(text_node(
             "No active keys.",
             1171.0,
@@ -34903,6 +34918,8 @@ impl AppInteractions {
         None
     }
 }
+
+const ADMIN_COLOR_WARNING: Rgba = Rgba(176, 128, 32, 255);
 
 // ── Global-search parity: the /search page's paint ──────────────────────────
 impl AppInteractions {
@@ -39077,95 +39094,7 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-caret-right-muted",
     "icon-plugs-primary",
     "icon-lightning-primary",
-    // The admin chrome: the AdminSidebar rows (muted, the active row in
-    // the primary ink), the Analytics caret, the banner's bell and
-    // dismiss, the setup steps' states, the settings rail, the developer
-    // empty card's key.
-    "icon-squares-four-muted",
-    "icon-squares-four-primary",
-    "icon-gear-muted",
-    "icon-gear-primary",
-    "icon-users-muted",
-    "icon-users-primary",
-    "icon-bell-muted",
-    "icon-bell-primary",
-    "icon-hard-drive-muted",
-    "icon-hard-drive-primary",
-    "icon-plugs-connected-muted",
-    "icon-plugs-connected-primary",
-    "icon-clipboard-text-muted",
-    "icon-clipboard-text-primary",
-    "icon-code-muted",
-    "icon-code-primary",
-    "icon-chart-line-muted",
-    "icon-chart-line-primary",
-    "icon-trend-up-muted",
-    "icon-trend-up-primary",
-    "icon-chart-bar-muted",
-    "icon-chart-bar-primary",
-    "icon-target-muted",
-    "icon-target-primary",
-    "icon-stack-muted",
-    "icon-bezier-curve-muted",
-    "icon-bezier-curve-primary",
-    "icon-book-open-muted",
-    "icon-book-open-primary",
-    "icon-notebook-muted",
-    "icon-notebook-primary",
-    "icon-credit-card-muted",
-    "icon-credit-card-primary",
-    "icon-wallet-muted",
-    "icon-wallet-primary",
-    "icon-caret-down-muted",
-    "icon-x-muted",
-    "icon-circle-dashed-muted",
-    "icon-warning-circle-warning",
-    "icon-lock-muted",
-    "icon-globe-muted",
-    "icon-globe-primary",
-    "icon-file-text-muted",
-    "icon-file-text-primary",
-    "icon-cpu-muted",
-    "icon-cpu-primary",
-    "icon-key-muted",
 ];
-
-/// The AdminSidebar row's Phosphor icon (React's admin-sidebar-client
-/// nav items), by the row's label.
-fn admin_nav_glyph(label: &str) -> Option<&'static str> {
-    Some(match label {
-        "Overview" => "squares-four",
-        "Settings" => "gear",
-        "Members" => "users",
-        "Requests" => "bell",
-        "Integrations" => "hard-drive",
-        "MCPs" => "plugs-connected",
-        "Implementation" => "clipboard-text",
-        "Developer" => "code",
-        "Usage" => "chart-line",
-        "Forecast" => "trend-up",
-        "Analytics" => "chart-bar",
-        "Outcomes" => "target",
-        "Projects" => "stack",
-        "Workflows" => "bezier-curve",
-        "Parsing" => "book-open",
-        "Audit Logs" => "notebook",
-        "Billing" => "credit-card",
-        "Budgets" => "wallet",
-        _ => return None,
-    })
-}
-
-/// The admin settings rail's SecondaryNav icon (React's adminSettingsTabs).
-fn admin_settings_tab_glyph(tab: &str) -> &'static str {
-    match tab {
-        "privacy-auth" => "lock",
-        "deployment" => "globe",
-        "parsing" => "file-text",
-        "models" => "cpu",
-        _ => "gear",
-    }
-}
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
 // from React and says so). The trigger sits beside the search input (the
