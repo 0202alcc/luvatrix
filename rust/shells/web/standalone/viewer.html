@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luvatrix 2D viewer</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #f1f1ea;
+  }
+  #stage {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    object-fit: contain;
+    touch-action: none;
+  }
+  #notice {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    max-width: min(720px, 92vw);
+    padding: 10px 14px;
+    border: 1px solid #d9d9d0;
+    border-radius: 10px;
+    background: #fffdf2;
+    color: #262b27;
+    font: 13px/1.45 system-ui, sans-serif;
+    box-shadow: 0 6px 24px rgba(38, 43, 39, 0.12);
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1280" height="800"></canvas>
+<div id="notice" hidden></div>
+<input id="file-input" type="file" accept=".pdf,.dxf,application/pdf,image/vnd.dxf" hidden>
+<script type="module" src="./luvatrix-viewer-main.js"></script>
+</body>
+</html>
