@@ -5128,6 +5128,7 @@ def test_assistant_picker_glyphs_carry_their_inks():
         assert path.is_file(), f"{icon_id} ships its asset"
         assert f'fill="{fill}"' in path.read_text(encoding="utf-8"), f"{icon_id} carries {fill}"
 
+
 # ── 3D viewer parity (PG-05): the STL/node-mesh lane ────────────────────────
 # React mounts a 3D viewer for model files (kind file + mimeInfo.isModel + a
 # latestFileVersionId). The shell's Rust scene v0 vocabulary has no 3D tier

@@ -28571,6 +28571,7 @@ fn overlay_image_ids_carries_the_assistant_picker_glyphs() {
             "the {id} glyph is declared: {ids:?}"
         );
     }
+}
 
 // ── 3D viewer parity (PG-05): the model pane's data layer ───────────────────
 // React mounts a 3D viewer for a model file's page (the drive file explorer's
