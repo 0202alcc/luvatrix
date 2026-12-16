@@ -27699,3 +27699,275 @@ fn the_index_requests_card_follows_reacts_length_rule() {
         );
     }
 }
+
+// ── Tags detail: the indexed-status switch (the index-request write lane) ──
+// React's header card carries "Indexed Status:" + the IndexedToggle Switch
+// (default size, scale-125, unchecked track overridden to bg-gray-300) + the
+// caption. Toggling calls toggleTagIndexed({tagId, indexed}) — which upserts
+// (true) or deletes (false) the viewer's learnFileRequest, the very row the
+// Index File Requests card lists — then router.refresh(). The shell flips
+// optimistically (the settings switches' useOptimistic precedent), disables
+// the switch while the write is in flight (React's isLoading), publishes a
+// one-shot commit for the bridge, and the bridge settles the flip (kept on
+// success, reverted on failure or an unserved invoker) before the
+// authoritative getTag refetch re-adopts.
+
+const SWITCH_PRIMARY: [u8; 4] = [105, 154, 137, 255];
+const SWITCH_GRAY_300: [u8; 4] = [209, 213, 219, 255];
+
+fn tag_index_switch(d: &mut AppInteractions) -> Value {
+    state(d)["tagDetailSwitch"].clone()
+}
+
+fn tap_tag_index_switch(d: &mut AppInteractions) -> String {
+    let rect = tag_index_switch(d);
+    assert!(rect.is_object(), "the switch publishes its rect: {rect}");
+    d.tap(
+        rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() / 2.0,
+        rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+/// The switch's painted track and thumb (the rounded rects inside the
+/// published rect).
+fn painted_switch(nodes: &[Value], rect: &Value) -> (Value, Value) {
+    let (x, y) = (rect["x"].as_f64().unwrap(), rect["y"].as_f64().unwrap());
+    let track = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["x"] == x && n["y"] == y)
+        .unwrap_or_else(|| panic!("the track paints at the published rect {rect}"))
+        .clone();
+    let thumb = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["width"] == 25.0
+                && n["y"].as_f64().is_some_and(|ty| (ty - (y + 2.5)).abs() < 0.01)
+        })
+        .unwrap_or_else(|| panic!("the 25px thumb paints inside {rect}"))
+        .clone();
+    (track, thumb)
+}
+
+#[test]
+fn the_detail_paints_reacts_indexed_status_row_and_switch() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    let label = styled_text_nodes(&nodes, "Indexed Status:");
+    assert_eq!(label.len(), 1, "React's label copy paints: {texts:?}");
+    assert_eq!(label[0]["font_weight"], 500, "React's font-medium label");
+    assert!(
+        texts.iter().any(|t| t == "Files in this tag will be auto-indexed"),
+        "the indexed caption paints: {texts:?}"
+    );
+    let kinds: Vec<String> = tag_detail_rows(&mut d)
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["index-status", "index-caption", "file", "file"],
+        "React's page order: the header card's status, then the files"
+    );
+    // The Switch: default h-6 w-11 at scale-125 (30x55), right-aligned on
+    // the status row, checked = the primary track, thumb at the right.
+    let rect = tag_index_switch(&mut d);
+    assert_eq!(rect["width"], 55.0, "w-11 x 1.25: {rect}");
+    assert_eq!(rect["height"], 30.0, "h-6 x 1.25: {rect}");
+    let (track, thumb) = painted_switch(&nodes, &rect);
+    assert_eq!(track["color_rgba"], json!(SWITCH_PRIMARY), "checked: bg-primary");
+    assert_eq!(track["radius"], 15.0, "rounded-full");
+    assert_eq!(thumb["color_rgba"], json!([255, 255, 255, 255]), "bg-background thumb");
+    assert_eq!(
+        thumb["x"].as_f64().unwrap(),
+        rect["x"].as_f64().unwrap() + 27.5,
+        "checked: the thumb rides translate-x-5 (x1.25) inside the border"
+    );
+
+    // Unindexed: the gray-300 track override, the thumb home, the caption.
+    let mut u = desktop();
+    register_test_font(&mut u);
+    open_tag_detail(
+        &mut u,
+        &tag_detail_with_links().replace(r#""indexed": true"#, r#""indexed": false"#),
+    );
+    let nodes = composed(&mut u, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Files in this tag are not auto-indexed"),
+        "the unindexed caption paints: {texts:?}"
+    );
+    let rect = tag_index_switch(&mut u);
+    let (track, thumb) = painted_switch(&nodes, &rect);
+    assert_eq!(
+        track["color_rgba"],
+        json!(SWITCH_GRAY_300),
+        "unchecked: React's bg-gray-300 override"
+    );
+    assert_eq!(
+        thumb["x"].as_f64().unwrap(),
+        rect["x"].as_f64().unwrap() + 2.5,
+        "unchecked: the thumb sits home inside the border"
+    );
+}
+
+#[test]
+fn the_index_switch_flips_optimistically_and_publishes_one_commit() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    // The label is a plain <p> in React — only the switch toggles.
+    tap_tag_detail_row(&mut d, "index-status", None);
+    assert!(
+        state(&mut d)["tagIndexCommitted"].is_null(),
+        "the label is not the switch"
+    );
+    assert_eq!(tap_tag_index_switch(&mut d), "tag-index-toggle:t-1:false");
+    let s = state(&mut d);
+    assert_eq!(s["tagDetail"]["indexed"], false, "the flip paints first");
+    assert_eq!(s["tagDetail"]["indexPending"], true, "the write is in flight");
+    assert_eq!(
+        s["tagIndexCommitted"],
+        json!({"tagId": "t-1", "indexed": false, "seq": 1}),
+        "the one-shot carries React's toggleTagIndexed input"
+    );
+    // In flight, the switch paints disabled (opacity-50) and ignores taps.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let rect = tag_index_switch(&mut d);
+    let (track, thumb) = painted_switch(&nodes, &rect);
+    assert_eq!(track["color_rgba"], json!([209, 213, 219, 128]), "disabled: half ink");
+    assert_eq!(thumb["color_rgba"], json!([255, 255, 255, 128]), "disabled: half ink");
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "Files in this tag are not auto-indexed"),
+        "the caption follows the flip"
+    );
+    tap_tag_index_switch(&mut d);
+    let s = state(&mut d);
+    assert_eq!(s["tagIndexCommitted"]["seq"], 1, "a disabled switch commits nothing");
+    assert_eq!(s["tagDetail"]["indexed"], false);
+}
+
+#[test]
+fn settling_the_toggle_confirms_or_reverts_the_flip() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    tap_tag_index_switch(&mut d);
+    // A settle for another tag never touches this one's write.
+    assert!(!d.settle_tag_indexed("t-9".to_string(), false));
+    assert_eq!(state(&mut d)["tagDetail"]["indexPending"], true);
+    // Success keeps the flip (React's setIndexed(checked)).
+    assert!(d.settle_tag_indexed("t-1".to_string(), true));
+    let s = state(&mut d);
+    assert_eq!(s["tagDetail"]["indexPending"], false, "the switch re-enables");
+    assert_eq!(s["tagDetail"]["indexed"], false, "success keeps the flip");
+    // Nothing in flight: a settle is a no-op.
+    assert!(!d.settle_tag_indexed("t-1".to_string(), true));
+    // Failure reverts (React's catch path never moved the switch).
+    composed(&mut d, &mapped_desktop_base());
+    assert_eq!(tap_tag_index_switch(&mut d), "tag-index-toggle:t-1:true");
+    assert_eq!(state(&mut d)["tagIndexCommitted"]["seq"], 2);
+    assert!(d.settle_tag_indexed("t-1".to_string(), false));
+    let s = state(&mut d);
+    assert_eq!(s["tagDetail"]["indexed"], false, "the failed write reverts");
+    assert_eq!(s["tagDetail"]["indexPending"], false);
+}
+
+#[test]
+fn the_authoritative_refetch_replaces_the_optimistic_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_requests(&format!("[{ALEC_REQUEST}]")));
+    tap_tag_index_switch(&mut d);
+    assert!(d.settle_tag_indexed("t-1".to_string(), true));
+    assert_eq!(state(&mut d)["tagDetail"]["indexed"], false);
+    // The server's truth: unindex deletes only the viewer's own request,
+    // so another requester keeps the tag indexed.
+    d.apply_tag_detail_native(&tag_detail_with_requests(&format!("[{OPS_REQUEST}]")))
+        .expect("the refetch adopts");
+    let s = state(&mut d);
+    assert_eq!(s["tagDetail"]["indexed"], true, "the refetch is the truth");
+    assert_eq!(s["tagDetail"]["indexRequests"][0]["id"], "r-2");
+    // A detail for another tag drops a write still in flight for this one.
+    composed(&mut d, &mapped_desktop_base());
+    tap_tag_index_switch(&mut d);
+    assert_eq!(state(&mut d)["tagDetail"]["indexPending"], true);
+    d.apply_tag_detail_native(&tag_detail_with_links().replace(r#""id": "t-1""#, r#""id": "t-2""#))
+        .expect("another tag adopts");
+    let s = state(&mut d);
+    assert_eq!(s["tagDetail"]["id"], "t-2");
+    assert_eq!(s["tagDetail"]["indexPending"], false, "no write is in flight for t-2");
+    assert!(!d.settle_tag_indexed("t-1".to_string(), false), "the stale settle is dropped");
+    assert_eq!(state(&mut d)["tagDetail"]["indexed"], true);
+}
+
+#[test]
+fn the_empty_tag_detail_paints_reacts_no_files_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(
+        &mut d,
+        r#"{"id":"t-2","name":"Empty tag","namespace":"user","fileCount":0,"indexed":false,"files":[]}"#,
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in [
+        "Empty tag",
+        "Indexed Status:",
+        "Files in this tag are not auto-indexed",
+        "No files in this tag yet",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "{copy} paints: {texts:?}");
+    }
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the detail owns the region even with no files: {texts:?}"
+    );
+    let kinds: Vec<String> = tag_detail_rows(&mut d)
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["index-status", "index-caption", "no-files"]);
+}
+
+#[test]
+fn the_status_row_waits_for_the_indexed_flag() {
+    // Absence stays absence: without the flag there is no state to paint
+    // the switch from, so the row (and its write lane) stays out.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(
+        &mut d,
+        &tag_detail_with_links().replace(r#""indexed": true,"#, ""),
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(!texts.iter().any(|t| t == "Indexed Status:"), "{texts:?}");
+    assert!(tag_index_switch(&mut d).is_null(), "no switch, no rect");
+    assert_eq!(tag_detail_rows(&mut d)[0]["kind"], "file");
+}
+
+#[test]
+fn the_index_switch_lives_only_on_the_open_detail() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    let rect = tag_index_switch(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Home");
+    composed(&mut d, &mapped_desktop_base());
+    assert!(tag_index_switch(&mut d).is_null(), "the rect leaves with the detail");
+    d.tap(
+        rect["x"].as_f64().unwrap() + 20.0,
+        rect["y"].as_f64().unwrap() + 15.0,
+    );
+    assert!(
+        state(&mut d)["tagIndexCommitted"].is_null(),
+        "the old spot commits nothing once the detail is gone"
+    );
+}
