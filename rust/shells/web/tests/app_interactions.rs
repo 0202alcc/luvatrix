@@ -29237,3 +29237,213 @@ fn every_admin_page_lane_leaves_the_at_rest_frame_untouched() {
         "the at-rest composed page is byte-identical across composes"
     );
 }
+
+// The admin chrome (#460's outlined-circle interim): React's AdminSidebar
+// rows carry their Phosphor icons (h-4 w-4 at the size=sm button's px-1.5,
+// the label gap-1.5 after); the SurfaceSidebarHeader's back is CaretLeft;
+// the Analytics collapsible trails CaretDown/CaretRight (h-3 w-3, right-2
+// p-1); the requests banner's BellIcon (text-primary) rides its primary
+// well and the dismiss is XIcon (size-3.5); the setup steps' states are
+// CheckCircle (fill, success) / CircleDashed (muted) / WarningCircle
+// (warning); the settings rail's SecondaryNav icons (Gear, Lock, Globe,
+// FileText, Cpu); the developer empty card's KeyIcon; the active-users
+// card's QuestionIcon. The glyphs ride the shell's own admin ink — muted
+// rows, the primary ink on the active row (the stand-ins' rule).
+
+const ADMIN_NAV_GLYPHS: &[(&str, &str)] = &[
+    ("Overview", "squares-four"),
+    ("Settings", "gear"),
+    ("Members", "users"),
+    ("Requests", "bell"),
+    ("Integrations", "hard-drive"),
+    ("MCPs", "plugs-connected"),
+    ("Implementation", "clipboard-text"),
+    ("Developer", "code"),
+    ("Usage", "chart-line"),
+    ("Forecast", "trend-up"),
+    ("Analytics", "chart-bar"),
+    ("Projects", "stack"),
+    ("Workflows", "bezier-curve"),
+    ("Parsing", "book-open"),
+    ("Audit Logs", "notebook"),
+    ("Billing", "credit-card"),
+    ("Budgets", "wallet"),
+];
+
+fn admin_nav_label<'a>(nodes: &'a [Value], label: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"] == label
+                && num(n, "x") > 280.0
+                && num(n, "x") < 512.0
+        })
+        .unwrap_or_else(|| panic!("the {label} nav row paints"))
+}
+
+fn open_admin_overview(d: &mut AppInteractions) {
+    register_test_font(d);
+    tap_menu_option(d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+}
+
+#[test]
+fn the_admin_nav_rows_paint_reacts_phosphor_glyphs() {
+    let mut d = desktop();
+    open_admin_overview(&mut d);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    for (label, glyph) in ADMIN_NAV_GLYPHS {
+        let ink = if *label == "Overview" { "primary" } else { "muted" };
+        let id = format!("icon-{glyph}-{ink}");
+        let text = admin_nav_label(&nodes, label);
+        let icon = icon_nodes(&nodes, &id)
+            .into_iter()
+            .find(|n| num(n, "y") == num(text, "y"))
+            .unwrap_or_else(|| panic!("{label} carries {id} on its row"));
+        assert_eq!(
+            num(icon, "x") + 22.0,
+            num(text, "x"),
+            "{label}: React's px-1.5 glyph, the label gap-1.5 after"
+        );
+        assert_eq!(num(icon, "width"), 16.0);
+    }
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "circle" && num(n, "cx") < 512.0 && n["radius"] == 6.0),
+        "the outlined-circle interim leaves the nav"
+    );
+    assert_icons_declared(&d, &nodes);
+
+    // The gated Outcomes sub-item carries React's TargetIcon.
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let text = admin_nav_label(&nodes, "Outcomes");
+    assert!(icon_nodes(&nodes, "icon-target-muted")
+        .into_iter()
+        .any(|n| num(n, "y") == num(text, "y")));
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_admin_chrome_paints_reacts_carets_bell_and_dismiss() {
+    let mut d = desktop();
+    open_admin_overview(&mut d);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    for stand_in in ["<", "v", ">"] {
+        assert!(
+            !texts.iter().any(|t| t == stand_in),
+            "the {stand_in:?} text stand-in leaves"
+        );
+    }
+    let title = text_node_of(&nodes, "Admin settings");
+    let back = icon_node_of(&nodes, "icon-caret-left");
+    assert!(num(back, "x") < num(title, "x"), "the back caret leads the title");
+    let analytics = admin_nav_label(&nodes, "Analytics");
+    let caret = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "image"
+                && (n["image_id"] == "icon-caret-down-muted"
+                    || n["image_id"] == "icon-caret-right-muted")
+                && num(n, "x") > 470.0
+        })
+        .expect("the Analytics collapsible trails its caret");
+    assert_eq!(num(caret, "width"), 12.0, "React's h-3 w-3");
+    assert!((num(caret, "y") + 6.0 - (num(analytics, "y") + 8.0)).abs() <= 1.0);
+
+    let bell = icon_node_of(&nodes, "icon-bell-primary");
+    let well = nodes
+        .iter()
+        .find(|n| n["type"] == "circle" && n["radius"] == 16.0)
+        .expect("the bell's primary well");
+    assert_eq!(num(bell, "x") + 8.0, num(well, "cx"));
+    assert_eq!(num(bell, "y") + 8.0, num(well, "cy"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "circle" && n["radius"] == 5.0 && num(n, "cx") == num(well, "cx")),
+        "the glyph dot stand-in leaves"
+    );
+    let dismiss = icon_node_of(&nodes, "icon-x-muted");
+    assert_eq!(num(dismiss, "width"), 14.0, "React's size-3.5");
+    assert_eq!(num(dismiss, "x") + 7.0, 1812.0 + 12.0);
+    assert_eq!(num(dismiss, "y") + 7.0, 58.0 + 14.0);
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_admin_setup_steps_paint_reacts_state_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let envelope = admin_overview_envelope().replace(
+        r#""actions": []}
+      ],"#,
+        r#""actions": []},
+        {"id": "sso", "title": "Configure SSO", "description": "Require sign-in through your IdP.", "guideHref": null, "status": {"done": null, "summary": null, "proof": []}, "actions": []}
+      ],"#,
+    );
+    d.apply_admin_overview_data_native(&envelope)
+        .expect("the overview adopts");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    for (title, glyph) in [
+        ("Connect Slack", "icon-circle-dashed-muted"),
+        ("Invite your team", "icon-check-circle-fill-success"),
+        ("Configure SSO", "icon-warning-circle-warning"),
+    ] {
+        let text = text_node_of(&nodes, title);
+        let icon = icon_nodes(&nodes, glyph)
+            .into_iter()
+            .find(|n| num(n, "y") == num(text, "y"))
+            .unwrap_or_else(|| panic!("{title} leads with {glyph}"));
+        assert_eq!(num(icon, "x"), num(text, "x") - 28.0);
+        assert_eq!(num(icon, "width"), 16.0, "React's size-4");
+    }
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_admin_settings_tabs_and_developer_key_paint_reacts_glyphs() {
+    let mut d = desktop();
+    open_admin_overview(&mut d);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let users = text_node_of(&nodes, "Active users");
+    let question = icon_node_of(&nodes, "icon-question-muted");
+    assert!(num(question, "x") > num(users, "x"), "the help glyph trails the title");
+    assert!(!node_texts(&nodes).iter().any(|t| t == "?"));
+
+    assert_eq!(d.tap(380.0, 134.0).last_action(), "admin-nav:settings");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    for (label, id) in [
+        ("General", "icon-gear-primary"),
+        ("Privacy & Auth", "icon-lock-muted"),
+        ("Deployment", "icon-globe-muted"),
+        ("Indexing", "icon-file-text-muted"),
+        ("Models", "icon-cpu-muted"),
+    ] {
+        let text = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == label && num(n, "x") < 840.0)
+            .unwrap_or_else(|| panic!("the {label} tab paints"));
+        let icon = icon_nodes(&nodes, id)
+            .into_iter()
+            .find(|n| num(n, "y") == num(text, "y"))
+            .unwrap_or_else(|| panic!("{label} carries {id}"));
+        assert_eq!(num(icon, "x"), 596.0 + 16.0, "the SecondaryNav row's px-4");
+        assert_eq!(num(text, "x"), num(icon, "x") + 24.0, "gap-2");
+    }
+    assert_icons_declared(&d, &nodes);
+
+    assert_eq!(d.tap(380.0, 358.0).last_action(), "admin-nav:developer");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let key = icon_node_of(&nodes, "icon-key-muted");
+    assert_eq!((num(key, "x"), num(key, "y")), (1208.0, 308.0), "centered in the size-9 well");
+    assert_icons_declared(&d, &nodes);
+}
