@@ -3250,6 +3250,22 @@ impl AppInteractions {
         is_double: bool,
         modifiers: Option<TapModifiers>,
     ) -> TapOutcome {
+        let outcome = self.tap_dispatch_inner(x, y, is_double, modifiers);
+        // React's ProjectsFilterDrawer unmounts with the /projects page:
+        // whichever tap navigated away, the drawer closes with it.
+        if self.projects_filter_menu.is_some() && self.screen_key() != "projects" {
+            self.close_projects_filters();
+        }
+        outcome
+    }
+
+    fn tap_dispatch_inner(
+        &mut self,
+        x: f64,
+        y: f64,
+        is_double: bool,
+        modifiers: Option<TapModifiers>,
+    ) -> TapOutcome {
         // Misc parity: a full-frame page owns the frame — the compiled
         // controls and the other screens' regions yield entirely (React
         // serves these pages outside the dashboard; nothing behind them
@@ -6208,46 +6224,7 @@ impl AppInteractions {
         let pdf_scroll_x_value = self.pdf_scroll_x;
         let pdf_zoom_value = self.pdf_zoom;
         let pdf_current_page_value = self.pdf_current_page();
-        // Misc parity: the full-frame family ranks ABOVE the dashboard's
-        // screens — React serves those routes outside the dashboard
-        // layout, so while one owns the frame the chain reports it first.
-        let misc_screen_key: &str = if let Some(misc) = &self.misc_screen {
-            misc.key()
-        } else if self.admin_screen {
-            "admin"
-        } else if self.dev_screen {
-            "dev"
-        } else if self.workflows_screen {
-            "workflows"
-        } else if self.share_panel.is_some() {
-            "drive-share"
-        } else if self.move_picker.is_some() {
-            "drive-move"
-        } else if self.drive_file.is_some() {
-            "drive-file"
-        } else if self.drive_screen {
-            "drive"
-        } else if self.project_detail.is_some() {
-            "project-detail"
-        } else if self.projects_screen {
-            "projects"
-        } else if self.tag_detail.is_some() {
-            "tag-detail"
-        } else if self.tags_screen {
-            "tags"
-        } else if self.codes_screen {
-            "codes"
-        } else if self.search_screen {
-            "search"
-        } else if self.settings_screen {
-            "settings"
-        } else if self.parse_screen {
-            "parse"
-        } else if self.onboarding_screen {
-            "onboarding"
-        } else {
-            "chat"
-        };
+        let misc_screen_key: &str = self.screen_key();
         let misc_page_state = self.misc_state_json();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
@@ -11180,6 +11157,59 @@ impl AppInteractions {
         Some((donors.first_title_y, donors.pitch))
     }
 
+    /// The surface that owns the frame (the published `screen`). Misc
+    /// parity: the full-frame family ranks ABOVE the dashboard's screens —
+    /// React serves those routes outside the dashboard layout, so while
+    /// one owns the frame the chain reports it first.
+    fn screen_key(&self) -> &'static str {
+        if let Some(misc) = &self.misc_screen {
+            misc.key()
+        } else if self.admin_screen {
+            "admin"
+        } else if self.dev_screen {
+            "dev"
+        } else if self.workflows_screen {
+            "workflows"
+        } else if self.share_panel.is_some() {
+            "drive-share"
+        } else if self.move_picker.is_some() {
+            "drive-move"
+        } else if self.drive_file.is_some() {
+            "drive-file"
+        } else if self.drive_screen {
+            "drive"
+        } else if self.project_detail.is_some() {
+            "project-detail"
+        } else if self.projects_screen {
+            "projects"
+        } else if self.tag_detail.is_some() {
+            "tag-detail"
+        } else if self.tags_screen {
+            "tags"
+        } else if self.codes_screen {
+            "codes"
+        } else if self.search_screen {
+            "search"
+        } else if self.settings_screen {
+            "settings"
+        } else if self.parse_screen {
+            "parse"
+        } else if self.onboarding_screen {
+            "onboarding"
+        } else {
+            "chat"
+        }
+    }
+
+    /// Close React's ProjectsFilterDrawer — its open card, the type
+    /// options menu, and the date capture (the drawer's own transient
+    /// state; the chosen filter values stay with the list).
+    fn close_projects_filters(&mut self) {
+        self.projects_filter_menu = None;
+        self.projects_type_menu_open = false;
+        self.projects_date_capture = None;
+    }
+
     /// The compiled region's painted slot under `y` for the surfaces that
     /// own it (the projects list and detail, the drive list, its search
     /// hits, file page, share panel, and move picker), on the same painted
@@ -15071,12 +15101,15 @@ impl AppInteractions {
                 && self.spec.name == "desktop";
         }
         if control.id == "projects-type-select" || control.id == "projects-date-input" {
-            // The drawer's inputs live only while the drawer is open.
-            return self.projects_filter_menu.is_some();
+            // The drawer's inputs live only while the drawer is open over
+            // the projects list.
+            return self.projects_filter_menu.is_some() && self.screen_key() == "projects";
         }
         if control.id == "projects-clear-filters" {
             // React renders the Clear button only while a filter is active.
-            return self.projects_filter_menu.is_some() && self.projects_has_active_filters();
+            return self.projects_filter_menu.is_some()
+                && self.screen_key() == "projects"
+                && self.projects_has_active_filters();
         }
         if control.id == "projects-hero-cta" {
             // Projects slice 3: the hero's CTA is live only while the
@@ -15211,6 +15244,8 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // React mounts the page fresh: the filters drawer starts closed.
+            self.close_projects_filters();
             // The destinations are exclusive (React navigates away):
             // opening Projects leaves the onboarding hub.
             self.leave_onboarding_screen();
@@ -22515,8 +22550,9 @@ impl AppInteractions {
             }
         }
         // The drawer: React's ProjectsFilterDrawer as a card anchored
-        // under the trigger (align end), React's copy verbatim.
-        if self.projects_filter_menu.is_some() {
+        // under the trigger (align end), React's copy verbatim — only
+        // while the projects list owns the frame.
+        if self.projects_filter_menu.is_some() && self.screen_key() == "projects" {
             let (dx, dy, dw, dh) = PROJECTS_FILTER_DRAWER;
             nodes.push(SceneNode::Shadow {
                 x: dx,
