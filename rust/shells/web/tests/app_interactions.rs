@@ -27301,11 +27301,13 @@ fn the_year_badges_sort_descending_like_react() {
 fn the_year_badges_carry_reacts_state_and_link_icons() {
     let mut d = codes_on_page("model-codes");
     let nodes = composed(&mut d, &mapped_desktop_base());
+    // The inks follow the pill: white on the colored pills
+    // (text-primary-foreground), muted on the missing year's outline span.
     for (year, lead, trails) in [
         (2024, "icon-check", true),
         (2021, "icon-clock", true),
         (2018, "icon-folder-open", true),
-        (2015, "icon-x", false),
+        (2015, "icon-x-muted", false),
         (2012, "icon-clock", true),
     ] {
         let badge = codes_year_badge(&mut d, "IBC", year);
@@ -27316,9 +27318,9 @@ fn the_year_badges_carry_reacts_state_and_link_icons() {
         );
         let trail = (x + w - 8.0 - 12.0, y + (h - 12.0) / 2.0, 12.0, 12.0);
         assert_eq!(
-            image_at(&nodes, "icon-arrow-square-out", trail),
+            image_at(&nodes, "icon-arrow-square-out-white", trail),
             trails,
-            "the {year} badge's ArrowSquareOut follows React's !isMissing"
+            "the {year} badge's white ArrowSquareOut follows React's !isMissing"
         );
         let label = styled_text_nodes(&nodes, &year.to_string())
             .into_iter()
@@ -27336,9 +27338,8 @@ fn the_year_badges_carry_reacts_state_and_link_icons() {
 #[test]
 fn the_documents_status_badges_carry_reacts_state_icons() {
     // React's Status badge leads with Check (processed), Clock
-    // (unprocessed), or WarningCircle (missing). Phosphor's WarningCircle
-    // is not in the icon register (the icon lane's), so that slot paints
-    // the outlined-circle interim at the same geometry.
+    // (unprocessed), or WarningCircle (missing — in the outline badge's
+    // muted ink).
     let status_icon = |d: &mut AppInteractions, row: usize| -> (Vec<Value>, f64) {
         let link = codes_document_links(d)[row].clone();
         (
@@ -27360,10 +27361,14 @@ fn the_documents_status_badges_carry_reacts_state_icons() {
     );
     let (nodes, y) = status_icon(&mut d, 1);
     assert!(
-        nodes.iter().any(|n| n["type"] == "circle"
+        image_at(&nodes, "icon-warning-circle", (308.0, y + 6.0, 12.0, 12.0)),
+        "the missing row leads with WarningCircle"
+    );
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "circle"
             && n["cx"].as_f64() == Some(314.0)
             && n["cy"].as_f64() == Some(y + 12.0)),
-        "the missing row's WarningCircle slot paints the interim"
+        "the interim left with the glyph"
     );
 
     let mut d = desktop();
@@ -27420,6 +27425,159 @@ fn overlay_image_ids_carries_the_codes_glyphs() {
     for id in ["icon-link", "icon-clock", "icon-folder-open"] {
         assert!(ids.contains(&id.to_string()), "the {id} glyph is declared");
     }
+}
+
+// The legends and the agent view's state icons carry React's colored
+// inks (`flex items-center gap-2`: the w-3 h-3 dot, the h-4 w-4 icon, the
+// label; items at gap-4): emerald Check, amber Clock, slate FolderOpen,
+// rose WarningCircle. The colored glyph variants (and the white / muted
+// ones the pills use) ride the icon lane (#474): its register declares
+// and ships them.
+
+/// The legend items at one row: each dot's x (sorted) with its rgba.
+fn legend_dots(nodes: &[Value], y: f64) -> Vec<(f64, Value)> {
+    let mut dots: Vec<(f64, Value)> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(y)
+                && n["width"].as_f64() == Some(12.0)
+                && n["height"].as_f64() == Some(12.0)
+        })
+        .map(|n| (n["x"].as_f64().unwrap(), n["color_rgba"].clone()))
+        .collect();
+    dots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    dots
+}
+
+fn assert_legend_icons(nodes: &[Value], dot_y: f64, expected: &[(&str, &str, [u8; 4])]) {
+    let dots = legend_dots(nodes, dot_y);
+    assert_eq!(dots.len(), expected.len(), "one dot per legend item");
+    let mut previous_label_end = f64::MIN;
+    for ((x, rgba), (icon, label, color)) in dots.iter().zip(expected) {
+        assert_eq!(rgba, &json!(color), "the {label} dot's ink");
+        assert!(
+            image_at(nodes, icon, (x + 20.0, dot_y - 2.0, 16.0, 16.0)),
+            "the {label} item's {icon} follows its dot at gap-2"
+        );
+        let text = nodes
+            .iter()
+            .find(|n| {
+                n["type"] == "text"
+                    && n["x"].as_f64() == Some(x + 44.0)
+                    && n["text"].as_str().is_some_and(|t| t.starts_with(label))
+            })
+            .unwrap_or_else(|| panic!("the {label} label follows its icon at gap-2"));
+        assert!(*x > previous_label_end, "the {label} item follows the last");
+        previous_label_end = text["x"].as_f64().unwrap();
+    }
+}
+
+#[test]
+fn the_progress_legend_carries_reacts_state_icons() {
+    let mut d = codes_on_page("model-codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_legend_icons(
+        &nodes,
+        680.0,
+        &[
+            ("icon-check-emerald", "Processed:", [16, 185, 129, 255]),
+            ("icon-clock-amber", "Unprocessed:", [245, 158, 11, 255]),
+            ("icon-folder-open-slate", "Empty folder:", [148, 163, 184, 255]),
+            ("icon-warning-circle-rose", "Missing:", [244, 63, 94, 255]),
+        ],
+    );
+}
+
+#[test]
+fn the_documents_coverage_legend_carries_reacts_state_icons() {
+    let mut d = codes_on_page("documents");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_legend_icons(
+        &nodes,
+        380.0,
+        &[
+            ("icon-check-emerald", "Processed:", [16, 185, 129, 255]),
+            ("icon-clock-amber", "Unprocessed:", [245, 158, 11, 255]),
+            ("icon-warning-circle-rose", "Missing:", [244, 63, 94, 255]),
+        ],
+    );
+}
+
+#[test]
+fn the_agent_views_hit_badges_carry_reacts_state_icons() {
+    // getStateIcon: h-3 w-3 mr-1 leading each model-code hit's outline
+    // badge — emerald Check included, amber Clock unprocessed, rose
+    // WarningCircle missing.
+    let hit_icon = |nodes: &[Value], label: &str, icon: &str| {
+        let text = styled_text_nodes(nodes, label)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("the {label} hit paints"))
+            .clone();
+        let (tx, ty) = (text["x"].as_f64().unwrap(), text["y"].as_f64().unwrap());
+        assert!(
+            image_at(nodes, icon, (tx - CODES_BADGE_ICON_SLOT, ty + 3.0, 12.0, 12.0)),
+            "the {label} hit leads with {icon}"
+        );
+    };
+    let mut d = codes_on_page("explorer");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    hit_icon(&nodes, "icc_ibc_2018", "icon-check-emerald");
+    hit_icon(&nodes, "icc_ifc_2021", "icon-warning-circle-rose");
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_proof_data().replacen(
+        r#""state": "missing""#,
+        r#""state": "unprocessed""#,
+        1,
+    ))
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    hit_icon(&nodes, "icc_ifc_2021", "icon-clock-amber");
+}
+
+/// The glyph variants the codes paint references that the icon lane
+/// (#474) declares and ships — this lane adds no assets for them.
+const CODES_ICON_LANE_PENDING: &[&str] = &[
+    "icon-arrow-square-out-white",
+    "icon-check-emerald",
+    "icon-clock-amber",
+    "icon-folder-open-slate",
+    "icon-warning-circle",
+    "icon-warning-circle-rose",
+    "icon-x-muted",
+];
+
+#[test]
+fn the_codes_paint_awaits_exactly_the_icon_lanes_variants() {
+    // Every icon the codes pages paint is declared, except exactly the
+    // icon lane's pending variants. When #474 lands and merges in, this
+    // pending set must shrink to empty: a name left over here is an id
+    // mismatch between the lanes (the glyph would drop silently at boot).
+    let mut painted = std::collections::BTreeSet::new();
+    let declared = desktop().overlay_image_ids();
+    for page in ["explorer", "documents", "model-codes"] {
+        let mut d = codes_on_page(page);
+        for node in composed(&mut d, &mapped_desktop_base()) {
+            if let Some(id) = node["image_id"].as_str() {
+                if id.starts_with("icon-") {
+                    painted.insert(id.to_string());
+                }
+            }
+        }
+    }
+    let undeclared: Vec<&str> = painted
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !declared.iter().any(|known| known == id))
+        .collect();
+    assert_eq!(
+        undeclared, CODES_ICON_LANE_PENDING,
+        "the codes paint's undeclared glyphs are exactly the icon lane's pending variants"
+    );
 }
 
 // ── Admin parity (LPM-15): the admin surface — the destinations entry, the
