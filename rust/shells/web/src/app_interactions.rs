@@ -13571,16 +13571,17 @@ impl AppInteractions {
         // uses), rather than the two that `pdf_current_page` and
         // `pdf_page_box` would each take on their own.
         let (cards, _, max_scroll) = self.pdf_stack(panel);
-        let sheet_box = current_page_in(&cards, panel, self.pdf_scroll, max_scroll).and_then(|page| {
-            let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, ..)| *p == page)?;
-            let (box_w, box_h) = self
-                .pdf
-                .as_ref()
-                .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
-                .map(page_box_dims)
-                .unwrap_or(DEFAULT_PAGE_BOX);
-            Some(rect(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h)))
-        });
+        let sheet_box =
+            current_page_in(&cards, panel, self.pdf_scroll, max_scroll).and_then(|page| {
+                let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, ..)| *p == page)?;
+                let (box_w, box_h) = self
+                    .pdf
+                    .as_ref()
+                    .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
+                    .map(page_box_dims)
+                    .unwrap_or(DEFAULT_PAGE_BOX);
+                Some(rect(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h)))
+            });
         json!({
             "panel": rect(layout.panel),
             "thumbsToggle": rect(layout.thumbs_toggle),
@@ -19026,8 +19027,12 @@ impl AppInteractions {
             // a linear `pages.iter().find()` inside the per-page loops is
             // quadratic in the page count — the same shape the
             // `pdf_page_box` hoist removed from the stack walk.
-            let page_index: std::collections::HashMap<u64, usize> =
-                pdf.pages.iter().enumerate().map(|(i, row)| (row.page, i)).collect();
+            let page_index: std::collections::HashMap<u64, usize> = pdf
+                .pages
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (row.page, i))
+                .collect();
             // The pane surface: the React split pane's own
             // bg-background — full-bleed, square corners, no floating
             // shadow (the pane docks; it does not float).
@@ -19568,7 +19573,11 @@ impl AppInteractions {
                                 .get((*page - 1).min(sheets.len() as u64) as usize)
                                 .map(|sheet| {
                                     (
-                                        fitted_box_in_card((*cx, *cy, *cw, *ch), sheet.width, sheet.height),
+                                        fitted_box_in_card(
+                                            (*cx, *cy, *cw, *ch),
+                                            sheet.width,
+                                            sheet.height,
+                                        ),
                                         sheet,
                                     )
                                 })
@@ -28153,11 +28162,7 @@ fn current_page_in(
 /// The aspect-fit box a box of `(box_w, box_h)` occupies when centered in
 /// a card (the WebViewer's own rule). Shared by the pane's tap source and
 /// its paint so a proof taps exactly where the page was drawn.
-fn fitted_box_in_card(
-    card: (f64, f64, f64, f64),
-    box_w: f64,
-    box_h: f64,
-) -> (f64, f64, f64, f64) {
+fn fitted_box_in_card(card: (f64, f64, f64, f64), box_w: f64, box_h: f64) -> (f64, f64, f64, f64) {
     let (cx, cy, cw, ch) = card;
     let scale = (cw / box_w).min(ch / box_h);
     let (w, h) = (box_w * scale, box_h * scale);

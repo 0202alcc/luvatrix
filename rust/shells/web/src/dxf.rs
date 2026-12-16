@@ -185,12 +185,7 @@ impl SheetBuilder {
         self.budget == 0
     }
 
-    fn push_stroke(
-        &mut self,
-        mut points: Vec<(f64, f64)>,
-        mut closed: bool,
-        color: (u8, u8, u8),
-    ) {
+    fn push_stroke(&mut self, mut points: Vec<(f64, f64)>, mut closed: bool, color: (u8, u8, u8)) {
         // A stroke needs at least two distinct points to draw.
         points.retain(|point| point.0.is_finite() && point.1.is_finite());
         if points.len() < 2 || self.budget == 0 {

@@ -25366,27 +25366,47 @@ fn dxf_source_parses_the_drawings_geometry_into_the_viewer() {
     let pdf = state(&mut d)["pdf"].as_object().unwrap().clone();
     assert_eq!(pdf["loadState"], "ready", "the parse answers the pipeline");
     assert_eq!(pdf["pageCount"], 1, "the sheets are the document's pages");
+    assert_one_model_sheet(&pdf, 100.0, 64.0, (3, 1, 1));
+    assert_sheet_page_stack(&pdf, 100.0, 64.0);
+}
+
+/// The single model sheet the fixture parses to, asserting its name and
+/// its element counts: (strokes, circles, texts).
+fn assert_one_model_sheet(
+    pdf: &serde_json::Map<String, Value>,
+    width: f64,
+    height: f64,
+    counts: (u64, u64, u64),
+) {
     let sheets = pdf["dxf"]["sheets"].as_array().expect("sheets publish");
     assert_eq!(sheets.len(), 1);
     let sheet = &sheets[0];
     assert_eq!(sheet["name"], "Model");
     assert_eq!(
-        sheet["width"], 100.0,
+        sheet["width"], width,
         "the sheet spans its geometry's extents"
     );
-    assert_eq!(sheet["height"], 64.0, "the text's anchor rides the extents");
     assert_eq!(
-        sheet["strokeCount"], 3,
+        sheet["height"], height,
+        "the text's anchor rides the extents"
+    );
+    assert_eq!(
+        sheet["strokeCount"], counts.0,
         "the line, the closed polyline, and the arc flatten to strokes"
     );
-    assert_eq!(sheet["circleCount"], 1);
-    assert_eq!(sheet["textCount"], 1);
+    assert_eq!(sheet["circleCount"], counts.1);
+    assert_eq!(sheet["textCount"], counts.2);
+}
+
+/// The sheet joins the page stack as a raster-less page carrying its own
+/// geometry box.
+fn assert_sheet_page_stack(pdf: &serde_json::Map<String, Value>, width: f64, height: f64) {
     let pages = pdf["pages"].as_array().unwrap();
     assert_eq!(pages.len(), 1, "the sheet joins the page stack");
     assert_eq!(pages[0]["page"], 1);
     assert_eq!(pages[0]["status"], "rendered");
-    assert_eq!(pages[0]["sheet"]["width"], 100.0);
-    assert_eq!(pages[0]["sheet"]["height"], 64.0);
+    assert_eq!(pages[0]["sheet"]["width"], width);
+    assert_eq!(pages[0]["sheet"]["height"], height);
     assert!(
         pages[0]["raster"].is_null(),
         "a drawing sheet carries geometry, not a raster"
@@ -27811,7 +27831,11 @@ fn dxf_one_huge_polyline(vertices: usize) -> Vec<u8> {
     s.push_str(&vertices.to_string());
     s.push('\n');
     for i in 0..vertices {
-        s.push_str(&format!("10\n{}\n20\n{}\n", i as f64 * 0.5, (i % 64) as f64));
+        s.push_str(&format!(
+            "10\n{}\n20\n{}\n",
+            i as f64 * 0.5,
+            (i % 64) as f64
+        ));
     }
     s.push_str("0\nENDSEC\n0\nEOF\n");
     s.into_bytes()
@@ -27820,7 +27844,8 @@ fn dxf_one_huge_polyline(vertices: usize) -> Vec<u8> {
 /// A DXF whose ENTITIES section is `inserts` INSERTs of one block holding
 /// `block_lines` LINE entities — the block-expansion amplification shape.
 fn dxf_heavy_block_inserts(block_lines: usize, inserts: usize) -> Vec<u8> {
-    let mut s = String::from("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB0\n70\n0\n10\n0\n20\n0\n30\n0\n");
+    let mut s =
+        String::from("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB0\n70\n0\n10\n0\n20\n0\n30\n0\n");
     for i in 0..block_lines {
         s.push_str(&format!(
             "0\nLINE\n8\nL\n10\n{}\n20\n0\n30\n0\n11\n{}\n21\n1\n31\n0\n",
@@ -27954,22 +27979,8 @@ fn the_sheet_paint_walks_the_page_stack_once_per_paint() {
     // The stack is computed once per paint; each page then reads its own
     // card from it. Scaling the page count 4x must stay near-linear
     // (a quadratic paint measures ~12-16x at this size).
-    let measure = |pages: u64| -> std::time::Duration {
-        let mut best = std::time::Duration::from_secs(60);
-        for _ in 0..2 {
-            let mut d = desktop();
-            register_test_font(&mut d);
-            open_rasterless_pdf(&mut d, pages);
-            let base = mapped_desktop_base();
-            let _ = d.compose(base.clone()).expect("warm compose");
-            let started = std::time::Instant::now();
-            let _ = d.compose(base).expect("compose");
-            best = best.min(started.elapsed());
-        }
-        best
-    };
-    let small = measure(1_000).as_secs_f64();
-    let large = measure(4_000).as_secs_f64();
+    let small = best_paint_secs(1_000);
+    let large = best_paint_secs(4_000);
     assert!(
         large < small * 8.0,
         "a 4x page count must not multiply the paint cost quadratically \
@@ -27979,6 +27990,22 @@ fn the_sheet_paint_walks_the_page_stack_once_per_paint() {
     );
 }
 
+/// The best of two full composes at `pages` pages, in seconds — best-of-two
+/// so a scheduler hiccup does not read as a regression.
+fn best_paint_secs(pages: u64) -> f64 {
+    let mut best = std::time::Duration::from_secs(60);
+    for _ in 0..2 {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        open_rasterless_pdf(&mut d, pages);
+        let base = mapped_desktop_base();
+        let _ = d.compose(base.clone()).expect("warm compose");
+        let started = std::time::Instant::now();
+        let _ = d.compose(base).expect("compose");
+        best = best.min(started.elapsed());
+    }
+    best.as_secs_f64()
+}
 
 #[test]
 fn the_open_pane_publishes_the_geometry_a_proof_must_tap() {
@@ -27990,44 +28017,9 @@ fn the_open_pane_publishes_the_geometry_a_proof_must_tap() {
     // the panel, the thumbnails toggle, and the current sheet's box, so
     // a driver taps what the pane actually laid out.
     let mut d = desktop();
-    register_test_font(&mut d);
-    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
-        .expect("the document opens");
-    d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
-        .expect("the drawing parses");
-    let pdf = state(&mut d)["pdf"].clone();
-    let layout = pdf["layout"]
-        .as_object()
-        .expect("the open pane publishes its layout");
-    let panel = layout["panel"].as_object().expect("the panel rect publishes");
-    assert_eq!(panel["x"], 256.0, "the desktop pane starts past the sidebar");
-    assert_eq!(panel["y"], 0.0);
-    assert_eq!(panel["width"], 1920.0 - 256.0);
-    assert_eq!(panel["height"], 1080.0);
-    let toggle = layout["thumbsToggle"]
-        .as_object()
-        .expect("the thumbnails toggle publishes");
-    assert_eq!(
-        toggle["x"], 268.0,
-        "the toggle is the header's first element, inset 12 from the panel"
-    );
-    assert_eq!(toggle["y"], 4.0, "the toggle centers in the header row");
-    assert_eq!(toggle["width"], 28.0);
-    assert_eq!(toggle["height"], 28.0);
-    let sheet = layout["sheetBox"]
-        .as_object()
-        .expect("the current sheet's box publishes");
-    let (sx, sy, sw, sh) = (
-        sheet["x"].as_f64().unwrap(),
-        sheet["y"].as_f64().unwrap(),
-        sheet["width"].as_f64().unwrap(),
-        sheet["height"].as_f64().unwrap(),
-    );
-    assert!(sw > 0.0 && sh > 0.0, "the sheet box carries a real span");
-    assert!(
-        sx >= 256.0 && sx + sw <= 1920.0 && sy >= 0.0 && sy + sh <= 1080.0,
-        "the sheet box sits inside the pane it paints in"
-    );
+    let layout = open_desktop_dxf_pane(&mut d);
+    assert_pane_header_geometry(&layout);
+    let (sx, sy, sw, sh) = published_sheet_box(&layout);
     // The published box IS the pane's hit target: a draw anchored in it
     // lands a markup, which is exactly what the proof's capture shows.
     let (cx, cy) = (sx + sw / 2.0, sy + sh / 2.0);
@@ -28043,6 +28035,65 @@ fn the_open_pane_publishes_the_geometry_a_proof_must_tap() {
         Some(1),
         "a draw inside the published box paints a markup"
     );
+}
+
+/// A desktop pane with the fixture drawing open, returning the `layout`
+/// block the proof driver taps.
+fn open_desktop_dxf_pane(d: &mut AppInteractions) -> Value {
+    register_test_font(d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the drawing parses");
+    let pdf = state(d)["pdf"].clone();
+    let layout = &pdf["layout"];
+    assert!(layout.is_object(), "the open pane publishes its layout");
+    layout.clone()
+}
+
+/// The panel rect and the thumbnails toggle: the two fixed landmarks a
+/// driver needs before it can reach the sheet.
+fn assert_pane_header_geometry(layout: &Value) {
+    let panel = layout["panel"]
+        .as_object()
+        .expect("the panel rect publishes");
+    assert_eq!(
+        panel["x"], 256.0,
+        "the desktop pane starts past the sidebar"
+    );
+    assert_eq!(panel["y"], 0.0);
+    assert_eq!(panel["width"], 1920.0 - 256.0);
+    assert_eq!(panel["height"], 1080.0);
+    let toggle = layout["thumbsToggle"]
+        .as_object()
+        .expect("the thumbnails toggle publishes");
+    assert_eq!(
+        toggle["x"], 268.0,
+        "the toggle is the header's first element, inset 12 from the panel"
+    );
+    assert_eq!(toggle["y"], 4.0, "the toggle centers in the header row");
+    assert_eq!(toggle["width"], 28.0);
+    assert_eq!(toggle["height"], 28.0);
+}
+
+/// The current sheet's published box, checked to be a real span inside the
+/// pane it paints in.
+fn published_sheet_box(layout: &Value) -> (f64, f64, f64, f64) {
+    let sheet = layout["sheetBox"]
+        .as_object()
+        .expect("the current sheet's box publishes");
+    let (sx, sy, sw, sh) = (
+        sheet["x"].as_f64().unwrap(),
+        sheet["y"].as_f64().unwrap(),
+        sheet["width"].as_f64().unwrap(),
+        sheet["height"].as_f64().unwrap(),
+    );
+    assert!(sw > 0.0 && sh > 0.0, "the sheet box carries a real span");
+    assert!(
+        sx >= 256.0 && sx + sw <= 1920.0 && sy >= 0.0 && sy + sh <= 1080.0,
+        "the sheet box sits inside the pane it paints in"
+    );
+    (sx, sy, sw, sh)
 }
 
 #[test]
