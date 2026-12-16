@@ -27018,12 +27018,15 @@ fn codes_external_links_leave_the_at_rest_frame_untouched() {
     let badge = codes_year_badge(&mut d, "IBC", 2024);
     tap_rect_center(&mut d, &badge);
     tap_pill_option(&mut d, "Home");
-    let mut fresh = desktop();
-    register_test_font(&mut fresh);
-    adopt_codes_link_data(&mut fresh);
+    // The control makes the same home-pill selection without visiting
+    // codes (the pill's own selection highlight is not the codes lane's).
+    let mut control = desktop();
+    register_test_font(&mut control);
+    adopt_codes_link_data(&mut control);
+    tap_pill_option(&mut control, "Home");
     assert_eq!(
         composed(&mut d, &mapped_desktop_base()),
-        composed(&mut fresh, &mapped_desktop_base()),
+        composed(&mut control, &mapped_desktop_base()),
         "after a link tap and Home the chat frame composes exactly as if codes never opened"
     );
 }
@@ -27057,12 +27060,10 @@ fn malformed_codes_scans_publish_no_links() {
 
     let mut d = desktop();
     register_test_font(&mut d);
-    d.apply_codes_documents_page_data_native(
-        &codes_documents_page_data().replace(
-            r#""url": "https://example.org/ordinance.pdf""#,
-            r#""url": 42"#,
-        ),
-    )
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data().replace(
+        r#""url": "https://example.org/ordinance.pdf""#,
+        r#""url": 42"#,
+    ))
     .expect("a wrong-shaped field stays lenient");
     d.apply_codes_model_codes_page_data_native(
         &codes_model_codes_link_data().replace(r#""fileId": "f-24""#, r#""fileId": 24"#),
@@ -27078,7 +27079,11 @@ fn malformed_codes_scans_publish_no_links() {
         .into_iter()
         .find(|l| l["name"] == "Chicago 2019 ordinance")
         .expect("the ordinance's name paints");
-    assert_eq!(ordinance["href"], Value::Null, "an object url opens nothing");
+    assert_eq!(
+        ordinance["href"],
+        Value::Null,
+        "an object url opens nothing"
+    );
     tap_codes_tab(&mut d, "documents");
     assert_eq!(
         codes_document_links(&mut d)[0]["href"],

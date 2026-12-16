@@ -25,6 +25,24 @@ function defaultEnvError(missing) {
   );
 }
 
+// Codes parity: React's /codes external anchors (the model-codes year
+// badges, the documents' Link icons, the agent view's document names) are
+// <a target="_blank" rel="noopener noreferrer">. The wasm state publishes
+// the tapped href as the one-shot `codes.openExternal` ({seq, url}); the
+// open performs React's navigation with the rel as window features. Only
+// http(s) hrefs open (the wasm side already refuses the rest).
+function openCodesExternalLink(intent) {
+  let href;
+  try {
+    href = new URL(String(intent.url), globalThis.location.href);
+  } catch {
+    return false;
+  }
+  if (href.protocol !== "https:" && href.protocol !== "http:") return false;
+  globalThis.open(intent.url, "_blank", "noopener,noreferrer");
+  return true;
+}
+
 export function attachAppInteractions(env) {
   const {
     wasm, // the initialized wasm module (exports AppInteractions)
@@ -125,6 +143,8 @@ export function attachAppInteractions(env) {
   const DOUBLE_TAP_WINDOW_MS = 500;
   const DOUBLE_TAP_SLOP_PX = 8;
   let lastTap = null;
+  // The codes external links' one-shot dedupe key (the published seq).
+  let codesExternalSeq = null;
 
   // The hidden input's focus routing (the shared body): the state's
   // focus context takes the keyboard, seeded per context — the tap path
@@ -210,6 +230,13 @@ export function attachAppInteractions(env) {
     // and misses as observable state (harnesses assert on them).
     const state = JSON.parse(interactions.ui_state_json());
     globalThis[STATE_KEY] = state;
+    // The codes external links open here, synchronously inside the tap's
+    // own gesture — a deferred open would meet the popup blocker.
+    const codesExternal = state.codes?.openExternal;
+    if (codesExternal && codesExternal.seq !== codesExternalSeq) {
+      codesExternalSeq = codesExternal.seq;
+      openCodesExternalLink(codesExternal);
+    }
     if (outcome.executed() > 0) {
       focusInputForState(state);
       await presentComposed();

@@ -4451,6 +4451,85 @@ def test_interaction_glue_opens_the_codes_external_links_in_the_tap_gesture():
     ), "the published seq dedupes the one-shot"
 
 
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_interaction_glue_window_opens_the_published_codes_link():
+    """Codes parity: the shipped glue's tap path EXECUTES against a stub
+    wasm surface and canvas. A tap whose published state carries
+    ``codes.openExternal`` opens React's href once, synchronously inside
+    the pointerup (the gesture), with React's target and rel; a later tap
+    under the same seq opens nothing; a fresh seq opens again; a
+    non-http href never opens."""
+    glue = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    script = f"""
+const opened = [];
+const listeners = {{}};
+const element = () => ({{
+  style: {{}}, value: "", setAttribute() {{}}, focus() {{}}, blur() {{}},
+  select() {{}}, addEventListener() {{}},
+}});
+globalThis.document = {{
+  getElementById: () => null,
+  createElement: () => element(),
+  body: {{ appendChild() {{}} }},
+  addEventListener() {{}},
+  activeElement: null,
+  fullscreenElement: null,
+}};
+globalThis.window = {{ addEventListener() {{}} }};
+globalThis.location = {{ href: "https://drive.example/assistant" }};
+globalThis.open = (...args) => {{ opened.push(args); return null; }};
+const canvas = {{
+  addEventListener: (type, handler) => {{ listeners[type] = handler; }},
+  getBoundingClientRect: () => ({{ left: 0, top: 0, width: 1920, height: 1080 }}),
+}};
+let published = null;
+class AppInteractions {{
+  set_font_bytes() {{}}
+  drag_begin() {{ return 0; }}
+  tap() {{ return {{ executed: () => 1, last_action: () => "" }}; }}
+  ui_state_json() {{
+    return JSON.stringify({{
+      geometry: {{ frame: {{ width: 1920 }} }},
+      codes: {{ openExternal: published }},
+    }});
+  }}
+}}
+const {{ attachAppInteractions }} = await import({json.dumps(str(glue))});
+attachAppInteractions({{
+  wasm: {{ AppInteractions }},
+  frame: "desktop",
+  canvas,
+  getBaseJson: () => "{{}}",
+  repaint: async () => {{}},
+  runtime: null,
+}});
+const press = (x) => {{
+  listeners.pointerdown({{ button: 0, clientX: x, clientY: 500 }});
+  listeners.pointerup({{ button: 0, clientX: x, clientY: 500, preventDefault() {{}} }});
+  return opened.length;
+}};
+published = {{ seq: 1, url: "https://codes-index.drive-research.nomic.ai/drive/f-24" }};
+const afterFirst = press(100);
+const afterStale = press(300);
+published = {{ seq: 2, url: "https://example.org/ordinance.pdf" }};
+const afterFresh = press(600);
+published = {{ seq: 3, url: "javascript:alert(1)" }};
+const afterScript = press(900);
+console.log(JSON.stringify({{ opened, afterFirst, afterStale, afterFresh, afterScript }}));
+"""
+    result = _run_node_module_script(script)
+    assert result["afterFirst"] == 1, "the published href opens inside the pointerup"
+    assert result["opened"][0] == [
+        "https://codes-index.drive-research.nomic.ai/drive/f-24",
+        "_blank",
+        "noopener,noreferrer",
+    ], "React's href, target, and rel"
+    assert result["afterStale"] == 1, "an unrelated tap under the same seq opens nothing"
+    assert result["afterFresh"] == 2, "a fresh seq opens again (React opens a tab per click)"
+    assert result["opened"][1][0] == "https://example.org/ordinance.pdf"
+    assert result["afterScript"] == 2, "a non-http href never opens"
+
+
 def test_data_bridge_carries_the_misc_page_lanes():
     """Misc parity: the full-frame pages' lanes — the invoker's
     get*PageData scans feed the wasm state's apply_misc_page_data, each
