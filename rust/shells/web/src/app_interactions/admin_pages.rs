@@ -232,7 +232,10 @@ fn formatted_date_default(iso: &str) -> String {
                 12 => (12, "PM"),
                 _ => (hh - 12, "PM"),
             };
-            format!("{} {d}, {hour:02}:{mm:02} {meridiem}", MONTHS_SHORT[(m - 1) as usize])
+            format!(
+                "{} {d}, {hour:02}:{mm:02} {meridiem}",
+                MONTHS_SHORT[(m - 1) as usize]
+            )
         }
         None => "Never".to_string(),
     }
@@ -276,7 +279,11 @@ fn formatted_date_range(from_day: i64, to_day: i64) -> String {
     if fy == ty {
         format!("{} – {}", month_day(from_day), month_day(to_day))
     } else {
-        format!("{}, {fy} – {}, {ty}", month_day(from_day), month_day(to_day))
+        format!(
+            "{}, {fy} – {}, {ty}",
+            month_day(from_day),
+            month_day(to_day)
+        )
     }
 }
 
@@ -683,9 +690,17 @@ impl AppInteractions {
             BadgeVariant::WarningOutline => (Rgba::TRANSPARENT, COLOR_WARNING, COLOR_WARNING),
             BadgeVariant::Warning => (ADMIN_COLOR_WARNING_FILL, Rgba::TRANSPARENT, COLOR_WARNING),
             BadgeVariant::Error => (ADMIN_COLOR_ERROR_FILL, Rgba::TRANSPARENT, COLOR_DESTRUCTIVE),
-            BadgeVariant::Success => (ADMIN_COLOR_SUCCESS_FILL, Rgba::TRANSPARENT, ADMIN_COLOR_SUCCESS),
+            BadgeVariant::Success => (
+                ADMIN_COLOR_SUCCESS_FILL,
+                Rgba::TRANSPARENT,
+                ADMIN_COLOR_SUCCESS,
+            ),
         };
-        let stroke_width = if stroke == Rgba::TRANSPARENT { 0.0 } else { 1.0 };
+        let stroke_width = if stroke == Rgba::TRANSPARENT {
+            0.0
+        } else {
+            1.0
+        };
         nodes.push(rounded(x, y, w, 22.0, 6.0, fill, stroke, stroke_width, z));
         nodes.push(text_node(label, x + 8.0, y + 3.0, 12.0, ink, z + 1, None));
         w
@@ -704,9 +719,29 @@ impl AppInteractions {
     ) -> f64 {
         let w = self.measure_width_at(label, 13.0) + 24.0;
         if primary {
-            nodes.push(rounded(x, y, w, 32.0, 6.0, COLOR_PRIMARY, Rgba::TRANSPARENT, 0.0, z));
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                32.0,
+                6.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z,
+            ));
         } else {
-            nodes.push(rounded(x, y, w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                32.0,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
         }
         nodes.push(text_node(
             label,
@@ -736,7 +771,17 @@ impl AppInteractions {
         w: f64,
         z: i64,
     ) {
-        nodes.push(rounded(x, y, w, 36.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            36.0,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
         nodes.push(text_node(
             label,
             x + 12.0,
@@ -746,7 +791,15 @@ impl AppInteractions {
             z + 1,
             Some((w - 36.0).max(0.0)),
         ));
-        nodes.push(text_node("v", x + w - 20.0, y + 10.0, 11.0, COLOR_MUTED, z + 1, None));
+        nodes.push(text_node(
+            "v",
+            x + w - 20.0,
+            y + 10.0,
+            11.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
     }
 
     /// The width a select trigger sizes to around its value.
@@ -757,7 +810,17 @@ impl AppInteractions {
     /// React's search Input (h-9, the magnifier at the left, the muted
     /// placeholder).
     fn admin_search(nodes: &mut Vec<SceneNode>, placeholder: &str, x: f64, y: f64, w: f64, z: i64) {
-        nodes.push(rounded(x, y, w, 36.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            36.0,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
         nodes.push(SceneNode::Circle {
             cx: x + 16.0,
             cy: y + 17.0,
@@ -807,15 +870,37 @@ impl AppInteractions {
     ) -> f64 {
         let widths: Vec<f64> = tabs
             .iter()
-            .map(|(tab, icon)| self.measure_width_at(tab, 13.0) + 20.0 + if *icon { 20.0 } else { 0.0 })
+            .map(|(tab, icon)| {
+                self.measure_width_at(tab, 13.0) + 20.0 + if *icon { 20.0 } else { 0.0 }
+            })
             .collect();
         let rail_w = widths.iter().sum::<f64>() + 6.0;
-        nodes.push(rounded(x, y, rail_w, 36.0, 8.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z));
+        nodes.push(rounded(
+            x,
+            y,
+            rail_w,
+            36.0,
+            8.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
         let mut cursor = x + 3.0;
         for (index, ((tab, icon), w)) in tabs.iter().zip(widths.iter()).enumerate() {
             let is_active = active == Some(index);
             if is_active {
-                nodes.push(rounded(cursor, y + 3.0, *w, 30.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z + 1));
+                nodes.push(rounded(
+                    cursor,
+                    y + 3.0,
+                    *w,
+                    30.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z + 1,
+                ));
             }
             let label_x = if *icon {
                 Self::admin_icon_slot(nodes, cursor + 18.0, y + 18.0, 6.0, z + 2);
@@ -838,7 +923,15 @@ impl AppInteractions {
     }
 
     /// React's UserAvatar: the initial on the soft circle.
-    fn admin_avatar(nodes: &mut Vec<SceneNode>, cx: f64, cy: f64, radius: f64, name: Option<&str>, email: &str, z: i64) {
+    fn admin_avatar(
+        nodes: &mut Vec<SceneNode>,
+        cx: f64,
+        cy: f64,
+        radius: f64,
+        name: Option<&str>,
+        email: &str,
+        z: i64,
+    ) {
         nodes.push(SceneNode::Circle {
             cx,
             cy,
@@ -863,11 +956,39 @@ impl AppInteractions {
     }
 
     /// React's Progress: the track and the filled share.
-    fn admin_progress(nodes: &mut Vec<SceneNode>, x: f64, y: f64, w: f64, h: f64, percent: f64, z: i64) {
-        nodes.push(rounded(x, y, w, h, h / 2.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z));
+    fn admin_progress(
+        nodes: &mut Vec<SceneNode>,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        percent: f64,
+        z: i64,
+    ) {
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            h / 2.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
         let fill = w * (percent / 100.0).clamp(0.0, 1.0);
         if fill > 0.0 {
-            nodes.push(rounded(x, y, fill, h, h / 2.0, COLOR_PRIMARY, Rgba::TRANSPARENT, 0.0, z + 1));
+            nodes.push(rounded(
+                x,
+                y,
+                fill,
+                h,
+                h / 2.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
         }
     }
 
@@ -889,7 +1010,13 @@ impl AppInteractions {
 
     /// A table's header row (React's `header="plain"` TableHeader: the muted
     /// labels over the row border).
-    fn admin_table_header(&mut self, nodes: &mut Vec<SceneNode>, columns: &[AdminColumn], y: f64, z: i64) {
+    fn admin_table_header(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        columns: &[AdminColumn],
+        y: f64,
+        z: i64,
+    ) {
         for column in columns {
             if column.label.is_empty() {
                 continue;
@@ -938,7 +1065,15 @@ impl AppInteractions {
         } else {
             column.x + 8.0
         };
-        nodes.push(text_node(text, x, y, size, color, z, Some((column.w - 16.0).max(0.0))));
+        nodes.push(text_node(
+            text,
+            x,
+            y,
+            size,
+            color,
+            z,
+            Some((column.w - 16.0).max(0.0)),
+        ));
     }
 
     /// A row's bottom border across the table.
@@ -956,13 +1091,30 @@ impl AppInteractions {
     }
 
     /// The colSpan empty row (React's centered muted cell, py-8).
-    fn admin_empty_row(&mut self, nodes: &mut Vec<SceneNode>, text: &str, x: f64, w: f64, y: f64, z: i64) {
+    fn admin_empty_row(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        text: &str,
+        x: f64,
+        w: f64,
+        y: f64,
+        z: i64,
+    ) {
         let tw = self.measure_width_at(text, 14.0);
-        nodes.push(text_node(text, x + (w - tw) / 2.0, y + 32.0, 14.0, COLOR_MUTED, z, None));
+        nodes.push(text_node(
+            text,
+            x + (w - tw) / 2.0,
+            y + 32.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
     }
 
     /// AdminTablePagination: the border-t footer's "Showing a–b of n" and,
     /// past one page, the page buttons. Returns the footer's bottom.
+    #[allow(clippy::too_many_arguments)]
     fn admin_pagination(
         &mut self,
         nodes: &mut Vec<SceneNode>,
@@ -975,7 +1127,11 @@ impl AppInteractions {
         z: i64,
     ) -> f64 {
         let total_pages = ((total + page_size - 1) / page_size).max(1);
-        let start = if total == 0 { 0 } else { (page - 1) * page_size + 1 };
+        let start = if total == 0 {
+            0
+        } else {
+            (page - 1) * page_size + 1
+        };
         let end = (page * page_size).min(total);
         nodes.push(SceneNode::Rect {
             x,
@@ -987,7 +1143,12 @@ impl AppInteractions {
         });
         let text_y = y + 33.0;
         nodes.push(text_node(
-            &format!("Showing {}–{} of {}", grouped(start), grouped(end), grouped(total)),
+            &format!(
+                "Showing {}–{} of {}",
+                grouped(start),
+                grouped(end),
+                grouped(total)
+            ),
             x,
             text_y + 6.0,
             14.0,
@@ -1019,14 +1180,28 @@ impl AppInteractions {
                 let w = (self.measure_width_at(item, 13.0) + 16.0).max(32.0);
                 cursor -= w;
                 if *item == grouped(page) {
-                    nodes.push(rounded(cursor, text_y, w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+                    nodes.push(rounded(
+                        cursor,
+                        text_y,
+                        w,
+                        32.0,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        z,
+                    ));
                 }
                 nodes.push(text_node(
                     item,
                     cursor + (w - self.measure_width_at(item, 13.0)) / 2.0,
                     text_y + center_text(32.0, 13.0),
                     13.0,
-                    if item == "…" { COLOR_MUTED } else { COLOR_TEXT },
+                    if item == "…" {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    },
                     z + 1,
                     None,
                 ));
@@ -1039,6 +1214,7 @@ impl AppInteractions {
     /// The label/value stat group (the seats band's and the workflows
     /// band's: text-xs muted label over the text-2xl semibold value).
     /// Returns the group's width.
+    #[allow(clippy::too_many_arguments)]
     fn admin_stat_group(
         &mut self,
         nodes: &mut Vec<SceneNode>,
@@ -1064,7 +1240,16 @@ impl AppInteractions {
             label_x += 12.0;
         }
         nodes.push(text_node(label, label_x, y, 12.0, COLOR_MUTED, z, None));
-        nodes.push(text_node_weighted(value, x, y + 18.0, 24.0, COLOR_TEXT, z, None, 600));
+        nodes.push(text_node_weighted(
+            value,
+            x,
+            y + 18.0,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            600,
+        ));
         let label_w = label_x - x + self.measure_width_at(label, 12.0);
         label_w.max(self.measure_width_at(value, 24.0))
     }
@@ -1118,7 +1303,11 @@ impl AppInteractions {
     /// React's MembersPageSkeleton.
     pub(super) fn admin_members_body(&mut self) -> Vec<SceneNode> {
         let Some(page) = self.admin_pages.members.clone() else {
-            return Self::admin_titled_page_body("Members", None, Self::admin_members_skeleton_body());
+            return Self::admin_titled_page_body(
+                "Members",
+                None,
+                Self::admin_members_skeleton_body(),
+            );
         };
         let mut nodes: Vec<SceneNode> = Vec::new();
         Self::admin_page_title(&mut nodes, "Members", None, z_admin(2));
@@ -1131,12 +1320,35 @@ impl AppInteractions {
     /// Spend limits switch with its saved default, and the seat control.
     /// Returns the band's bottom.
     fn admin_seats_panel(&mut self, nodes: &mut Vec<SceneNode>, page: &MembersPage) -> f64 {
-        let (bx, by, bw, bh) = (ADMIN_CONTENT_X, ADMIN_CARDS_TOP, ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X, 74.0);
-        nodes.push(rounded(bx, by, bw, bh, 12.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        let (bx, by, bw, bh) = (
+            ADMIN_CONTENT_X,
+            ADMIN_CARDS_TOP,
+            ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X,
+            74.0,
+        );
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         let row_y = by + 12.0;
         let mut x = bx + 16.0;
         let used = grouped(page.used_seats as i64);
-        x += self.admin_stat_group(nodes, "Used Seats", &used, x, row_y, Some(COLOR_PRIMARY), z_admin(3));
+        x += self.admin_stat_group(
+            nodes,
+            "Used Seats",
+            &used,
+            x,
+            row_y,
+            Some(COLOR_PRIMARY),
+            z_admin(3),
+        );
         x += 24.0;
         Self::admin_vrule(nodes, x, by + 17.0, z_admin(3));
         x += 25.0;
@@ -1145,7 +1357,15 @@ impl AppInteractions {
         } else {
             grouped(page.seat_limit as i64)
         };
-        x += self.admin_stat_group(nodes, "Seat Limit", &limit, x, row_y, Some(COLOR_MUTED), z_admin(3));
+        x += self.admin_stat_group(
+            nodes,
+            "Seat Limit",
+            &limit,
+            x,
+            row_y,
+            Some(COLOR_MUTED),
+            z_admin(3),
+        );
         x += 24.0;
         if !page.unlimited_seats {
             let overage = (page.used_seats - page.seat_limit).max(0.0) as i64;
@@ -1159,7 +1379,15 @@ impl AppInteractions {
         }
         Self::admin_vrule(nodes, x, by + 17.0, z_admin(3));
         x += 25.0;
-        nodes.push(text_node("Spend limits", x, row_y, 12.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node(
+            "Spend limits",
+            x,
+            row_y,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         // The switch (on: the primary track with the knob right).
         let switch_y = row_y + 24.0;
         let on = page.seat_spend_enabled;
@@ -1186,7 +1414,15 @@ impl AppInteractions {
         });
         if let (true, Some(cents)) = (on, page.seat_default_limit_cents) {
             let mut dx = x + 40.0;
-            nodes.push(text_node("Default", dx, switch_y + 1.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                "Default",
+                dx,
+                switch_y + 1.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
             dx += self.measure_width_at("Default", 12.0) + 6.0;
             let suffix = match spend_period_words(page.seat_default_period.as_deref()) {
                 Some((window, _, _)) if page.seat_default_period.as_deref() != Some("DAILY") => {
@@ -1195,7 +1431,16 @@ impl AppInteractions {
                 _ => "/user".to_string(),
             };
             let amount = format!("{}{suffix}", spend_dollars(cents));
-            nodes.push(text_node_weighted(&amount, dx, switch_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+            nodes.push(text_node_weighted(
+                &amount,
+                dx,
+                switch_y,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                500,
+            ));
             dx += self.measure_width_at(&amount, 14.0) + 10.0;
             // The pencil's ghost button (the outlined-circle icon interim).
             Self::admin_icon_slot(nodes, dx + 6.0, switch_y + 9.0, 5.0, z_admin(3));
@@ -1207,7 +1452,14 @@ impl AppInteractions {
         };
         if let Some(label) = control {
             let w = self.admin_button_width(label);
-            self.admin_button(nodes, label, bx + bw - 16.0 - w, by + (bh - 32.0) / 2.0, false, z_admin(3));
+            self.admin_button(
+                nodes,
+                label,
+                bx + bw - 16.0 - w,
+                by + (bh - 32.0) / 2.0,
+                false,
+                z_admin(3),
+            );
         }
         by + bh
     }
@@ -1222,7 +1474,17 @@ impl AppInteractions {
         let mut body: Vec<SceneNode> = Vec::new();
         let mut y = top + 16.0;
         if !page.memberships_synced {
-            body.push(rounded(inner_x, y, inner_right - inner_x, 52.0, 8.0, Rgba::TRANSPARENT, COLOR_BORDER, 1.0, z_admin(3)));
+            body.push(rounded(
+                inner_x,
+                y,
+                inner_right - inner_x,
+                52.0,
+                8.0,
+                Rgba::TRANSPARENT,
+                COLOR_BORDER,
+                1.0,
+                z_admin(3),
+            ));
             body.push(text_node(
                 "Member roles are still syncing for your organization. Refresh in a few minutes to see them.",
                 inner_x + 40.0,
@@ -1272,7 +1534,14 @@ impl AppInteractions {
         cursor -= 8.0 + role_w;
         self.admin_select(&mut body, role, cursor, y, role_w, z_admin(3));
         cursor -= 8.0 + 320.0;
-        Self::admin_search(&mut body, "Search by name or email", cursor, y, 320.0, z_admin(3));
+        Self::admin_search(
+            &mut body,
+            "Search by name or email",
+            cursor,
+            y,
+            320.0,
+            z_admin(3),
+        );
         y += 36.0 + 16.0;
         // The spend note (the project-budgets copy and the cadence copy).
         let period = spend_period_words(page.default_period.as_deref());
@@ -1352,7 +1621,14 @@ impl AppInteractions {
             } else {
                 "No users found for this organization."
             };
-            self.admin_empty_row(&mut body, copy, inner_x, inner_right - inner_x, y, z_admin(3));
+            self.admin_empty_row(
+                &mut body,
+                copy,
+                inner_x,
+                inner_right - inner_x,
+                y,
+                z_admin(3),
+            );
             y += 84.0;
         }
         match &page.list {
@@ -1384,14 +1660,34 @@ impl AppInteractions {
             z_admin(3),
         );
         let card_h = footer_bottom + 16.0 - top;
-        nodes.push(rounded(card_x, top, card_w, card_h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            card_x,
+            top,
+            card_w,
+            card_h,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         self.admin_pages.content_bottom = top + card_h;
     }
 
     /// The selection column's checkbox square.
     fn admin_checkbox(nodes: &mut Vec<SceneNode>, x: f64, y: f64, z: i64) {
-        nodes.push(rounded(x, y, 16.0, 16.0, 4.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+        nodes.push(rounded(
+            x,
+            y,
+            16.0,
+            16.0,
+            4.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
     }
 
     /// The User cell: the avatar, the name (or the email), and the email
@@ -1404,13 +1700,38 @@ impl AppInteractions {
         y: f64,
         row_h: f64,
     ) {
-        Self::admin_avatar(nodes, column.x + 24.0, y + row_h / 2.0, 16.0, name, email, z_admin(3));
+        Self::admin_avatar(
+            nodes,
+            column.x + 24.0,
+            y + row_h / 2.0,
+            16.0,
+            name,
+            email,
+            z_admin(3),
+        );
         let text_x = column.x + 52.0;
         let max_w = Some((column.w - 60.0).max(0.0));
         match name {
             Some(name) => {
-                nodes.push(text_node_weighted(name, text_x, y + 8.0, 14.0, COLOR_TEXT, z_admin(3), max_w, 500));
-                nodes.push(text_node(email, text_x, y + 28.0, 12.0, COLOR_MUTED, z_admin(3), max_w));
+                nodes.push(text_node_weighted(
+                    name,
+                    text_x,
+                    y + 8.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    max_w,
+                    500,
+                ));
+                nodes.push(text_node(
+                    email,
+                    text_x,
+                    y + 28.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    max_w,
+                ));
             }
             None => {
                 nodes.push(text_node_weighted(
@@ -1440,9 +1761,21 @@ impl AppInteractions {
         row_h: f64,
     ) {
         if lead == 1 && user.disabled && (user.kind == "member" || user.kind == "syncing") {
-            Self::admin_checkbox(nodes, columns[0].x + 12.0, y + (row_h - 16.0) / 2.0, z_admin(3));
+            Self::admin_checkbox(
+                nodes,
+                columns[0].x + 12.0,
+                y + (row_h - 16.0) / 2.0,
+                z_admin(3),
+            );
         }
-        Self::admin_identity_cell(nodes, &columns[lead], user.name.as_deref(), &user.email, y, row_h);
+        Self::admin_identity_cell(
+            nodes,
+            &columns[lead],
+            user.name.as_deref(),
+            &user.email,
+            y,
+            row_h,
+        );
         if user.directory_managed {
             // The directory marker beside the name (the icon slot).
             let name_w = self.measure_width_at(user.name.as_deref().unwrap_or(&user.email), 14.0);
@@ -1451,35 +1784,95 @@ impl AppInteractions {
             } else {
                 y + center_text(row_h, 14.0)
             };
-            Self::admin_icon_slot(nodes, columns[lead].x + 52.0 + name_w + 12.0, name_y + 10.0, 6.0, z_admin(3));
+            Self::admin_icon_slot(
+                nodes,
+                columns[lead].x + 52.0 + name_w + 12.0,
+                name_y + 10.0,
+                6.0,
+                z_admin(3),
+            );
         }
         let (status, variant) = member_status(&user.seat, &user.kind);
-        self.admin_badge(nodes, status, columns[lead + 1].x + 8.0, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+        self.admin_badge(
+            nodes,
+            status,
+            columns[lead + 1].x + 8.0,
+            y + (row_h - 22.0) / 2.0,
+            variant,
+            z_admin(3),
+        );
         let role_col = columns[lead + 2].clone();
         let label = role_label(user.role_slug.as_deref());
         match user.kind.as_str() {
             "member" => {
-                self.admin_select(nodes, label, role_col.x + 8.0, y + (row_h - 32.0) / 2.0, role_col.w - 16.0, z_admin(3));
+                self.admin_select(
+                    nodes,
+                    label,
+                    role_col.x + 8.0,
+                    y + (row_h - 32.0) / 2.0,
+                    role_col.w - 16.0,
+                    z_admin(3),
+                );
             }
             "directory" => {
                 // The lock icon slot + the directory-owned role.
                 Self::admin_icon_slot(nodes, role_col.x + 14.0, y + row_h / 2.0, 5.0, z_admin(3));
-                nodes.push(text_node(label, role_col.x + 26.0, y + center_text(row_h, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    label,
+                    role_col.x + 26.0,
+                    y + center_text(row_h, 14.0),
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
             "not-in-org" => {
-                nodes.push(text_node("Not in org", role_col.x + 8.0, y + center_text(row_h, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    "Not in org",
+                    role_col.x + 8.0,
+                    y + center_text(row_h, 14.0),
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
             _ => {
-                nodes.push(text_node("-", role_col.x + 8.0, y + center_text(row_h, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    "-",
+                    role_col.x + 8.0,
+                    y + center_text(row_h, 14.0),
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
         }
         let text_y = y + center_text(row_h, 14.0);
-        self.admin_cell(nodes, &columns[lead + 3], &locale_date(&user.created_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
+        self.admin_cell(
+            nodes,
+            &columns[lead + 3],
+            &locale_date(&user.created_at),
+            text_y,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+        );
         let last_active = match &user.last_active_at {
             Some(at) => locale_date_time(at),
             None => "Never".to_string(),
         };
-        self.admin_cell(nodes, &columns[lead + 4], &last_active, text_y, 14.0, COLOR_MUTED, z_admin(3));
+        self.admin_cell(
+            nodes,
+            &columns[lead + 4],
+            &last_active,
+            text_y,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+        );
         if page.spend_enabled {
             let spend = page
                 .spend_users
@@ -1492,14 +1885,32 @@ impl AppInteractions {
                     custom_limit_cents: None,
                     effective_limit_cents: page.default_limit_cents,
                 });
-            let status = member_spend_status(spend.current_spend_cents, spend.effective_limit_cents);
+            let status =
+                member_spend_status(spend.current_spend_cents, spend.effective_limit_cents);
             let reached = status == "reached";
             let usage = spend_dollars(spend.current_spend_cents);
             let usage_x = columns[lead + 5].x + 8.0;
             if reached {
-                nodes.push(text_node_weighted(&usage, usage_x, text_y, 14.0, COLOR_DESTRUCTIVE, z_admin(3), None, 600));
+                nodes.push(text_node_weighted(
+                    &usage,
+                    usage_x,
+                    text_y,
+                    14.0,
+                    COLOR_DESTRUCTIVE,
+                    z_admin(3),
+                    None,
+                    600,
+                ));
             } else {
-                nodes.push(text_node(&usage, usage_x, text_y, 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    &usage,
+                    usage_x,
+                    text_y,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
             let cap = match spend.effective_limit_cents {
                 Some(cents) => spend_dollars(cents),
@@ -1507,19 +1918,48 @@ impl AppInteractions {
             };
             let cap_x = columns[lead + 6].x + 8.0;
             if spend.custom_limit_cents.is_some() {
-                nodes.push(text_node_weighted(&cap, cap_x, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                nodes.push(text_node_weighted(
+                    &cap,
+                    cap_x,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    500,
+                ));
             } else {
-                nodes.push(text_node(&cap, cap_x, text_y, 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    &cap,
+                    cap_x,
+                    text_y,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
             let (label, variant) = match status {
                 "reached" => ("Over limit", BadgeVariant::Error),
                 "near" => ("Near limit", BadgeVariant::WarningOutline),
                 _ => ("Active", BadgeVariant::Outline),
             };
-            self.admin_badge(nodes, label, columns[lead + 7].x + 8.0, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+            self.admin_badge(
+                nodes,
+                label,
+                columns[lead + 7].x + 8.0,
+                y + (row_h - 22.0) / 2.0,
+                variant,
+                z_admin(3),
+            );
         }
         let actions = columns.last().expect("the actions column");
-        Self::admin_kebab(nodes, actions.x + actions.w / 2.0, y + row_h / 2.0, z_admin(3));
+        Self::admin_kebab(
+            nodes,
+            actions.x + actions.w / 2.0,
+            y + row_h / 2.0,
+            z_admin(3),
+        );
         Self::admin_row_rule(nodes, columns, y + row_h, z_admin(3));
     }
 
@@ -1533,30 +1973,80 @@ impl AppInteractions {
         y: f64,
         row_h: f64,
     ) {
-        Self::admin_identity_cell(nodes, &columns[0], invite.name.as_deref(), &invite.email, y, row_h);
+        Self::admin_identity_cell(
+            nodes,
+            &columns[0],
+            invite.name.as_deref(),
+            &invite.email,
+            y,
+            row_h,
+        );
         let (label, variant) = match invite.status.as_str() {
             "expired" => ("Expired", BadgeVariant::WarningOutline),
             "active" => ("Not signed in", BadgeVariant::Secondary),
             _ => ("Invited", BadgeVariant::Secondary),
         };
-        self.admin_badge(nodes, label, columns[1].x + 8.0, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+        self.admin_badge(
+            nodes,
+            label,
+            columns[1].x + 8.0,
+            y + (row_h - 22.0) / 2.0,
+            variant,
+            z_admin(3),
+        );
         let role = role_label(invite.role_slug.as_deref());
         let text_y = y + center_text(row_h, 14.0);
         if invite.membership_id.is_some() && invite.status != "expired" {
             let col = columns[2].clone();
-            self.admin_select(nodes, role, col.x + 8.0, y + (row_h - 32.0) / 2.0, col.w - 16.0, z_admin(3));
+            self.admin_select(
+                nodes,
+                role,
+                col.x + 8.0,
+                y + (row_h - 32.0) / 2.0,
+                col.w - 16.0,
+                z_admin(3),
+            );
         } else {
-            nodes.push(text_node(role, columns[2].x + 8.0, text_y, 14.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                role,
+                columns[2].x + 8.0,
+                text_y,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
-        self.admin_cell(nodes, &columns[3], &locale_date(&invite.invited_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
-        self.admin_cell(nodes, &columns[4], "-", text_y, 14.0, COLOR_MUTED, z_admin(3));
+        self.admin_cell(
+            nodes,
+            &columns[3],
+            &locale_date(&invite.invited_at),
+            text_y,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+        );
+        self.admin_cell(
+            nodes,
+            &columns[4],
+            "-",
+            text_y,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+        );
         if page.spend_enabled {
             for column in &columns[5..8] {
                 self.admin_cell(nodes, column, "—", text_y, 14.0, COLOR_MUTED, z_admin(3));
             }
         }
         let actions = columns.last().expect("the actions column");
-        Self::admin_kebab(nodes, actions.x + actions.w / 2.0, y + row_h / 2.0, z_admin(3));
+        Self::admin_kebab(
+            nodes,
+            actions.x + actions.w / 2.0,
+            y + row_h / 2.0,
+            z_admin(3),
+        );
         Self::admin_row_rule(nodes, columns, y + row_h, z_admin(3));
     }
 }
@@ -1635,7 +2125,11 @@ fn request_kind_label(kind: &str) -> &'static str {
 fn request_details(request: &ActionRequest) -> String {
     match (request.amount_before_cents, request.amount_after_cents) {
         (Some(before), Some(after)) => {
-            format!("{} → {}", format_usd(before / 100.0), format_usd(after / 100.0))
+            format!(
+                "{} → {}",
+                format_usd(before / 100.0),
+                format_usd(after / 100.0)
+            )
         }
         (None, Some(after)) => format_usd(after / 100.0),
         _ => "—".to_string(),
@@ -1644,6 +2138,7 @@ fn request_details(request: &ActionRequest) -> String {
 
 impl AppInteractions {
     /// A centered paragraph (React's EmptyState / centered copy).
+    #[allow(clippy::too_many_arguments)]
     fn admin_centered_paragraph(
         nodes: &mut Vec<SceneNode>,
         text: &str,
@@ -1669,7 +2164,14 @@ impl AppInteractions {
 
     /// React's EmptyState: the icon, the title, and the description,
     /// centered in the content column. Returns its height.
-    fn admin_empty_state(nodes: &mut Vec<SceneNode>, title: &str, description: &str, x: f64, w: f64, y: f64) -> f64 {
+    fn admin_empty_state(
+        nodes: &mut Vec<SceneNode>,
+        title: &str,
+        description: &str,
+        x: f64,
+        w: f64,
+        y: f64,
+    ) -> f64 {
         let cx = x + w / 2.0;
         nodes.push(SceneNode::Circle {
             cx,
@@ -1684,13 +2186,25 @@ impl AppInteractions {
         Self::admin_icon_slot(nodes, cx, y + 44.0, 7.0, z_admin(4));
         Self::admin_centered_paragraph(nodes, title, x, y + 76.0, w, 14.0, COLOR_TEXT, 500);
         let desc_w = 520.0_f64.min(w);
-        Self::admin_centered_paragraph(nodes, description, cx - desc_w / 2.0, y + 100.0, desc_w, 14.0, COLOR_MUTED, 400);
+        Self::admin_centered_paragraph(
+            nodes,
+            description,
+            cx - desc_w / 2.0,
+            y + 100.0,
+            desc_w,
+            14.0,
+            COLOR_MUTED,
+            400,
+        );
         168.0
     }
 
     /// Admin data lanes: the portable core behind
     /// `apply_admin_action_requests_data`. Returns the request count.
-    pub(super) fn apply_admin_action_requests_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+    pub(super) fn apply_admin_action_requests_data_core(
+        &mut self,
+        page_json: &str,
+    ) -> Result<u32, String> {
         let parsed = parse_requests_page(page_json)?;
         let count = parsed.requests.len() as u32;
         self.admin_pages.action_requests = Some(parsed);
@@ -1716,7 +2230,11 @@ impl AppInteractions {
     /// share them). None until the page's scan landed.
     fn admin_requests_tab_rects(&mut self) -> Option<[(f64, f64, f64, f64); 2]> {
         let page = self.admin_pages.action_requests.clone()?;
-        let pending = page.requests.iter().filter(|r| r.status == "PENDING").count();
+        let pending = page
+            .requests
+            .iter()
+            .filter(|r| r.status == "PENDING")
+            .count();
         let y = ADMIN_CARDS_TOP + 20.0 + Self::admin_requests_banner_h(&page) + 3.0;
         let first = self.measure_width_at(&format!("Pending ({pending})"), 13.0) + 20.0;
         let second = self.measure_width_at("History", 13.0) + 20.0 + 20.0;
@@ -1728,7 +2246,11 @@ impl AppInteractions {
     /// else React's WorkflowsTableSkeleton fallback.
     pub(super) fn admin_requests_body(&mut self) -> Vec<SceneNode> {
         let Some(page) = self.admin_pages.action_requests.clone() else {
-            return Self::admin_titled_page_body("Requests", None, Self::admin_workflows_table_skeleton_body(0.0));
+            return Self::admin_titled_page_body(
+                "Requests",
+                None,
+                Self::admin_workflows_table_skeleton_body(0.0),
+            );
         };
         let mut nodes: Vec<SceneNode> = Vec::new();
         Self::admin_page_title(&mut nodes, "Requests", None, z_admin(2));
@@ -1741,7 +2263,17 @@ impl AppInteractions {
         let mut y = top + 20.0;
         let banner_h = Self::admin_requests_banner_h(&page);
         if banner_h > 0.0 {
-            body.push(rounded(inner_x, y, inner_right - inner_x, banner_h - 16.0, 8.0, ADMIN_COLOR_WARNING_FILL, COLOR_WARNING, 1.0, z_admin(3)));
+            body.push(rounded(
+                inner_x,
+                y,
+                inner_right - inner_x,
+                banner_h - 16.0,
+                8.0,
+                ADMIN_COLOR_WARNING_FILL,
+                COLOR_WARNING,
+                1.0,
+                z_admin(3),
+            ));
             Self::admin_icon_slot(&mut body, inner_x + 32.0, y + 30.0, 7.0, z_admin(4));
             body.push(text_node_weighted(
                 "Your organization has reached its member limit",
@@ -1764,8 +2296,16 @@ impl AppInteractions {
             ));
             y += banner_h;
         }
-        let pending: Vec<&ActionRequest> = page.requests.iter().filter(|r| r.status == "PENDING").collect();
-        let decided: Vec<&ActionRequest> = page.requests.iter().filter(|r| r.status != "PENDING").collect();
+        let pending: Vec<&ActionRequest> = page
+            .requests
+            .iter()
+            .filter(|r| r.status == "PENDING")
+            .collect();
+        let decided: Vec<&ActionRequest> = page
+            .requests
+            .iter()
+            .filter(|r| r.status != "PENDING")
+            .collect();
         let approvable = pending.iter().filter(|r| r.can_review).count();
         let history = self.admin_pages.requests_history;
         let pending_label = format!("Pending ({})", pending.len());
@@ -1780,7 +2320,14 @@ impl AppInteractions {
         if !history && approvable > 0 {
             let label = format!("Approve all ({approvable})");
             let w = self.admin_button_width(&label);
-            self.admin_button(&mut body, &label, inner_right - w, y + 2.0, true, z_admin(3));
+            self.admin_button(
+                &mut body,
+                &label,
+                inner_right - w,
+                y + 2.0,
+                true,
+                z_admin(3),
+            );
         }
         y += 36.0 + 8.0;
         let rows: &[&ActionRequest] = if history { &decided } else { &pending };
@@ -1796,7 +2343,14 @@ impl AppInteractions {
                     "Requests from members of your organization that require administrator approval appear here, such as a request to raise a spend limit or to regain access.",
                 )
             };
-            y += Self::admin_empty_state(&mut body, title, description, inner_x, inner_right - inner_x, y);
+            y += Self::admin_empty_state(
+                &mut body,
+                title,
+                description,
+                inner_x,
+                inner_right - inner_x,
+                y,
+            );
         } else {
             let mut specs: Vec<(&str, Option<f64>, bool)> = vec![
                 ("Requester", Some(260.0), false),
@@ -1823,7 +2377,17 @@ impl AppInteractions {
             }
         }
         let card_h = y + 20.0 - top;
-        nodes.push(rounded(card_x, top, card_w, card_h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            card_x,
+            top,
+            card_w,
+            card_h,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         self.admin_pages.content_bottom = top + card_h;
         nodes
@@ -1843,28 +2407,113 @@ impl AppInteractions {
         let requester = &columns[0];
         match &request.requester_name {
             Some(name) => {
-                nodes.push(text_node_weighted(name, requester.x + 8.0, y + 10.0, 14.0, COLOR_TEXT, z_admin(3), Some(requester.w - 16.0), 500));
-                nodes.push(text_node(&request.requester_email, requester.x + 8.0, y + 31.0, 12.0, COLOR_MUTED, z_admin(3), Some(requester.w - 16.0)));
+                nodes.push(text_node_weighted(
+                    name,
+                    requester.x + 8.0,
+                    y + 10.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    Some(requester.w - 16.0),
+                    500,
+                ));
+                nodes.push(text_node(
+                    &request.requester_email,
+                    requester.x + 8.0,
+                    y + 31.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    Some(requester.w - 16.0),
+                ));
             }
             None => {
-                nodes.push(text_node_weighted(&request.requester_email, requester.x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(requester.w - 16.0), 500));
+                nodes.push(text_node_weighted(
+                    &request.requester_email,
+                    requester.x + 8.0,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    Some(requester.w - 16.0),
+                    500,
+                ));
             }
         }
-        self.admin_cell(nodes, &columns[1], request_kind_label(&request.kind), text_y, 14.0, COLOR_TEXT, z_admin(3));
+        self.admin_cell(
+            nodes,
+            &columns[1],
+            request_kind_label(&request.kind),
+            text_y,
+            14.0,
+            COLOR_TEXT,
+            z_admin(3),
+        );
         let details = request_details(request);
         match &request.pool_name {
             Some(pool) => {
-                nodes.push(text_node(&details, columns[2].x + 8.0, y + 10.0, 14.0, COLOR_TEXT, z_admin(3), None));
-                nodes.push(text_node(pool, columns[2].x + 8.0, y + 31.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    &details,
+                    columns[2].x + 8.0,
+                    y + 10.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                ));
+                nodes.push(text_node(
+                    pool,
+                    columns[2].x + 8.0,
+                    y + 31.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
-            None => self.admin_cell(nodes, &columns[2], &details, text_y, 14.0, COLOR_TEXT, z_admin(3)),
+            None => self.admin_cell(
+                nodes,
+                &columns[2],
+                &details,
+                text_y,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+            ),
         }
         let reason = request.reason.clone().unwrap_or_else(|| "—".to_string());
-        self.admin_cell(nodes, &columns[3], &reason, text_y, 14.0, COLOR_MUTED, z_admin(3));
-        self.admin_cell(nodes, &columns[4], &format_date(&request.created_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
+        self.admin_cell(
+            nodes,
+            &columns[3],
+            &reason,
+            text_y,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+        );
+        self.admin_cell(
+            nodes,
+            &columns[4],
+            &format_date(&request.created_at),
+            text_y,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+        );
         if history {
-            let decider = request.decider_email.clone().unwrap_or_else(|| "—".to_string());
-            self.admin_cell(nodes, &columns[5], &decider, text_y, 14.0, COLOR_MUTED, z_admin(3));
+            let decider = request
+                .decider_email
+                .clone()
+                .unwrap_or_else(|| "—".to_string());
+            self.admin_cell(
+                nodes,
+                &columns[5],
+                &decider,
+                text_y,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+            );
             let (label, variant) = match request.status.as_str() {
                 "APPROVED" => ("Approved", BadgeVariant::Success),
                 "REJECTED" => ("Rejected", BadgeVariant::Error),
@@ -1872,15 +2521,44 @@ impl AppInteractions {
             };
             let w = self.measure_width_at(label, 12.0) + 16.0;
             let status = &columns[6];
-            self.admin_badge(nodes, label, status.x + status.w - 8.0 - w, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+            self.admin_badge(
+                nodes,
+                label,
+                status.x + status.w - 8.0 - w,
+                y + (row_h - 22.0) / 2.0,
+                variant,
+                z_admin(3),
+            );
         } else {
             let actions = columns[5].clone();
             if request.can_review {
-                let w = self.admin_button(nodes, "Approve", actions.x + 8.0, y + (row_h - 32.0) / 2.0, true, z_admin(3));
+                let w = self.admin_button(
+                    nodes,
+                    "Approve",
+                    actions.x + 8.0,
+                    y + (row_h - 32.0) / 2.0,
+                    true,
+                    z_admin(3),
+                );
                 let deny_x = actions.x + 8.0 + w + 8.0;
-                nodes.push(text_node("Deny", deny_x + 12.0, y + center_text(row_h, 13.0), 13.0, COLOR_TEXT, z_admin(3), None));
+                nodes.push(text_node(
+                    "Deny",
+                    deny_x + 12.0,
+                    y + center_text(row_h, 13.0),
+                    13.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                ));
             } else {
-                self.admin_badge(nodes, &request.reviewer_label, actions.x + 8.0, y + (row_h - 22.0) / 2.0, BadgeVariant::Outline, z_admin(3));
+                self.admin_badge(
+                    nodes,
+                    &request.reviewer_label,
+                    actions.x + 8.0,
+                    y + (row_h - 22.0) / 2.0,
+                    BadgeVariant::Outline,
+                    z_admin(3),
+                );
             }
         }
         Self::admin_row_rule(nodes, columns, y + row_h, z_admin(3));
@@ -1888,7 +2566,12 @@ impl AppInteractions {
 
     /// The admin pages' own tap zones (React's page-local controls). None
     /// when the tap lands on no page control.
-    pub(super) fn dispatch_admin_page_tap(&mut self, nav: &str, x: f64, y: f64) -> Option<TapOutcome> {
+    pub(super) fn dispatch_admin_page_tap(
+        &mut self,
+        nav: &str,
+        x: f64,
+        y: f64,
+    ) -> Option<TapOutcome> {
         let y = y + self.admin_pages.scroll;
         if nav == "action-requests" {
             let rects = self.admin_requests_tab_rects()?;
@@ -1978,7 +2661,8 @@ fn parse_budgets_page(json: &str) -> Result<BudgetsPage, String> {
             name,
             str_field(pool, "projectNumber"),
             Some(BudgetPool {
-                overage_policy: str_field(pool, "overagePolicy").unwrap_or_else(|| "HARD_STOP".to_string()),
+                overage_policy: str_field(pool, "overagePolicy")
+                    .unwrap_or_else(|| "HARD_STOP".to_string()),
                 granted_cents: num_field(pool, "grantedCents").unwrap_or(0.0),
                 spent_cents: num_field(pool, "spentCents").unwrap_or(0.0),
                 remaining_cents: num_field(pool, "remainingCents").unwrap_or(0.0),
@@ -2004,7 +2688,8 @@ fn parse_budgets_page(json: &str) -> Result<BudgetsPage, String> {
                 .filter_map(|request| {
                     Some(TopUpRequest {
                         pool_name: str_field(request, "poolName")?,
-                        requested_by_email: str_field(request, "requestedByEmail").unwrap_or_default(),
+                        requested_by_email: str_field(request, "requestedByEmail")
+                            .unwrap_or_default(),
                         amount_cents: num_field(request, "amountCents").unwrap_or(0.0),
                         note: str_field(request, "note"),
                     })
@@ -2071,10 +2756,27 @@ impl AppInteractions {
             self.admin_button(nodes, label, cursor, y, *primary, z_admin(3));
             cursor -= 8.0;
         }
-        nodes.push(text_node_weighted(title, x, y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+        nodes.push(text_node_weighted(
+            title,
+            x,
+            y,
+            14.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            500,
+        ));
         let text_w = (cursor - 16.0 - x).max(0.0);
         let lines = self.measure_lines_at(description, 14.0, text_w).max(1) as f64;
-        nodes.push(text_node(description, x, y + 20.0, 14.0, COLOR_MUTED, z_admin(3), Some(text_w)));
+        nodes.push(text_node(
+            description,
+            x,
+            y + 20.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            Some(text_w),
+        ));
         y + 20.0 + lines * 20.0
     }
 
@@ -2082,7 +2784,11 @@ impl AppInteractions {
     /// else React's MembersPageSkeleton fallback.
     pub(super) fn admin_budgets_body(&mut self) -> Vec<SceneNode> {
         let Some(page) = self.admin_pages.budgets.clone() else {
-            return Self::admin_titled_page_body("AI usage budgets", None, Self::admin_members_skeleton_body());
+            return Self::admin_titled_page_body(
+                "AI usage budgets",
+                None,
+                Self::admin_members_skeleton_body(),
+            );
         };
         let mut nodes: Vec<SceneNode> = Vec::new();
         Self::admin_page_title(&mut nodes, "AI usage budgets", None, z_admin(2));
@@ -2096,7 +2802,11 @@ impl AppInteractions {
         } else {
             "Your organization-wide AI allocation, synchronized from billing."
         };
-        let map: &[(&str, bool)] = if page.has_pools { &[("View map", false)] } else { &[] };
+        let map: &[(&str, bool)] = if page.has_pools {
+            &[("View map", false)]
+        } else {
+            &[]
+        };
         y = self.admin_section_header(&mut nodes, "Company pool", description, map, y) + 12.0;
         if page.enabled {
             let card_w = (w - 12.0) / 2.0;
@@ -2122,10 +2832,34 @@ impl AppInteractions {
                 let cx = x + (card_w + 12.0) * index as f64;
                 Self::admin_body_card(&mut nodes, cx, y, card_w, card_h, z_admin(2));
                 let ix = cx + ADMIN_UI_CARD_INSET;
-                nodes.push(text_node_weighted(title, ix, y + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 500));
-                Self::admin_icon_slot(&mut nodes, ix + self.measure_width_at(title, 16.0) + 12.0, y + 35.0, 5.0, z_admin(3));
+                nodes.push(text_node_weighted(
+                    title,
+                    ix,
+                    y + 24.0,
+                    16.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    500,
+                ));
+                Self::admin_icon_slot(
+                    &mut nodes,
+                    ix + self.measure_width_at(title, 16.0) + 12.0,
+                    y + 35.0,
+                    5.0,
+                    z_admin(3),
+                );
                 let used_text = budget_cents(*used);
-                nodes.push(text_node_weighted(&used_text, ix, y + 64.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+                nodes.push(text_node_weighted(
+                    &used_text,
+                    ix,
+                    y + 64.0,
+                    24.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    600,
+                ));
                 let used_w = self.measure_width_at(&used_text, 24.0);
                 nodes.push(text_node(
                     &format!("/ {}", budget_cents(*total)),
@@ -2136,9 +2870,29 @@ impl AppInteractions {
                     z_admin(3),
                     None,
                 ));
-                let ratio = if *total > 0.0 { (used / total * 100.0).min(100.0) } else { 0.0 };
-                Self::admin_progress(&mut nodes, ix, y + 108.0, card_w - 48.0, 8.0, ratio, z_admin(3));
-                nodes.push(text_node(detail, ix, y + 124.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                let ratio = if *total > 0.0 {
+                    (used / total * 100.0).min(100.0)
+                } else {
+                    0.0
+                };
+                Self::admin_progress(
+                    &mut nodes,
+                    ix,
+                    y + 108.0,
+                    card_w - 48.0,
+                    8.0,
+                    ratio,
+                    z_admin(3),
+                );
+                nodes.push(text_node(
+                    detail,
+                    ix,
+                    y + 124.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
             y += card_h;
         } else {
@@ -2149,8 +2903,22 @@ impl AppInteractions {
                 ("Spent", page.total_spent_cents),
                 ("Remaining", page.total_remaining_cents),
             ] {
-                let tile_w = self.admin_stat_group(&mut nodes, label, &budget_cents(value), tx, y, None, z_admin(3));
-                Self::admin_icon_slot(&mut nodes, tx + self.measure_width_at(label, 12.0) + 10.0, y + 9.0, 4.0, z_admin(3));
+                let tile_w = self.admin_stat_group(
+                    &mut nodes,
+                    label,
+                    &budget_cents(value),
+                    tx,
+                    y,
+                    None,
+                    z_admin(3),
+                );
+                Self::admin_icon_slot(
+                    &mut nodes,
+                    tx + self.measure_width_at(label, 12.0) + 10.0,
+                    y + 9.0,
+                    4.0,
+                    z_admin(3),
+                );
                 tx += tile_w + 32.0;
             }
             let ratio = if page.total_granted_cents > 0.0 {
@@ -2168,7 +2936,16 @@ impl AppInteractions {
             let ix = x + ADMIN_UI_CARD_INSET;
             let iw = w - ADMIN_UI_CARD_INSET * 2.0;
             let mut body: Vec<SceneNode> = Vec::new();
-            body.push(text_node_weighted("Pending pool top-up requests", ix, top + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+            body.push(text_node_weighted(
+                "Pending pool top-up requests",
+                ix,
+                top + 24.0,
+                16.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                600,
+            ));
             body.push(text_node(
                 "Members asked to move more company budget into an empty project pool. Transferring funds lets them keep working.",
                 ix,
@@ -2196,23 +2973,81 @@ impl AppInteractions {
             for request in &page.top_ups {
                 if self.admin_row_visible(ty, ROW_H) {
                     let text_y = ty + center_text(ROW_H, 14.0);
-                    body.push(text_node_weighted(&request.pool_name, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[0].w - 16.0), 500));
-                    self.admin_cell(&mut body, &columns[1], &request.requested_by_email, text_y, 14.0, COLOR_MUTED, z_admin(3));
-                    self.admin_cell(&mut body, &columns[2], &budget_cents(request.amount_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                    body.push(text_node_weighted(
+                        &request.pool_name,
+                        columns[0].x + 8.0,
+                        text_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        Some(columns[0].w - 16.0),
+                        500,
+                    ));
+                    self.admin_cell(
+                        &mut body,
+                        &columns[1],
+                        &request.requested_by_email,
+                        text_y,
+                        14.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                    );
+                    self.admin_cell(
+                        &mut body,
+                        &columns[2],
+                        &budget_cents(request.amount_cents),
+                        text_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                    );
                     let note = request.note.clone().unwrap_or_else(|| "—".to_string());
-                    self.admin_cell(&mut body, &columns[3], &note, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                    self.admin_cell(
+                        &mut body,
+                        &columns[3],
+                        &note,
+                        text_y,
+                        14.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                    );
                     let actions = columns[4].clone();
                     let deny_w = self.measure_width_at("Deny", 13.0) + 24.0;
                     let deny_x = actions.x + actions.w - 8.0 - deny_w;
-                    body.push(text_node("Deny", deny_x + 12.0, ty + center_text(ROW_H, 13.0), 13.0, COLOR_TEXT, z_admin(3), None));
+                    body.push(text_node(
+                        "Deny",
+                        deny_x + 12.0,
+                        ty + center_text(ROW_H, 13.0),
+                        13.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        None,
+                    ));
                     let transfer_w = self.admin_button_width("Transfer");
-                    self.admin_button(&mut body, "Transfer", deny_x - 4.0 - transfer_w, ty + (ROW_H - 32.0) / 2.0, true, z_admin(3));
+                    self.admin_button(
+                        &mut body,
+                        "Transfer",
+                        deny_x - 4.0 - transfer_w,
+                        ty + (ROW_H - 32.0) / 2.0,
+                        true,
+                        z_admin(3),
+                    );
                     Self::admin_row_rule(&mut body, &columns, ty + ROW_H, z_admin(3));
                 }
                 ty += ROW_H;
             }
             y = ty + ADMIN_UI_CARD_INSET;
-            nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, ADMIN_COLOR_WARNING_BORDER, 1.0, z_admin(2)));
+            nodes.push(rounded(
+                x,
+                top,
+                w,
+                y - top,
+                8.0,
+                COLOR_WHITE,
+                ADMIN_COLOR_WARNING_BORDER,
+                1.0,
+                z_admin(2),
+            ));
             nodes.extend(body);
         }
         // ProjectBudgetsPanel.
@@ -2226,7 +3061,16 @@ impl AppInteractions {
                 y,
             ) + 12.0;
             if page.rows.is_empty() {
-                Self::admin_centered_paragraph(&mut nodes, "No projects yet", x, y + 48.0, w, 14.0, COLOR_TEXT, 500);
+                Self::admin_centered_paragraph(
+                    &mut nodes,
+                    "No projects yet",
+                    x,
+                    y + 48.0,
+                    w,
+                    14.0,
+                    COLOR_TEXT,
+                    500,
+                );
                 Self::admin_centered_paragraph(
                     &mut nodes,
                     "Create a project to allocate budget from the company pool.",
@@ -2239,7 +3083,14 @@ impl AppInteractions {
                 );
                 y += 96.0;
             } else {
-                Self::admin_search(&mut nodes, "Search projects", x + 16.0, y, 384.0, z_admin(3));
+                Self::admin_search(
+                    &mut nodes,
+                    "Search projects",
+                    x + 16.0,
+                    y,
+                    384.0,
+                    z_admin(3),
+                );
                 y += 36.0 + 12.0;
                 let columns = admin_columns(
                     x + 16.0,
@@ -2255,7 +3106,17 @@ impl AppInteractions {
                 );
                 // The header row rides the secondary fill (React's
                 // hover:bg-secondary header row, borderless).
-                nodes.push(rounded(columns[0].x, y, w - 32.0, 40.0, 6.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(2)));
+                nodes.push(rounded(
+                    columns[0].x,
+                    y,
+                    w - 32.0,
+                    40.0,
+                    6.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z_admin(2),
+                ));
                 self.admin_table_header(&mut nodes, &columns, y, z_admin(3));
                 y += 41.0;
                 const ROW_H: f64 = 56.0;
@@ -2264,29 +3125,102 @@ impl AppInteractions {
                         let project = &columns[0];
                         match number {
                             Some(number) => {
-                                nodes.push(text_node_weighted(name, project.x + 8.0, y + 9.0, 14.0, COLOR_TEXT, z_admin(3), Some(240.0), 500));
-                                nodes.push(text_node(number, project.x + 8.0, y + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(240.0)));
+                                nodes.push(text_node_weighted(
+                                    name,
+                                    project.x + 8.0,
+                                    y + 9.0,
+                                    14.0,
+                                    COLOR_TEXT,
+                                    z_admin(3),
+                                    Some(240.0),
+                                    500,
+                                ));
+                                nodes.push(text_node(
+                                    number,
+                                    project.x + 8.0,
+                                    y + 30.0,
+                                    12.0,
+                                    COLOR_MUTED,
+                                    z_admin(3),
+                                    Some(240.0),
+                                ));
                             }
                             None => {
-                                nodes.push(text_node_weighted(name, project.x + 8.0, y + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), Some(240.0), 500));
+                                nodes.push(text_node_weighted(
+                                    name,
+                                    project.x + 8.0,
+                                    y + center_text(ROW_H, 14.0),
+                                    14.0,
+                                    COLOR_TEXT,
+                                    z_admin(3),
+                                    Some(240.0),
+                                    500,
+                                ));
                             }
                         }
                         let text_y = y + center_text(ROW_H, 14.0);
                         match pool {
                             Some(pool) => {
-                                self.admin_cell(&mut nodes, &columns[1], &budget_cents(pool.granted_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                                self.admin_cell(&mut nodes, &columns[2], &budget_cents(pool.spent_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                                self.admin_cell(&mut nodes, &columns[3], &budget_cents(pool.remaining_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                                self.admin_cell(
+                                    &mut nodes,
+                                    &columns[1],
+                                    &budget_cents(pool.granted_cents),
+                                    text_y,
+                                    14.0,
+                                    COLOR_TEXT,
+                                    z_admin(3),
+                                );
+                                self.admin_cell(
+                                    &mut nodes,
+                                    &columns[2],
+                                    &budget_cents(pool.spent_cents),
+                                    text_y,
+                                    14.0,
+                                    COLOR_TEXT,
+                                    z_admin(3),
+                                );
+                                self.admin_cell(
+                                    &mut nodes,
+                                    &columns[3],
+                                    &budget_cents(pool.remaining_cents),
+                                    text_y,
+                                    14.0,
+                                    COLOR_TEXT,
+                                    z_admin(3),
+                                );
                                 let (label, variant) = overage_badge(&pool.overage_policy);
-                                self.admin_badge(&mut nodes, label, columns[4].x + 8.0, y + (ROW_H - 22.0) / 2.0, variant, z_admin(3));
+                                self.admin_badge(
+                                    &mut nodes,
+                                    label,
+                                    columns[4].x + 8.0,
+                                    y + (ROW_H - 22.0) / 2.0,
+                                    variant,
+                                    z_admin(3),
+                                );
                             }
                             None => {
                                 for column in &columns[1..5] {
-                                    self.admin_cell(&mut nodes, column, "—", text_y, 14.0, COLOR_MUTED, z_admin(3));
+                                    self.admin_cell(
+                                        &mut nodes,
+                                        column,
+                                        "—",
+                                        text_y,
+                                        14.0,
+                                        COLOR_MUTED,
+                                        z_admin(3),
+                                    );
                                 }
                             }
                         }
-                        nodes.push(text_node(">", columns[5].x + 16.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                        nodes.push(text_node(
+                            ">",
+                            columns[5].x + 16.0,
+                            y + center_text(ROW_H, 12.0),
+                            12.0,
+                            COLOR_MUTED,
+                            z_admin(3),
+                            None,
+                        ));
                         Self::admin_row_rule(&mut nodes, &columns, y + ROW_H, z_admin(3));
                     }
                     y += ROW_H;
@@ -2297,7 +3231,16 @@ impl AppInteractions {
             let ix = x + ADMIN_UI_CARD_INSET;
             let iw = w - ADMIN_UI_CARD_INSET * 2.0;
             let mut body: Vec<SceneNode> = Vec::new();
-            body.push(text_node_weighted("Project Pools", ix, top + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+            body.push(text_node_weighted(
+                "Project Pools",
+                ix,
+                top + 24.0,
+                16.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                600,
+            ));
             body.push(text_node(
                 "Fund each project from the company pool and choose whether leftover company budget can cover overage. Member spend limits live on the project members page.",
                 ix,
@@ -2321,7 +3264,17 @@ impl AppInteractions {
             let bw = self.admin_button_width(label);
             self.admin_button(&mut body, label, ix + iw - bw, row_y, true, z_admin(3));
             y = row_y + 32.0 + ADMIN_UI_CARD_INSET;
-            nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+            nodes.push(rounded(
+                x,
+                top,
+                w,
+                y - top,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z_admin(2),
+            ));
             nodes.extend(body);
         }
         self.admin_pages.content_bottom = y;
@@ -2400,13 +3353,16 @@ fn parse_workflows_admin_page(json: &str, now_ms: f64) -> Result<WorkflowsPage, 
         .get("workflows")
         .and_then(Value::as_array)
         .ok_or_else(|| "workflows page data carries no workflows array".to_string())?;
-    let stats = object.get("stats").filter(|stats| stats.is_object()).and_then(|stats| {
-        Some((
-            stats.get("total").and_then(Value::as_i64)?,
-            stats.get("totalRuns").and_then(Value::as_i64)?,
-            stats.get("active").and_then(Value::as_i64)?,
-        ))
-    });
+    let stats = object
+        .get("stats")
+        .filter(|stats| stats.is_object())
+        .and_then(|stats| {
+            Some((
+                stats.get("total").and_then(Value::as_i64)?,
+                stats.get("totalRuns").and_then(Value::as_i64)?,
+                stats.get("active").and_then(Value::as_i64)?,
+            ))
+        });
     let page = Value::Object(object.clone());
     Ok(WorkflowsPage {
         stats,
@@ -2423,9 +3379,20 @@ fn parse_workflows_admin_page(json: &str, now_ms: f64) -> Result<WorkflowsPage, 
                 })
             })
             .collect(),
-        total_filtered: page.get("totalFiltered").and_then(Value::as_i64).unwrap_or(0),
-        current_page: page.get("currentPage").and_then(Value::as_i64).unwrap_or(1).max(1),
-        page_size: page.get("pageSize").and_then(Value::as_i64).unwrap_or(25).max(1),
+        total_filtered: page
+            .get("totalFiltered")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        current_page: page
+            .get("currentPage")
+            .and_then(Value::as_i64)
+            .unwrap_or(1)
+            .max(1),
+        page_size: page
+            .get("pageSize")
+            .and_then(Value::as_i64)
+            .unwrap_or(25)
+            .max(1),
         current_search: str_field(&page, "currentSearch").filter(|s| !s.is_empty()),
         current_sort: str_field(&page, "currentSort"),
         current_period: str_field(&page, "currentPeriod"),
@@ -2436,7 +3403,11 @@ impl AppInteractions {
     /// Admin data lanes: the portable core behind `apply_admin_workflows_data`
     /// (the last-run distances compute at adopt time, the sessions rows'
     /// contract). Returns the row count.
-    pub(super) fn apply_admin_workflows_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub(super) fn apply_admin_workflows_data_core(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         let parsed = parse_workflows_admin_page(page_json, now_ms)?;
         let count = parsed.rows.len() as u32;
         self.admin_pages.workflows = Some(parsed);
@@ -2446,18 +3417,45 @@ impl AppInteractions {
 
     /// QuickSelectButtonGroup (contained): the accent rail with the active
     /// option on the surface. Returns the rail width.
-    fn admin_quick_select(&mut self, nodes: &mut Vec<SceneNode>, options: &[&str], active: Option<usize>, x: f64, y: f64) -> f64 {
+    fn admin_quick_select(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        options: &[&str],
+        active: Option<usize>,
+        x: f64,
+        y: f64,
+    ) -> f64 {
         let widths: Vec<f64> = options
             .iter()
             .map(|option| self.measure_width_at(option, 12.0) + 24.0)
             .collect();
         let rail_w = widths.iter().sum::<f64>() + 8.0;
-        nodes.push(rounded(x, y, rail_w, 36.0, 6.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+        nodes.push(rounded(
+            x,
+            y,
+            rail_w,
+            36.0,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z_admin(3),
+        ));
         let mut cursor = x + 4.0;
         for (index, (option, w)) in options.iter().zip(widths.iter()).enumerate() {
             let is_active = active == Some(index);
             if is_active {
-                nodes.push(rounded(cursor, y + 4.0, *w, 28.0, 4.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(4)));
+                nodes.push(rounded(
+                    cursor,
+                    y + 4.0,
+                    *w,
+                    28.0,
+                    4.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z_admin(4),
+                ));
             }
             nodes.push(text_node(
                 option,
@@ -2476,9 +3474,23 @@ impl AppInteractions {
     /// AvatarStack: up to three overlapping 28px circles (badges carry the
     /// icon slot, people their initial) and the "+N" overflow pill; an
     /// empty stack renders the muted dash.
-    fn admin_avatar_stack(&mut self, nodes: &mut Vec<SceneNode>, items: &[StackItem], x: f64, cy: f64) {
+    fn admin_avatar_stack(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        items: &[StackItem],
+        x: f64,
+        cy: f64,
+    ) {
         if items.is_empty() {
-            nodes.push(text_node("—", x, cy - 10.0, 14.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                "—",
+                x,
+                cy - 10.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
             return;
         }
         let mut cx = x + 14.0;
@@ -2506,8 +3518,26 @@ impl AppInteractions {
         if items.len() > 3 {
             let label = format!("+{}", items.len() - 3);
             let w = (self.measure_width_at(&label, 12.0) + 12.0).max(28.0);
-            nodes.push(rounded(cx - 14.0, cy - 14.0, w, 28.0, 14.0, COLOR_TRACK, COLOR_WHITE, 2.0, z_admin(3)));
-            nodes.push(text_node(&label, cx - 8.0, cy - 9.0, 12.0, COLOR_TEXT, z_admin(4), None));
+            nodes.push(rounded(
+                cx - 14.0,
+                cy - 14.0,
+                w,
+                28.0,
+                14.0,
+                COLOR_TRACK,
+                COLOR_WHITE,
+                2.0,
+                z_admin(3),
+            ));
+            nodes.push(text_node(
+                &label,
+                cx - 8.0,
+                cy - 9.0,
+                12.0,
+                COLOR_TEXT,
+                z_admin(4),
+                None,
+            ));
         }
     }
 
@@ -2525,7 +3555,17 @@ impl AppInteractions {
         let mut y = ADMIN_CARDS_TOP;
         match page.stats {
             Some((total, runs, active)) => {
-                nodes.push(rounded(x, y, w, 74.0, 12.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+                nodes.push(rounded(
+                    x,
+                    y,
+                    w,
+                    74.0,
+                    12.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z_admin(2),
+                ));
                 let mut gx = x + 16.0;
                 for (index, (label, value)) in [
                     ("Total Workflows", grouped(total)),
@@ -2539,18 +3579,50 @@ impl AppInteractions {
                         Self::admin_vrule(&mut nodes, gx, y + 17.0, z_admin(3));
                         gx += 25.0;
                     }
-                    let gw = self.admin_stat_group(&mut nodes, label, value, gx, y + 12.0, None, z_admin(3));
+                    let gw = self.admin_stat_group(
+                        &mut nodes,
+                        label,
+                        value,
+                        gx,
+                        y + 12.0,
+                        None,
+                        z_admin(3),
+                    );
                     gx += gw + 24.0;
                 }
                 y += 74.0;
             }
             None => {
                 // WorkflowsStatsSkeleton (its own boundary still streaming).
-                nodes.push(rounded(x, y, w, 52.0, 12.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+                nodes.push(rounded(
+                    x,
+                    y,
+                    w,
+                    52.0,
+                    12.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z_admin(2),
+                ));
                 for column in 0..3 {
                     let group_x = x + 16.0 + 128.0 * column as f64;
-                    Self::admin_skeleton_rect(&mut nodes, group_x, y + 12.0, 80.0, 12.0, z_admin(3));
-                    Self::admin_skeleton_rect(&mut nodes, group_x, y + 28.0, 40.0, 16.0, z_admin(3));
+                    Self::admin_skeleton_rect(
+                        &mut nodes,
+                        group_x,
+                        y + 12.0,
+                        80.0,
+                        12.0,
+                        z_admin(3),
+                    );
+                    Self::admin_skeleton_rect(
+                        &mut nodes,
+                        group_x,
+                        y + 28.0,
+                        40.0,
+                        16.0,
+                        z_admin(3),
+                    );
                 }
                 y += 52.0;
             }
@@ -2561,7 +3633,16 @@ impl AppInteractions {
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
         Self::admin_icon_slot(&mut body, ix + 10.0, top + 34.0, 7.0, z_admin(3));
-        body.push(text_node_weighted("All Workflows", ix + 28.0, top + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+        body.push(text_node_weighted(
+            "All Workflows",
+            ix + 28.0,
+            top + 24.0,
+            16.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
         body.push(text_node(
             "View and manage workflows created in your organization",
             ix,
@@ -2572,9 +3653,23 @@ impl AppInteractions {
             None,
         ));
         let export_w = self.admin_button_width("Export CSV");
-        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
+        self.admin_button(
+            &mut body,
+            "Export CSV",
+            ix + iw - export_w,
+            top + 24.0,
+            false,
+            z_admin(3),
+        );
         let filters_y = top + 90.0;
-        Self::admin_search(&mut body, "Search workflows...", ix, filters_y, 384.0, z_admin(3));
+        Self::admin_search(
+            &mut body,
+            "Search workflows...",
+            ix,
+            filters_y,
+            384.0,
+            z_admin(3),
+        );
         let sort = match page.current_sort.as_deref().unwrap_or("runs") {
             "recent" => "Recently Created",
             "spend" => "Highest Avg Spend",
@@ -2588,7 +3683,13 @@ impl AppInteractions {
         let active = ["1d", "7d", "30d", "all"]
             .iter()
             .position(|p| *p == page.current_period.as_deref().unwrap_or("all"));
-        self.admin_quick_select(&mut body, &periods, active, sort_x + 200.0 + 16.0, filters_y);
+        self.admin_quick_select(
+            &mut body,
+            &periods,
+            active,
+            sort_x + 200.0 + 16.0,
+            filters_y,
+        );
         y = filters_y + 36.0 + 24.0;
         if page.rows.is_empty() {
             let copy = if page.current_search.is_some() {
@@ -2619,27 +3720,94 @@ impl AppInteractions {
                     let name_col = &columns[0];
                     match &row.description {
                         Some(description) => {
-                            body.push(text_node_weighted(&row.name, name_col.x + 8.0, y + 10.0, 14.0, COLOR_TEXT, z_admin(3), Some(name_col.w - 16.0), 500));
-                            body.push(text_node(description, name_col.x + 8.0, y + 31.0, 12.0, COLOR_MUTED, z_admin(3), Some(name_col.w - 16.0)));
+                            body.push(text_node_weighted(
+                                &row.name,
+                                name_col.x + 8.0,
+                                y + 10.0,
+                                14.0,
+                                COLOR_TEXT,
+                                z_admin(3),
+                                Some(name_col.w - 16.0),
+                                500,
+                            ));
+                            body.push(text_node(
+                                description,
+                                name_col.x + 8.0,
+                                y + 31.0,
+                                12.0,
+                                COLOR_MUTED,
+                                z_admin(3),
+                                Some(name_col.w - 16.0),
+                            ));
                         }
                         None => {
-                            body.push(text_node_weighted(&row.name, name_col.x + 8.0, y + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), Some(name_col.w - 16.0), 500));
+                            body.push(text_node_weighted(
+                                &row.name,
+                                name_col.x + 8.0,
+                                y + center_text(ROW_H, 14.0),
+                                14.0,
+                                COLOR_TEXT,
+                                z_admin(3),
+                                Some(name_col.w - 16.0),
+                                500,
+                            ));
                         }
                     }
-                    self.admin_avatar_stack(&mut body, &row.visibility, columns[1].x + 8.0, y + ROW_H / 2.0);
+                    self.admin_avatar_stack(
+                        &mut body,
+                        &row.visibility,
+                        columns[1].x + 8.0,
+                        y + ROW_H / 2.0,
+                    );
                     let text_y = y + center_text(ROW_H, 14.0);
                     let runs = grouped(row.run_count);
-                    let runs_x = columns[2].x + columns[2].w - 8.0 - self.measure_width_at(&runs, 14.0);
-                    body.push(text_node_weighted(&runs, runs_x, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    let runs_x =
+                        columns[2].x + columns[2].w - 8.0 - self.measure_width_at(&runs, 14.0);
+                    body.push(text_node_weighted(
+                        &runs,
+                        runs_x,
+                        text_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        None,
+                        500,
+                    ));
                     let spend = match row.avg_spend_usd {
                         Some(usd) => format!("${usd:.2}"),
                         None => "-".to_string(),
                     };
-                    let spend_x = columns[3].x + columns[3].w - 8.0 - self.measure_width_at(&spend, 14.0);
-                    body.push(text_node_weighted(&spend, spend_x, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    let spend_x =
+                        columns[3].x + columns[3].w - 8.0 - self.measure_width_at(&spend, 14.0);
+                    body.push(text_node_weighted(
+                        &spend,
+                        spend_x,
+                        text_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        None,
+                        500,
+                    ));
                     let last = row.last_run.clone().unwrap_or_else(|| "Never".to_string());
-                    self.admin_cell(&mut body, &columns[4], &last, text_y, 14.0, COLOR_MUTED, z_admin(3));
-                    body.push(text_node(">", columns[5].x + 12.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                    self.admin_cell(
+                        &mut body,
+                        &columns[4],
+                        &last,
+                        text_y,
+                        14.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                    );
+                    body.push(text_node(
+                        ">",
+                        columns[5].x + 12.0,
+                        y + center_text(ROW_H, 12.0),
+                        12.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                        None,
+                    ));
                     Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
                 }
                 y += ROW_H;
@@ -2662,12 +3830,29 @@ impl AppInteractions {
                 let next_w = self.admin_button_width("Next") + 20.0;
                 self.admin_button(&mut body, "Next", ix + iw - next_w, y, false, z_admin(3));
                 let prev_w = self.admin_button_width("Previous") + 20.0;
-                self.admin_button(&mut body, "Previous", ix + iw - next_w - 8.0 - prev_w, y, false, z_admin(3));
+                self.admin_button(
+                    &mut body,
+                    "Previous",
+                    ix + iw - next_w - 8.0 - prev_w,
+                    y,
+                    false,
+                    z_admin(3),
+                );
                 y += 32.0;
             }
         }
         y += ADMIN_UI_CARD_INSET;
-        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            y - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         self.admin_pages.content_bottom = y;
         nodes
@@ -2721,15 +3906,20 @@ fn parse_projects_page(json: &str, now_ms: f64) -> Result<ProjectsPage, String> 
                         .into_iter()
                         .flatten()
                         .filter_map(|member| {
-                            Some(StackItem::Person(str_field(member, "name"), str_field(member, "email")?))
+                            Some(StackItem::Person(
+                                str_field(member, "name"),
+                                str_field(member, "email")?,
+                            ))
                         })
                         .collect(),
                     attached_file_count: num_field(row, "attached_file_count").unwrap_or(0.0),
                     workflow_count: num_field(row, "workflow_count").unwrap_or(0.0),
                     workflow_run_count: num_field(row, "workflow_run_count").unwrap_or(0.0),
-                    assistant_session_count: num_field(row, "assistant_session_count").unwrap_or(0.0),
+                    assistant_session_count: num_field(row, "assistant_session_count")
+                        .unwrap_or(0.0),
                     ai_session_spend_usd: num_field(row, "ai_session_spend_usd").unwrap_or(0.0),
-                    last_used: str_field(row, "last_used_at").map(|at| distance_to_now(&at, now_ms)),
+                    last_used: str_field(row, "last_used_at")
+                        .map(|at| distance_to_now(&at, now_ms)),
                 })
             })
             .collect(),
@@ -2760,7 +3950,11 @@ impl AppInteractions {
     /// Admin data lanes: the portable core behind `apply_admin_projects_data`
     /// (the last-used distances compute at adopt time). Returns the row
     /// count.
-    pub(super) fn apply_admin_projects_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub(super) fn apply_admin_projects_data_core(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         let parsed = parse_projects_page(page_json, now_ms)?;
         let count = parsed.rows.len() as u32;
         self.admin_pages.projects = Some(parsed);
@@ -2780,7 +3974,16 @@ impl AppInteractions {
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let mut y = ADMIN_CARDS_TOP;
         // PageSection: the title row (items-end with the export action).
-        nodes.push(text_node_weighted("All projects", x, y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+        nodes.push(text_node_weighted(
+            "All projects",
+            x,
+            y,
+            14.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            500,
+        ));
         nodes.push(text_node(
             "Project activity, owned workflows, and metadata.",
             x,
@@ -2791,21 +3994,41 @@ impl AppInteractions {
             None,
         ));
         let export_w = self.admin_button_width("Export CSV");
-        self.admin_button(&mut nodes, "Export CSV", x + w - export_w, y + 8.0, false, z_admin(3));
+        self.admin_button(
+            &mut nodes,
+            "Export CSV",
+            x + w - export_w,
+            y + 8.0,
+            false,
+            z_admin(3),
+        );
         y += 40.0 + 12.0;
         let top = y;
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
         let filters_y = top + ADMIN_UI_CARD_INSET;
-        Self::admin_search(&mut body, "Search by name, project number, or owner...", ix, filters_y, 384.0, z_admin(3));
+        Self::admin_search(
+            &mut body,
+            "Search by name, project number, or owner...",
+            ix,
+            filters_y,
+            384.0,
+            z_admin(3),
+        );
         let sort = project_sort_label(page.current_sort.as_deref().unwrap_or("spend"));
         let sort_x = ix + 384.0 + 12.0;
         self.admin_select(&mut body, sort, sort_x, filters_y, 208.0, z_admin(3));
         let active = ["1d", "7d", "30d", "all"]
             .iter()
             .position(|p| *p == page.current_period.as_deref().unwrap_or("all"));
-        self.admin_quick_select(&mut body, &["1d", "7d", "30d", "All"], active, sort_x + 208.0 + 12.0, filters_y);
+        self.admin_quick_select(
+            &mut body,
+            &["1d", "7d", "30d", "All"],
+            active,
+            sort_x + 208.0 + 12.0,
+            filters_y,
+        );
         y = filters_y + 36.0 + 8.0;
         let columns = admin_columns(
             ix,
@@ -2830,21 +4053,115 @@ impl AppInteractions {
         for row in &page.rows {
             if self.admin_row_visible(y, ROW_H) {
                 let text_y = y + center_text(ROW_H, 14.0);
-                body.push(text_node_weighted(&row.name, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[0].w - 16.0), 500));
+                body.push(text_node_weighted(
+                    &row.name,
+                    columns[0].x + 8.0,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    Some(columns[0].w - 16.0),
+                    500,
+                ));
                 match &row.project_number {
-                    Some(number) => self.admin_cell(&mut body, &columns[1], number, y + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3)),
-                    None => self.admin_cell(&mut body, &columns[1], "—", text_y, 14.0, COLOR_MUTED, z_admin(3)),
+                    Some(number) => self.admin_cell(
+                        &mut body,
+                        &columns[1],
+                        number,
+                        y + center_text(ROW_H, 12.0),
+                        12.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                    ),
+                    None => self.admin_cell(
+                        &mut body,
+                        &columns[1],
+                        "—",
+                        text_y,
+                        14.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                    ),
                 }
-                self.admin_avatar_stack(&mut body, &row.members, columns[2].x + 8.0, y + ROW_H / 2.0);
-                self.admin_cell(&mut body, &columns[3], &formatted_date_default(&row.created_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
+                self.admin_avatar_stack(
+                    &mut body,
+                    &row.members,
+                    columns[2].x + 8.0,
+                    y + ROW_H / 2.0,
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[3],
+                    &formatted_date_default(&row.created_at),
+                    text_y,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                );
                 let last = row.last_used.clone().unwrap_or_else(|| "Never".to_string());
-                self.admin_cell(&mut body, &columns[4], &last, text_y, 14.0, COLOR_MUTED, z_admin(3));
-                self.admin_cell(&mut body, &columns[5], &grouped(row.attached_file_count as i64), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[6], &grouped(row.workflow_count as i64), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[7], &format_tokens(row.workflow_run_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[8], &format_tokens(row.assistant_session_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[9], &format_usd(row.ai_session_spend_usd), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                body.push(text_node(">", columns[10].x + 12.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                self.admin_cell(
+                    &mut body,
+                    &columns[4],
+                    &last,
+                    text_y,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[5],
+                    &grouped(row.attached_file_count as i64),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[6],
+                    &grouped(row.workflow_count as i64),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[7],
+                    &format_tokens(row.workflow_run_count),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[8],
+                    &format_tokens(row.assistant_session_count),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[9],
+                    &format_usd(row.ai_session_spend_usd),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                body.push(text_node(
+                    ">",
+                    columns[10].x + 12.0,
+                    y + center_text(ROW_H, 12.0),
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
             }
             y += ROW_H;
@@ -2859,7 +4176,17 @@ impl AppInteractions {
             y += 84.0;
         }
         y += ADMIN_UI_CARD_INSET;
-        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            y - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         self.admin_pages.content_bottom = y;
         nodes
@@ -2869,8 +4196,18 @@ impl AppInteractions {
 // ── the analytics page (analytics-page-server.tsx + the leaderboard) ────────
 
 const MONTHS_LONG: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-    "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 #[derive(Clone, Debug)]
@@ -2926,10 +4263,15 @@ fn heatmap_year(data: &[(i64, f64)], today: i64) -> HeatmapYear {
     let mut streak = 0i64;
     let mut most_day: (Option<i64>, f64) = (None, 0.0);
     for day in first..=today {
-        let total = data.iter().filter(|(d, _)| *d == day).map(|(_, t)| *t).sum::<f64>();
+        let total = data
+            .iter()
+            .filter(|(d, _)| *d == day)
+            .map(|(_, t)| *t)
+            .sum::<f64>();
         let (_, month, ..) = utc_civil(day as f64 * 86_400_000.0);
         if month != last_month {
-            year.month_labels.push((MONTHS_SHORT[(month - 1) as usize].to_string(), week));
+            year.month_labels
+                .push((MONTHS_SHORT[(month - 1) as usize].to_string(), week));
             last_month = month;
         }
         let dow = weekday(day);
@@ -2962,7 +4304,9 @@ fn heatmap_year(data: &[(i64, f64)], today: i64) -> HeatmapYear {
             best = (Some(*month), *sum);
         }
     }
-    year.most_active_month = best.0.map(|month| MONTHS_LONG[(month - 1) as usize].to_string());
+    year.most_active_month = best
+        .0
+        .map(|month| MONTHS_LONG[(month - 1) as usize].to_string());
     year
 }
 
@@ -2996,9 +4340,18 @@ fn parse_analytics_page(json: &str, now_ms: f64) -> Result<AnalyticsPage, String
     let counts: Vec<(i64, f64)> = points
         .iter()
         .filter(|point| {
-            point.get("category").and_then(Value::as_str).unwrap_or("all") == "all"
+            point
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or("all")
+                == "all"
         })
-        .filter_map(|point| Some((epoch_day(&str_field(point, "date")?)?, num_field(point, "count")?)))
+        .filter_map(|point| {
+            Some((
+                epoch_day(&str_field(point, "date")?)?,
+                num_field(point, "count")?,
+            ))
+        })
         .collect();
     let series: Vec<(i64, f64)> = (from_day..=to_day)
         .filter(|day| {
@@ -3006,7 +4359,12 @@ fn parse_analytics_page(json: &str, now_ms: f64) -> Result<AnalyticsPage, String
             include_weekends || (dow != 0 && dow != 6)
         })
         .map(|day| {
-            let count = counts.iter().rev().find(|(d, _)| *d == day).map(|(_, c)| *c).unwrap_or(0.0);
+            let count = counts
+                .iter()
+                .rev()
+                .find(|(d, _)| *d == day)
+                .map(|(_, c)| *c)
+                .unwrap_or(0.0);
             (day, count)
         })
         .collect();
@@ -3017,31 +4375,48 @@ fn parse_analytics_page(json: &str, now_ms: f64) -> Result<AnalyticsPage, String
         .flatten()
         .filter_map(|point| {
             let day = epoch_day(&str_field(point, "date")?)?;
-            let total = num_field(point, "sessions").unwrap_or(0.0) + num_field(point, "workflows").unwrap_or(0.0);
+            let total = num_field(point, "sessions").unwrap_or(0.0)
+                + num_field(point, "workflows").unwrap_or(0.0);
             Some((day, total))
         })
         .collect();
     let today = (now_ms / 86_400_000.0).floor() as i64;
-    let leaderboard = object.get("leaderboard").and_then(Value::as_array).map(|users| {
-        users
-            .iter()
-            .filter_map(|user| {
-                Some(LeaderboardUser {
-                    email: str_field(user, "email")?,
-                    name: str_field(user, "name").filter(|name| !name.is_empty()),
-                    session_count: user.get("sessionCount").and_then(Value::as_i64).unwrap_or(0),
-                    message_count: user.get("messageCount").and_then(Value::as_i64).unwrap_or(0),
-                    file_count: user.get("fileCount").and_then(Value::as_i64).unwrap_or(0),
-                    favorite_model: str_field(user, "favoriteModel").filter(|model| !model.is_empty()),
+    let leaderboard = object
+        .get("leaderboard")
+        .and_then(Value::as_array)
+        .map(|users| {
+            users
+                .iter()
+                .filter_map(|user| {
+                    Some(LeaderboardUser {
+                        email: str_field(user, "email")?,
+                        name: str_field(user, "name").filter(|name| !name.is_empty()),
+                        session_count: user
+                            .get("sessionCount")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        message_count: user
+                            .get("messageCount")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        file_count: user.get("fileCount").and_then(Value::as_i64).unwrap_or(0),
+                        favorite_model: str_field(user, "favoriteModel")
+                            .filter(|model| !model.is_empty()),
+                    })
                 })
-            })
-            .collect()
-    });
+                .collect()
+        });
     Ok(AnalyticsPage {
         from_day,
         to_day,
-        quick_select: object.get("quickSelect").and_then(Value::as_str).map(str::to_string),
-        user_filtered: object.get("selectedUserId").and_then(Value::as_str).is_some(),
+        quick_select: object
+            .get("quickSelect")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        user_filtered: object
+            .get("selectedUserId")
+            .and_then(Value::as_str)
+            .is_some(),
         totals: (
             num_field(totals, "period").unwrap_or(0.0),
             num_field(totals, "last24h").unwrap_or(0.0),
@@ -3076,7 +4451,11 @@ impl AppInteractions {
     /// Admin data lanes: the portable core behind `apply_admin_analytics_data`
     /// (the heatmap's year rides `now_ms`, React's `new Date()`). Returns
     /// the active-users point count.
-    pub(super) fn apply_admin_analytics_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub(super) fn apply_admin_analytics_data_core(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         let parsed = parse_analytics_page(page_json, now_ms)?;
         let count = parsed
             .series
@@ -3120,13 +4499,45 @@ impl AppInteractions {
         // user/settings icon buttons at the right.
         let range = formatted_date_range(page.from_day, page.to_day);
         let range_w = self.measure_width_at(&range, 13.0) + 44.0;
-        nodes.push(rounded(x, y, range_w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
-        nodes.push(text_node(&range, x + 12.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
-        nodes.push(text_node("v", x + range_w - 20.0, y + 9.0, 10.0, COLOR_MUTED, z_admin(4), None));
+        nodes.push(rounded(
+            x,
+            y,
+            range_w,
+            32.0,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(3),
+        ));
+        nodes.push(text_node(
+            &range,
+            x + 12.0,
+            y + center_text(32.0, 13.0),
+            13.0,
+            COLOR_TEXT,
+            z_admin(4),
+            None,
+        ));
+        nodes.push(text_node(
+            "v",
+            x + range_w - 20.0,
+            y + 9.0,
+            10.0,
+            COLOR_MUTED,
+            z_admin(4),
+            None,
+        ));
         let active = ["1d", "7d", "30d"]
             .iter()
             .position(|option| page.quick_select.as_deref() == Some(*option));
-        self.admin_quick_select(&mut nodes, &["1d", "7d", "30d"], active, x + range_w + 12.0, y - 2.0);
+        self.admin_quick_select(
+            &mut nodes,
+            &["1d", "7d", "30d"],
+            active,
+            x + range_w + 12.0,
+            y - 2.0,
+        );
         Self::admin_icon_button(&mut nodes, x + w - 84.0, y - 2.0, page.user_filtered);
         Self::admin_icon_button(&mut nodes, x + w - 36.0, y - 2.0, false);
         y += 32.0 + 24.0;
@@ -3144,19 +4555,57 @@ impl AppInteractions {
     /// point-marker interim for Observable Plot's line — scene v0 has no
     /// path nodes), and the window totals + export zones. Returns the
     /// card's bottom.
-    fn admin_active_users_card(&mut self, nodes: &mut Vec<SceneNode>, page: &AnalyticsPage, top: f64) -> f64 {
+    fn admin_active_users_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        page: &AnalyticsPage,
+        top: f64,
+    ) -> f64 {
         let x = ADMIN_CONTENT_X;
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let ix = x + 20.0;
         let iw = w - 40.0;
         let card_h = 505.0;
         Self::admin_body_card(nodes, x, top, w, card_h, z_admin(2));
-        nodes.push(text_node_weighted("Active users", ix, top + 20.0, 18.0, COLOR_TEXT, z_admin(3), None, 500));
-        Self::admin_icon_slot(nodes, ix + self.measure_width_at("Active users", 18.0) + 16.0, top + 33.0, 6.0, z_admin(3));
-        nodes.push(text_node_weighted(&grouped(page.totals.0 as i64), ix, top + 52.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+        nodes.push(text_node_weighted(
+            "Active users",
+            ix,
+            top + 20.0,
+            18.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            500,
+        ));
+        Self::admin_icon_slot(
+            nodes,
+            ix + self.measure_width_at("Active users", 18.0) + 16.0,
+            top + 33.0,
+            6.0,
+            z_admin(3),
+        );
+        nodes.push(text_node_weighted(
+            &grouped(page.totals.0 as i64),
+            ix,
+            top + 52.0,
+            24.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
         let (px, py, pw, ph) = (ix, top + 104.0, iw, 288.0);
         if page.series.is_empty() {
-            Self::admin_centered_paragraph(nodes, "No activity data for this period", px, py + ph / 2.0 - 10.0, pw, 14.0, COLOR_MUTED, 400);
+            Self::admin_centered_paragraph(
+                nodes,
+                "No activity data for this period",
+                px,
+                py + ph / 2.0 - 10.0,
+                pw,
+                14.0,
+                COLOR_MUTED,
+                400,
+            );
             return top + card_h;
         }
         let max_count = page.series.iter().map(|(_, c)| *c).fold(0.0_f64, f64::max);
@@ -3167,7 +4616,11 @@ impl AppInteractions {
         let span = pw - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT;
         let ticks = y_max.min(4.0) as u32;
         for tick in 0..=ticks {
-            let value = if ticks == 0 { 0.0 } else { y_max * tick as f64 / ticks as f64 };
+            let value = if ticks == 0 {
+                0.0
+            } else {
+                y_max * tick as f64 / ticks as f64
+            };
             let ty = plot_top + plot_h * (1.0 - value / y_max);
             nodes.push(SceneNode::Rect {
                 x: plot_left,
@@ -3177,12 +4630,27 @@ impl AppInteractions {
                 color_rgba: COLOR_BORDER,
                 z_index: z_admin(3),
             });
-            nodes.push(text_node(&format!("{}", value.round() as i64), px + 4.0, ty - 7.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                &format!("{}", value.round() as i64),
+                px + 4.0,
+                ty - 7.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
         let count = page.series.len();
         let point = |index: usize, value: f64| {
-            let t = if count <= 1 { 0.0 } else { index as f64 / (count - 1) as f64 };
-            (plot_left + t * span, plot_top + plot_h * (1.0 - value / y_max))
+            let t = if count <= 1 {
+                0.0
+            } else {
+                index as f64 / (count - 1) as f64
+            };
+            (
+                plot_left + t * span,
+                plot_top + plot_h * (1.0 - value / y_max),
+            )
         };
         for (index, (_, value)) in page.series.iter().enumerate() {
             let (cx, cy) = point(index, *value);
@@ -3216,7 +4684,11 @@ impl AppInteractions {
         }
         // The x ticks: the first, middle, and last days (the documented
         // interim for Plot's time ticks).
-        let picks = if count == 1 { vec![0] } else { vec![0, count / 2, count - 1] };
+        let picks = if count == 1 {
+            vec![0]
+        } else {
+            vec![0, count / 2, count - 1]
+        };
         let label_y = py + ph - ADMIN_CHART_MARGIN_BOTTOM + 10.0;
         for (slot, index) in picks.iter().enumerate() {
             let label = month_day(page.series[*index].0);
@@ -3229,7 +4701,15 @@ impl AppInteractions {
             } else {
                 cx - lw / 2.0
             };
-            nodes.push(text_node(&label, lx, label_y, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                &label,
+                lx,
+                label_y,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
         let footer_y = py + ph + 20.0;
         nodes.push(SceneNode::Rect {
@@ -3247,8 +4727,25 @@ impl AppInteractions {
         ];
         let mut wx = ix;
         for (label, value) in windows {
-            nodes.push(text_node(label, wx, footer_y + 21.0, 14.0, COLOR_MUTED, z_admin(3), None));
-            nodes.push(text_node_weighted(&grouped(value as i64), wx, footer_y + 45.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+            nodes.push(text_node(
+                label,
+                wx,
+                footer_y + 21.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            nodes.push(text_node_weighted(
+                &grouped(value as i64),
+                wx,
+                footer_y + 45.0,
+                18.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                600,
+            ));
             wx += self.measure_width_at(label, 14.0).max(80.0) + 20.0;
         }
         Self::admin_icon_slot(nodes, ix + iw - 62.0, footer_y + 54.0, 6.0, z_admin(3));
@@ -3259,22 +4756,56 @@ impl AppInteractions {
     /// ActivityHeatmapChart: the total + the view toggle, the 53-week grid
     /// (month labels, the M/W/F day labels, the level fills), and the stats
     /// row with the legend. Returns the card's bottom.
-    fn admin_heatmap_card(&mut self, nodes: &mut Vec<SceneNode>, year: &HeatmapYear, top: f64) -> f64 {
+    fn admin_heatmap_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        year: &HeatmapYear,
+        top: f64,
+    ) -> f64 {
         let x = ADMIN_CONTENT_X;
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let card_h = 331.0;
         Self::admin_body_card(nodes, x, top, w, card_h, z_admin(2));
-        nodes.push(text_node("Total Activity", ix, top + 24.0, 14.0, COLOR_MUTED, z_admin(3), None));
-        Self::admin_icon_slot(nodes, ix + self.measure_width_at("Total Activity", 14.0) + 14.0, top + 34.0, 6.0, z_admin(3));
-        nodes.push(text_node_weighted(&grouped(year.total as i64), ix, top + 44.0, 24.0, COLOR_TEXT, z_admin(3), None, 700));
+        nodes.push(text_node(
+            "Total Activity",
+            ix,
+            top + 24.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        Self::admin_icon_slot(
+            nodes,
+            ix + self.measure_width_at("Total Activity", 14.0) + 14.0,
+            top + 34.0,
+            6.0,
+            z_admin(3),
+        );
+        nodes.push(text_node_weighted(
+            &grouped(year.total as i64),
+            ix,
+            top + 44.0,
+            24.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            700,
+        ));
         let toggle_w = ["All", "Assistant", "Workflows"]
             .iter()
             .map(|label| self.measure_width_at(label, 12.0) + 24.0)
             .sum::<f64>()
             + 8.0;
-        self.admin_quick_select(nodes, &["All", "Assistant", "Workflows"], Some(0), ix + iw - toggle_w, top + 24.0);
+        self.admin_quick_select(
+            nodes,
+            &["All", "Assistant", "Workflows"],
+            Some(0),
+            ix + iw - toggle_w,
+            top + 24.0,
+        );
         // The grid, centered in the content (cell 12 + gap 3).
         const PITCH: f64 = 15.0;
         let grid_w = 16.0 + year.weeks as f64 * PITCH;
@@ -3283,13 +4814,33 @@ impl AppInteractions {
         let cells_x = gx + 16.0;
         let cells_y = labels_y + 20.0;
         for (index, (label, week)) in year.month_labels.iter().enumerate() {
-            let next = year.month_labels.get(index + 1).map(|(_, w)| *w).unwrap_or(year.weeks);
+            let next = year
+                .month_labels
+                .get(index + 1)
+                .map(|(_, w)| *w)
+                .unwrap_or(year.weeks);
             if ((next - week) as f64) * PITCH >= 30.0 {
-                nodes.push(text_node(label, cells_x + *week as f64 * PITCH, labels_y, 12.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    label,
+                    cells_x + *week as f64 * PITCH,
+                    labels_y,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
         }
         for (row, label) in [(1usize, "M"), (3, "W"), (5, "F")] {
-            nodes.push(text_node(label, gx, cells_y + row as f64 * PITCH - 3.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                label,
+                gx,
+                cells_y + row as f64 * PITCH - 3.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
         for (week, dow, total) in &year.cells {
             nodes.push(rounded(
@@ -3316,7 +4867,12 @@ impl AppInteractions {
         });
         let mut sx = ix;
         let stats = [
-            ("Most Active Month", year.most_active_month.clone().unwrap_or_else(|| "-".to_string())),
+            (
+                "Most Active Month",
+                year.most_active_month
+                    .clone()
+                    .unwrap_or_else(|| "-".to_string()),
+            ),
             (
                 "Most Active Day",
                 year.most_active_day
@@ -3330,22 +4886,72 @@ impl AppInteractions {
             ("Current Streak", format!("{}d", year.current_streak)),
         ];
         for (label, value) in &stats {
-            nodes.push(text_node(label, sx, stats_y + 17.0, 12.0, COLOR_MUTED, z_admin(3), None));
-            nodes.push(text_node_weighted(value, sx, stats_y + 35.0, 14.0, COLOR_TEXT, z_admin(3), None, 600));
-            sx += self.measure_width_at(label, 12.0).max(self.measure_width_at(value, 14.0)) + 32.0;
+            nodes.push(text_node(
+                label,
+                sx,
+                stats_y + 17.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            nodes.push(text_node_weighted(
+                value,
+                sx,
+                stats_y + 35.0,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                600,
+            ));
+            sx += self
+                .measure_width_at(label, 12.0)
+                .max(self.measure_width_at(value, 14.0))
+                + 32.0;
         }
         let legend_y = stats_y + 38.0;
         let mut lx = ix + iw - 44.0;
         let more_w = self.measure_width_at("More", 12.0);
         lx -= more_w;
-        nodes.push(text_node("More", lx, legend_y - 3.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node(
+            "More",
+            lx,
+            legend_y - 3.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         for level in [4.0, 3.0, 2.0, 1.0, 0.0] {
             lx -= 16.0;
-            let fill = if level == 0.0 { heatmap_color(0.0, 4.0) } else { heatmap_color(level - 0.01, 4.0) };
-            nodes.push(rounded(lx, legend_y, 12.0, 12.0, 2.0, fill, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+            let fill = if level == 0.0 {
+                heatmap_color(0.0, 4.0)
+            } else {
+                heatmap_color(level - 0.01, 4.0)
+            };
+            nodes.push(rounded(
+                lx,
+                legend_y,
+                12.0,
+                12.0,
+                2.0,
+                fill,
+                Rgba::TRANSPARENT,
+                0.0,
+                z_admin(3),
+            ));
         }
         let fewer_w = self.measure_width_at("Fewer", 12.0);
-        nodes.push(text_node("Fewer", lx - 4.0 - fewer_w, legend_y - 3.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node(
+            "Fewer",
+            lx - 4.0 - fewer_w,
+            legend_y - 3.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         Self::admin_icon_slot(nodes, ix + iw - 16.0, legend_y + 6.0, 6.0, z_admin(3));
         top + card_h
     }
@@ -3353,17 +4959,37 @@ impl AppInteractions {
     /// UsageLeaderboard: the header + export, the top ten by messages
     /// (React's default sort), and the count footer. Returns the card's
     /// bottom.
-    fn admin_leaderboard_card(&mut self, nodes: &mut Vec<SceneNode>, users: &[LeaderboardUser], top: f64) -> f64 {
+    fn admin_leaderboard_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        users: &[LeaderboardUser],
+        top: f64,
+    ) -> f64 {
         let x = ADMIN_CONTENT_X;
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
-        body.push(text_node("Usage Leaderboard", ix, top + 24.0 + center_text(32.0, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+        body.push(text_node(
+            "Usage Leaderboard",
+            ix,
+            top + 24.0 + center_text(32.0, 14.0),
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         let export_w = self.admin_button_width("Export CSV");
-        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
+        self.admin_button(
+            &mut body,
+            "Export CSV",
+            ix + iw - export_w,
+            top + 24.0,
+            false,
+            z_admin(3),
+        );
         let mut sorted: Vec<&LeaderboardUser> = users.iter().collect();
-        sorted.sort_by(|a, b| b.message_count.cmp(&a.message_count));
+        sorted.sort_by_key(|user| std::cmp::Reverse(user.message_count));
         let columns = admin_columns(
             ix,
             iw,
@@ -3383,26 +5009,103 @@ impl AppInteractions {
         for (rank, user) in sorted.iter().take(10).enumerate() {
             if self.admin_row_visible(y, ROW_H) {
                 let text_y = y + center_text(ROW_H, 14.0);
-                body.push(text_node_weighted(&format!("{}", rank + 1), columns[0].x + 8.0, text_y, 14.0, COLOR_MUTED, z_admin(3), None, 500));
+                body.push(text_node_weighted(
+                    &format!("{}", rank + 1),
+                    columns[0].x + 8.0,
+                    text_y,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                    500,
+                ));
                 let user_col = &columns[1];
-                Self::admin_avatar(&mut body, user_col.x + 20.0, y + ROW_H / 2.0, 12.0, user.name.as_deref(), &user.email, z_admin(3));
+                Self::admin_avatar(
+                    &mut body,
+                    user_col.x + 20.0,
+                    y + ROW_H / 2.0,
+                    12.0,
+                    user.name.as_deref(),
+                    &user.email,
+                    z_admin(3),
+                );
                 let display = user
                     .name
                     .clone()
                     .unwrap_or_else(|| user.email.split('@').next().unwrap_or("").to_string());
-                body.push(text_node_weighted(&display, user_col.x + 40.0, y + 8.0, 14.0, COLOR_TEXT, z_admin(3), Some(user_col.w - 48.0), 500));
-                body.push(text_node(&user.email, user_col.x + 40.0, y + 28.0, 12.0, COLOR_MUTED, z_admin(3), Some(user_col.w - 48.0)));
-                let model = user.favorite_model.clone().unwrap_or_else(|| "—".to_string());
-                body.push(text_node_weighted(&model, columns[2].x + 8.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3), Some(columns[2].w - 16.0), 500));
-                self.admin_cell(&mut body, &columns[3], &grouped(user.message_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[4], &grouped(user.session_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[5], &grouped(user.file_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                body.push(text_node_weighted(
+                    &display,
+                    user_col.x + 40.0,
+                    y + 8.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    Some(user_col.w - 48.0),
+                    500,
+                ));
+                body.push(text_node(
+                    &user.email,
+                    user_col.x + 40.0,
+                    y + 28.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    Some(user_col.w - 48.0),
+                ));
+                let model = user
+                    .favorite_model
+                    .clone()
+                    .unwrap_or_else(|| "—".to_string());
+                body.push(text_node_weighted(
+                    &model,
+                    columns[2].x + 8.0,
+                    y + center_text(ROW_H, 12.0),
+                    12.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    Some(columns[2].w - 16.0),
+                    500,
+                ));
+                self.admin_cell(
+                    &mut body,
+                    &columns[3],
+                    &grouped(user.message_count),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[4],
+                    &grouped(user.session_count),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[5],
+                    &grouped(user.file_count),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
                 Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
             }
             y += ROW_H;
         }
         if users.is_empty() {
-            self.admin_empty_row(&mut body, "No usage data for this period.", ix, iw, y, z_admin(3));
+            self.admin_empty_row(
+                &mut body,
+                "No usage data for this period.",
+                ix,
+                iw,
+                y,
+                z_admin(3),
+            );
             y += 84.0;
         }
         body.push(text_node(
@@ -3415,7 +5118,17 @@ impl AppInteractions {
             None,
         ));
         y += 16.0 + 20.0 + ADMIN_UI_CARD_INSET;
-        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            y - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         y
     }
@@ -3470,7 +5183,11 @@ fn series_color(name: &str, vendor: Option<&str>) -> Rgba {
     }
     let to_int32 = |value: f64| -> i32 {
         let wrapped = (value as i128).rem_euclid(1 << 32);
-        (if wrapped >= 1 << 31 { wrapped - (1 << 32) } else { wrapped }) as i32
+        (if wrapped >= 1 << 31 {
+            wrapped - (1 << 32)
+        } else {
+            wrapped
+        }) as i32
     };
     let mut hash = 0.0_f64;
     for unit in name.encode_utf16() {
@@ -3526,7 +5243,10 @@ fn usage_event_stamp(iso: &str) -> String {
                 12 => (12, "PM"),
                 _ => (hh - 12, "PM"),
             };
-            format!("{} {d:02}, {hour}:{mm:02} {meridiem}", MONTHS_SHORT[(m - 1) as usize])
+            format!(
+                "{} {d:02}, {hour}:{mm:02} {meridiem}",
+                MONTHS_SHORT[(m - 1) as usize]
+            )
         }
         None => String::new(),
     }
@@ -3651,8 +5371,12 @@ fn parse_usage_page(json: &str, now_ms: f64) -> Result<UsagePage, String> {
         .ok_or_else(|| "the usage summary carries no orgUsage".to_string())?;
     let range = object.get("dateRange").cloned().unwrap_or(Value::Null);
     let today = (now_ms / 86_400_000.0).floor() as i64;
-    let from_day = str_field(&range, "from").and_then(|from| epoch_day(&from)).unwrap_or(today - 30);
-    let to_day = str_field(&range, "to").and_then(|to| epoch_day(&to)).unwrap_or(today);
+    let from_day = str_field(&range, "from")
+        .and_then(|from| epoch_day(&from))
+        .unwrap_or(today - 30);
+    let to_day = str_field(&range, "to")
+        .and_then(|to| epoch_day(&to))
+        .unwrap_or(today);
     // getActiveQuickSelect: a range ending today whose span is 1/7/~30 days.
     let span_days = match (
         str_field(&range, "from").and_then(|from| iso8601_to_epoch_ms(&from)),
@@ -3672,25 +5396,41 @@ fn parse_usage_page(json: &str, now_ms: f64) -> Result<UsagePage, String> {
         None
     };
     let daily = object.get("daily").cloned().unwrap_or(Value::Null);
-    let chart_start = str_field(&daily, "periodStart").and_then(|at| epoch_day(&at)).unwrap_or(from_day);
-    let chart_end = str_field(&daily, "periodEnd").and_then(|at| epoch_day(&at)).unwrap_or(to_day);
-    let points = daily.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
-    let by_user = object.get("usageByUser").filter(|value| value.is_object()).map(|card| {
-        let mut rows: Vec<(String, f64)> = card
-            .get("rows")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|row| Some((str_field(row, "userEmail")?, num_field(row, "cost").unwrap_or(0.0))))
-            .collect();
-        rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let label = format!(
-            "{} - {}",
-            format_date_string(&str_field(card, "periodStart").unwrap_or_default()),
-            format_date_string(&str_field(card, "periodEnd").unwrap_or_default())
-        );
-        (rows, label)
-    });
+    let chart_start = str_field(&daily, "periodStart")
+        .and_then(|at| epoch_day(&at))
+        .unwrap_or(from_day);
+    let chart_end = str_field(&daily, "periodEnd")
+        .and_then(|at| epoch_day(&at))
+        .unwrap_or(to_day);
+    let points = daily
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let by_user = object
+        .get("usageByUser")
+        .filter(|value| value.is_object())
+        .map(|card| {
+            let mut rows: Vec<(String, f64)> = card
+                .get("rows")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    Some((
+                        str_field(row, "userEmail")?,
+                        num_field(row, "cost").unwrap_or(0.0),
+                    ))
+                })
+                .collect();
+            rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let label = format!(
+                "{} - {}",
+                format_date_string(&str_field(card, "periodStart").unwrap_or_default()),
+                format_date_string(&str_field(card, "periodEnd").unwrap_or_default())
+            );
+            (rows, label)
+        });
     let events = object.get("events").cloned().unwrap_or(Value::Null);
     let rows = events
         .get("initialEvents")
@@ -3720,27 +5460,38 @@ fn parse_usage_page(json: &str, now_ms: f64) -> Result<UsagePage, String> {
             .filter(|name| !name.is_empty()),
         org_used: num_field(org, "used").unwrap_or(0.0),
         org_included: num_field(org, "includedAmount").unwrap_or(0.0),
-        billing_frequency: str_field(summary, "billingFrequency").unwrap_or_else(|| "Monthly".to_string()),
+        billing_frequency: str_field(summary, "billingFrequency")
+            .unwrap_or_else(|| "Monthly".to_string()),
         period_label: format!(
             "{} – {}",
             billing_day(&str_field(summary, "periodStart").unwrap_or_default()),
             billing_day(&str_field(summary, "periodEnd").unwrap_or_default())
         ),
-        reset_label: format!("Resets {}", billing_day(&str_field(summary, "resetDate").unwrap_or_default())),
+        reset_label: format!(
+            "Resets {}",
+            billing_day(&str_field(summary, "resetDate").unwrap_or_default())
+        ),
         from_day,
         to_day,
         quick_select,
         daily: daily_series(&points, chart_start, chart_end),
         by_user,
         events: rows,
-        has_more_events: events.get("initialNextCursor").and_then(Value::as_str).is_some(),
+        has_more_events: events
+            .get("initialNextCursor")
+            .and_then(Value::as_str)
+            .is_some(),
     })
 }
 
 impl AppInteractions {
     /// Admin data lanes: the portable core behind `apply_admin_usage_data`
     /// (the range's quick-select rides `now_ms`). Returns the event rows.
-    pub(super) fn apply_admin_usage_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub(super) fn apply_admin_usage_data_core(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         let parsed = parse_usage_page(page_json, now_ms)?;
         let count = parsed.events.len() as u32;
         self.admin_pages.usage = Some(parsed);
@@ -3774,7 +5525,16 @@ impl AppInteractions {
             (page.period_label.as_str(), COLOR_TEXT),
         ] {
             if color == COLOR_TEXT {
-                nodes.push(text_node_weighted(text, lx, y, 14.0, color, z_admin(3), None, 500));
+                nodes.push(text_node_weighted(
+                    text,
+                    lx,
+                    y,
+                    14.0,
+                    color,
+                    z_admin(3),
+                    None,
+                    500,
+                ));
             } else {
                 nodes.push(text_node(text, lx, y, 14.0, color, z_admin(3), None));
             }
@@ -3784,30 +5544,108 @@ impl AppInteractions {
         let card_h = 118.0;
         Self::admin_body_card(&mut nodes, x, y, w, card_h, z_admin(2));
         let ix = x + ADMIN_UI_CARD_INSET;
-        nodes.push(text_node_weighted("Organization included usage", ix, y + 12.0, 14.0, COLOR_MUTED, z_admin(3), None, 500));
+        nodes.push(text_node_weighted(
+            "Organization included usage",
+            ix,
+            y + 12.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+            500,
+        ));
         let used = format_usd(page.org_used);
         let total = format_usd(page.org_included);
-        nodes.push(text_node_weighted(&used, ix, y + 38.0, 20.0, COLOR_TEXT, z_admin(3), None, 600));
+        nodes.push(text_node_weighted(
+            &used,
+            ix,
+            y + 38.0,
+            20.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
         let mut ax = ix + self.measure_width_at(&used, 20.0) + 6.0;
-        nodes.push(text_node_weighted("/", ax, y + 38.0, 20.0, COLOR_MUTED, z_admin(3), None, 600));
+        nodes.push(text_node_weighted(
+            "/",
+            ax,
+            y + 38.0,
+            20.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+            600,
+        ));
         ax += self.measure_width_at("/", 20.0) + 6.0;
-        nodes.push(text_node_weighted(&total, ax, y + 38.0, 20.0, COLOR_MUTED, z_admin(3), None, 600));
+        nodes.push(text_node_weighted(
+            &total,
+            ax,
+            y + 38.0,
+            20.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+            600,
+        ));
         let percent = if page.org_included > 0.0 {
             (page.org_used / page.org_included * 100.0).min(100.0)
         } else {
             0.0
         };
         Self::admin_progress(&mut nodes, ix, y + 76.0, w - 48.0, 6.0, percent, z_admin(3));
-        nodes.push(text_node(&page.reset_label, ix, y + 90.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node(
+            &page.reset_label,
+            ix,
+            y + 90.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         y += card_h + 24.0;
         // UsageRangeControls.
         let range = formatted_date_range(page.from_day, page.to_day);
         let range_w = self.measure_width_at(&range, 13.0) + 44.0;
-        nodes.push(rounded(x, y, range_w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
-        nodes.push(text_node(&range, x + 12.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
-        nodes.push(text_node("v", x + range_w - 20.0, y + 9.0, 10.0, COLOR_MUTED, z_admin(4), None));
-        let active = ["1d", "7d", "30d"].iter().position(|option| page.quick_select == Some(*option));
-        self.admin_quick_select(&mut nodes, &["1d", "7d", "30d"], active, x + range_w + 12.0, y - 2.0);
+        nodes.push(rounded(
+            x,
+            y,
+            range_w,
+            32.0,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(3),
+        ));
+        nodes.push(text_node(
+            &range,
+            x + 12.0,
+            y + center_text(32.0, 13.0),
+            13.0,
+            COLOR_TEXT,
+            z_admin(4),
+            None,
+        ));
+        nodes.push(text_node(
+            "v",
+            x + range_w - 20.0,
+            y + 9.0,
+            10.0,
+            COLOR_MUTED,
+            z_admin(4),
+            None,
+        ));
+        let active = ["1d", "7d", "30d"]
+            .iter()
+            .position(|option| page.quick_select == Some(*option));
+        self.admin_quick_select(
+            &mut nodes,
+            &["1d", "7d", "30d"],
+            active,
+            x + range_w + 12.0,
+            y - 2.0,
+        );
         y += 32.0 + 24.0;
         y = self.admin_daily_usage_card(&mut nodes, &page.daily, y) + 24.0;
         if let Some((rows, label)) = &page.by_user {
@@ -3822,21 +5660,66 @@ impl AppInteractions {
     /// cumulative spend (React's areaY, painted as per-day stacked columns
     /// — scene v0 has no path nodes), and the legend; React's empty copy
     /// with no points. Returns the card's bottom.
-    fn admin_daily_usage_card(&mut self, nodes: &mut Vec<SceneNode>, series: &DailySeries, top: f64) -> f64 {
+    fn admin_daily_usage_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        series: &DailySeries,
+        top: f64,
+    ) -> f64 {
         let x = ADMIN_CONTENT_X;
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
-        body.push(text_node_weighted("Daily Usage", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
-        body.push(text_node("Usage per day (UTC) across the selected range", ix, top + 54.0, 14.0, COLOR_MUTED, z_admin(3), None));
-        self.admin_select(&mut body, "Spend", ix + iw - 100.0, top + 30.0, 100.0, z_admin(3));
+        body.push(text_node_weighted(
+            "Daily Usage",
+            ix,
+            top + 24.0,
+            18.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
+        body.push(text_node(
+            "Usage per day (UTC) across the selected range",
+            ix,
+            top + 54.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        self.admin_select(
+            &mut body,
+            "Spend",
+            ix + iw - 100.0,
+            top + 30.0,
+            100.0,
+            z_admin(3),
+        );
         let view_w = self.admin_select_width("By Model");
-        self.admin_select(&mut body, "By Model", ix + iw - 100.0 - 8.0 - view_w, top + 30.0, view_w, z_admin(3));
+        self.admin_select(
+            &mut body,
+            "By Model",
+            ix + iw - 100.0 - 8.0 - view_w,
+            top + 30.0,
+            view_w,
+            z_admin(3),
+        );
         let plot_top = top + 24.0 + 52.0 + 24.0;
         let bottom;
         if series.groups.is_empty() {
-            Self::admin_centered_paragraph(&mut body, "No usage data for this range", ix, plot_top + 150.0, iw, 14.0, COLOR_MUTED, 400);
+            Self::admin_centered_paragraph(
+                &mut body,
+                "No usage data for this range",
+                ix,
+                plot_top + 150.0,
+                iw,
+                14.0,
+                COLOR_MUTED,
+                400,
+            );
             bottom = plot_top + 320.0 + ADMIN_UI_CARD_INSET;
         } else {
             const MARGIN_LEFT: f64 = 60.0;
@@ -3861,7 +5744,15 @@ impl AppInteractions {
                 });
                 let label = currency_rounded(value);
                 let lw = self.measure_width_at(&label, 12.0);
-                body.push(text_node(&label, left - 8.0 - lw, ty - 8.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                body.push(text_node(
+                    &label,
+                    left - 8.0 - lw,
+                    ty - 8.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
             let days = series.days.len().max(1) as f64;
             let column_w = (span / days - 1.0).max(1.0);
@@ -3895,57 +5786,167 @@ impl AppInteractions {
             };
             for index in picks {
                 let label = month_day(series.days[index]);
-                body.push(text_node(&label, left + span * index as f64 / days, base + 8.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                body.push(text_node(
+                    &label,
+                    left + span * index as f64 / days,
+                    base + 8.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
-            body.push(text_node("Cumulative Spend", left - MARGIN_LEFT + 4.0, plot_top, 12.0, COLOR_MUTED, z_admin(3), None));
+            body.push(text_node(
+                "Cumulative Spend",
+                left - MARGIN_LEFT + 4.0,
+                plot_top,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
             // The legend (the first eight groups + the overflow count).
             let mut lx = ix;
             let legend_y = plot_top + 320.0 + 16.0;
             for (name, color) in series.groups.iter().take(8) {
-                body.push(rounded(lx, legend_y + 2.0, 12.0, 12.0, 2.0, *color, Rgba::TRANSPARENT, 0.0, z_admin(3)));
-                body.push(text_node(name, lx + 18.0, legend_y, 12.0, COLOR_MUTED, z_admin(3), Some(180.0)));
+                body.push(rounded(
+                    lx,
+                    legend_y + 2.0,
+                    12.0,
+                    12.0,
+                    2.0,
+                    *color,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z_admin(3),
+                ));
+                body.push(text_node(
+                    name,
+                    lx + 18.0,
+                    legend_y,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    Some(180.0),
+                ));
                 lx += 18.0 + self.measure_width_at(name, 12.0).min(180.0) + 16.0;
             }
             if series.groups.len() > 8 {
-                body.push(text_node(&format!("+{} more", series.groups.len() - 8), lx, legend_y, 12.0, COLOR_MUTED, z_admin(3), None));
+                body.push(text_node(
+                    &format!("+{} more", series.groups.len() - 8),
+                    lx,
+                    legend_y,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
             }
             bottom = legend_y + 16.0 + ADMIN_UI_CARD_INSET;
         }
-        nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            bottom - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         bottom
     }
 
     /// UsageByUserCard: the period label, the top ten by cost (Show
     /// more... past ten), and the Total row. Returns the card's bottom.
-    fn admin_usage_by_user_card(&mut self, nodes: &mut Vec<SceneNode>, rows: &[(String, f64)], label: &str, top: f64) -> f64 {
+    fn admin_usage_by_user_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        rows: &[(String, f64)],
+        label: &str,
+        top: f64,
+    ) -> f64 {
         let x = ADMIN_CONTENT_X;
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
-        body.push(text_node_weighted("By User", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
-        body.push(text_node(label, ix, top + 52.0, 14.0, COLOR_MUTED, z_admin(3), None));
-        let columns = admin_columns(ix, iw, &[("User", None, false), ("Cost", Some(200.0), true)]);
+        body.push(text_node_weighted(
+            "By User",
+            ix,
+            top + 24.0,
+            18.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
+        body.push(text_node(
+            label,
+            ix,
+            top + 52.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        let columns = admin_columns(
+            ix,
+            iw,
+            &[("User", None, false), ("Cost", Some(200.0), true)],
+        );
         let mut y = top + 24.0 + 48.0 + 24.0;
         self.admin_table_header(&mut body, &columns, y, z_admin(3));
         y += 41.0;
         const ROW_H: f64 = 52.0;
         if rows.is_empty() {
-            self.admin_empty_row(&mut body, "No usage data for this period", ix, iw, y, z_admin(3));
+            self.admin_empty_row(
+                &mut body,
+                "No usage data for this period",
+                ix,
+                iw,
+                y,
+                z_admin(3),
+            );
             y += 84.0;
         } else {
             for (email, cost) in rows.iter().take(10) {
                 if self.admin_row_visible(y, ROW_H) {
                     let text_y = y + center_text(ROW_H, 14.0);
-                    self.admin_cell(&mut body, &columns[0], email, text_y, 14.0, COLOR_TEXT, z_admin(3));
-                    self.admin_cell(&mut body, &columns[1], &format_usd(*cost), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                    self.admin_cell(
+                        &mut body,
+                        &columns[0],
+                        email,
+                        text_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                    );
+                    self.admin_cell(
+                        &mut body,
+                        &columns[1],
+                        &format_usd(*cost),
+                        text_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                    );
                     Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
                 }
                 y += ROW_H;
             }
             if rows.len() > 10 {
-                body.push(text_node("Show more...", ix + 8.0, y + center_text(ROW_H, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+                body.push(text_node(
+                    "Show more...",
+                    ix + 8.0,
+                    y + center_text(ROW_H, 14.0),
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 y += ROW_H;
             }
             let total: f64 = rows.iter().map(|(_, cost)| *cost).sum();
@@ -3958,14 +5959,42 @@ impl AppInteractions {
                 color_rgba: COLOR_BORDER,
                 z_index: z_admin(3),
             });
-            body.push(text_node_weighted("Total", ix + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+            body.push(text_node_weighted(
+                "Total",
+                ix + 8.0,
+                text_y,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                600,
+            ));
             let total_text = format_usd(total);
             let tw = self.measure_width_at(&total_text, 14.0);
-            body.push(text_node_weighted(&total_text, ix + iw - 8.0 - tw, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+            body.push(text_node_weighted(
+                &total_text,
+                ix + iw - 8.0 - tw,
+                text_y,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                600,
+            ));
             y += ROW_H;
         }
         y += ADMIN_UI_CARD_INSET;
-        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            y - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         y
     }
@@ -3973,15 +6002,35 @@ impl AppInteractions {
     /// UsageEventsTable: the export trigger, the Date/User/Type/Model/
     /// Tokens/Cost rows, and the count footer once the cursor is spent.
     /// Returns the card's bottom.
-    fn admin_usage_events_card(&mut self, nodes: &mut Vec<SceneNode>, page: &UsagePage, top: f64) -> f64 {
+    fn admin_usage_events_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        page: &UsagePage,
+        top: f64,
+    ) -> f64 {
         let x = ADMIN_CONTENT_X;
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
         let export_w = self.admin_button_width("Export CSV") + 16.0;
-        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
-        body.push(text_node("v", ix + iw - 18.0, top + 33.0, 10.0, COLOR_MUTED, z_admin(4), None));
+        self.admin_button(
+            &mut body,
+            "Export CSV",
+            ix + iw - export_w,
+            top + 24.0,
+            false,
+            z_admin(3),
+        );
+        body.push(text_node(
+            "v",
+            ix + iw - 18.0,
+            top + 33.0,
+            10.0,
+            COLOR_MUTED,
+            z_admin(4),
+            None,
+        ));
         let columns = admin_columns(
             ix,
             iw,
@@ -4005,14 +6054,64 @@ impl AppInteractions {
         for event in &page.events {
             if self.admin_row_visible(y, ROW_H) {
                 let text_y = y + center_text(ROW_H, 14.0);
-                self.admin_cell(&mut body, &columns[0], &event.stamp, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                self.admin_cell(
+                    &mut body,
+                    &columns[0],
+                    &event.stamp,
+                    text_y,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                );
                 let user = event.user_email.clone().unwrap_or_else(|| "-".to_string());
-                self.admin_cell(&mut body, &columns[1], &user, text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_badge(&mut body, event.type_label, columns[2].x + 8.0, y + (ROW_H - 22.0) / 2.0, BadgeVariant::Secondary, z_admin(3));
-                self.admin_cell(&mut body, &columns[3], &event.model, text_y, 14.0, COLOR_TEXT, z_admin(3));
-                let tokens = event.tokens.map(format_tokens).unwrap_or_else(|| "-".to_string());
-                self.admin_cell(&mut body, &columns[4], &tokens, text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[5], &format_usd(event.cost), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(
+                    &mut body,
+                    &columns[1],
+                    &user,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_badge(
+                    &mut body,
+                    event.type_label,
+                    columns[2].x + 8.0,
+                    y + (ROW_H - 22.0) / 2.0,
+                    BadgeVariant::Secondary,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[3],
+                    &event.model,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                let tokens = event
+                    .tokens
+                    .map(format_tokens)
+                    .unwrap_or_else(|| "-".to_string());
+                self.admin_cell(
+                    &mut body,
+                    &columns[4],
+                    &tokens,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[5],
+                    &format_usd(event.cost),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
                 Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
             }
             y += ROW_H;
@@ -4021,11 +6120,30 @@ impl AppInteractions {
         if !page.has_more_events && !page.events.is_empty() {
             let count = page.events.len();
             let label = format!("{count} event{} total", if count == 1 { "" } else { "s" });
-            Self::admin_centered_paragraph(&mut body, &label, ix, y + 16.0, iw, 12.0, COLOR_MUTED, 400);
+            Self::admin_centered_paragraph(
+                &mut body,
+                &label,
+                ix,
+                y + 16.0,
+                iw,
+                12.0,
+                COLOR_MUTED,
+                400,
+            );
             y += 48.0;
         }
         y += ADMIN_UI_CARD_INSET;
-        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            y - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         y
     }
@@ -4065,22 +6183,35 @@ fn parse_parsing_page(json: &str) -> Result<ParsingPage, String> {
         .get("totalEventCount")
         .and_then(Value::as_i64)
         .ok_or_else(|| "parsing page data carries no totalEventCount".to_string())?;
-    let range = object.get("currentDateRange").filter(|range| range.is_object()).and_then(|range| {
-        Some((
-            epoch_day(&str_field(range, "from")?)?,
-            epoch_day(&str_field(range, "to")?)?,
-        ))
-    });
+    let range = object
+        .get("currentDateRange")
+        .filter(|range| range.is_object())
+        .and_then(|range| {
+            Some((
+                epoch_day(&str_field(range, "from")?)?,
+                epoch_day(&str_field(range, "to")?)?,
+            ))
+        });
     Ok(ParsingPage {
         range,
-        period: object.get("currentPeriod").and_then(Value::as_str).map(str::to_string),
+        period: object
+            .get("currentPeriod")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         total_event_count,
-        current_page: object.get("currentEventsPage").and_then(Value::as_i64).unwrap_or(1),
-        total_pages: object.get("totalEventPages").and_then(Value::as_i64).unwrap_or(1),
+        current_page: object
+            .get("currentEventsPage")
+            .and_then(Value::as_i64)
+            .unwrap_or(1),
+        total_pages: object
+            .get("totalEventPages")
+            .and_then(Value::as_i64)
+            .unwrap_or(1),
         events: events
             .iter()
             .map(|event| {
-                let name = str_field(event, "userName").filter(|name| name != "null null" && !name.is_empty());
+                let name = str_field(event, "userName")
+                    .filter(|name| name != "null null" && !name.is_empty());
                 let email = str_field(event, "userEmail").filter(|email| !email.is_empty());
                 ParseEventRow {
                     stamp: usage_event_stamp(&str_field(event, "createdAt").unwrap_or_default()),
@@ -4089,7 +6220,8 @@ fn parse_parsing_page(json: &str) -> Result<ParsingPage, String> {
                         .or_else(|| email.clone())
                         .unwrap_or_else(|| "Unknown".to_string()),
                     user_email_line: name.and(email),
-                    file_label: str_field(event, "fileName").unwrap_or_else(|| "Unknown file".to_string()),
+                    file_label: str_field(event, "fileName")
+                        .unwrap_or_else(|| "Unknown file".to_string()),
                     pages: num_field(event, "pages").unwrap_or(0.0),
                     cost_usd: num_field(event, "costUsd").unwrap_or(0.0),
                 }
@@ -4129,12 +6261,42 @@ impl AppInteractions {
             None => "All time".to_string(),
         };
         let button_w = self.measure_width_at(&label, 13.0) + 64.0;
-        nodes.push(rounded(x, y, button_w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+        nodes.push(rounded(
+            x,
+            y,
+            button_w,
+            32.0,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(3),
+        ));
         Self::admin_icon_slot(&mut nodes, x + 18.0, y + 16.0, 6.0, z_admin(4));
-        nodes.push(text_node(&label, x + 34.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
-        nodes.push(text_node("v", x + button_w - 20.0, y + 9.0, 10.0, COLOR_MUTED, z_admin(4), None));
+        nodes.push(text_node(
+            &label,
+            x + 34.0,
+            y + center_text(32.0, 13.0),
+            13.0,
+            COLOR_TEXT,
+            z_admin(4),
+            None,
+        ));
+        nodes.push(text_node(
+            "v",
+            x + button_w - 20.0,
+            y + 9.0,
+            10.0,
+            COLOR_MUTED,
+            z_admin(4),
+            None,
+        ));
         let options = ["1d", "7d", "30d", "All"];
-        let quick_w = options.iter().map(|o| self.measure_width_at(o, 12.0) + 24.0).sum::<f64>() + 8.0;
+        let quick_w = options
+            .iter()
+            .map(|o| self.measure_width_at(o, 12.0) + 24.0)
+            .sum::<f64>()
+            + 8.0;
         let active = ["1d", "7d", "30d", "all"]
             .iter()
             .position(|p| page.period.as_deref() == Some(*p));
@@ -4144,10 +6306,34 @@ impl AppInteractions {
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
-        body.push(text_node_weighted("Parse Spend Events", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
-        body.push(text_node("Individual parse spend events for this organization", ix, top + 54.0, 14.0, COLOR_MUTED, z_admin(3), None));
+        body.push(text_node_weighted(
+            "Parse Spend Events",
+            ix,
+            top + 24.0,
+            18.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
+        body.push(text_node(
+            "Individual parse spend events for this organization",
+            ix,
+            top + 54.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         let export_w = self.admin_button_width("Export CSV");
-        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
+        self.admin_button(
+            &mut body,
+            "Export CSV",
+            ix + iw - export_w,
+            top + 24.0,
+            false,
+            z_admin(3),
+        );
         let columns = admin_columns(
             ix,
             iw,
@@ -4164,23 +6350,86 @@ impl AppInteractions {
         y += 41.0;
         const ROW_H: f64 = 56.0;
         if page.events.is_empty() {
-            self.admin_empty_row(&mut body, "No parse spend events found for this date range.", ix, iw, y, z_admin(3));
+            self.admin_empty_row(
+                &mut body,
+                "No parse spend events found for this date range.",
+                ix,
+                iw,
+                y,
+                z_admin(3),
+            );
             y += 84.0;
         }
         for event in &page.events {
             if self.admin_row_visible(y, ROW_H) {
                 let text_y = y + center_text(ROW_H, 14.0);
-                self.admin_cell(&mut body, &columns[0], &event.stamp, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                self.admin_cell(
+                    &mut body,
+                    &columns[0],
+                    &event.stamp,
+                    text_y,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                );
                 match &event.user_email_line {
                     Some(email) => {
-                        body.push(text_node(&event.user_label, columns[1].x + 8.0, y + 9.0, 14.0, COLOR_TEXT, z_admin(3), Some(columns[1].w - 16.0)));
-                        body.push(text_node(email, columns[1].x + 8.0, y + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(columns[1].w - 16.0)));
+                        body.push(text_node(
+                            &event.user_label,
+                            columns[1].x + 8.0,
+                            y + 9.0,
+                            14.0,
+                            COLOR_TEXT,
+                            z_admin(3),
+                            Some(columns[1].w - 16.0),
+                        ));
+                        body.push(text_node(
+                            email,
+                            columns[1].x + 8.0,
+                            y + 30.0,
+                            12.0,
+                            COLOR_MUTED,
+                            z_admin(3),
+                            Some(columns[1].w - 16.0),
+                        ));
                     }
-                    None => self.admin_cell(&mut body, &columns[1], &event.user_label, text_y, 14.0, COLOR_TEXT, z_admin(3)),
+                    None => self.admin_cell(
+                        &mut body,
+                        &columns[1],
+                        &event.user_label,
+                        text_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                    ),
                 }
-                self.admin_cell(&mut body, &columns[2], &event.file_label, text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[3], &grouped(event.pages as i64), text_y, 14.0, COLOR_TEXT, z_admin(3));
-                self.admin_cell(&mut body, &columns[4], &format_usd(event.cost_usd), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(
+                    &mut body,
+                    &columns[2],
+                    &event.file_label,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[3],
+                    &grouped(event.pages as i64),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
+                self.admin_cell(
+                    &mut body,
+                    &columns[4],
+                    &format_usd(event.cost_usd),
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                );
                 Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
             }
             y += ROW_H;
@@ -4198,7 +6447,11 @@ impl AppInteractions {
             y += 16.0;
             let count = page.total_event_count;
             body.push(text_node(
-                &format!("{} event{} total", grouped(count), if count == 1 { "" } else { "s" }),
+                &format!(
+                    "{} event{} total",
+                    grouped(count),
+                    if count == 1 { "" } else { "s" }
+                ),
                 ix,
                 y + center_text(32.0, 12.0),
                 12.0,
@@ -4209,13 +6462,55 @@ impl AppInteractions {
             let pager = format!("{} / {}", page.current_page, page.total_pages);
             let pager_w = self.measure_width_at(&pager, 14.0);
             let right = ix + iw;
-            body.push(text_node(">", right - 20.0, y + center_text(32.0, 13.0), 13.0, if page.current_page < page.total_pages { COLOR_TEXT } else { COLOR_MUTED }, z_admin(3), None));
-            body.push(text_node(&pager, right - 40.0 - pager_w, y + center_text(32.0, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
-            body.push(text_node("<", right - 40.0 - pager_w - 28.0, y + center_text(32.0, 13.0), 13.0, if page.current_page > 1 { COLOR_TEXT } else { COLOR_MUTED }, z_admin(3), None));
+            body.push(text_node(
+                ">",
+                right - 20.0,
+                y + center_text(32.0, 13.0),
+                13.0,
+                if page.current_page < page.total_pages {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+                z_admin(3),
+                None,
+            ));
+            body.push(text_node(
+                &pager,
+                right - 40.0 - pager_w,
+                y + center_text(32.0, 14.0),
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            body.push(text_node(
+                "<",
+                right - 40.0 - pager_w - 28.0,
+                y + center_text(32.0, 13.0),
+                13.0,
+                if page.current_page > 1 {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+                z_admin(3),
+                None,
+            ));
             y += 32.0;
         }
         y += ADMIN_UI_CARD_INSET;
-        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            y - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         self.admin_pages.content_bottom = y;
         nodes
@@ -4300,20 +6595,34 @@ fn bin_usage_samples(samples: &[UsageStat]) -> Vec<UsageBin> {
     let totals: Vec<f64> = samples.iter().map(|s| s.total.max(0.0)).collect();
     let max = totals.iter().cloned().fold(0.0_f64, f64::max);
     if max <= 0.0 {
-        let mut bin = UsageBin { low: 0.0, high: 0.0, users: [0.0; 3] };
+        let mut bin = UsageBin {
+            low: 0.0,
+            high: 0.0,
+            users: [0.0; 3],
+        };
         for sample in samples {
             bin.users[dominant_driver(&sample.parts)] += 1.0;
         }
         return vec![bin];
     }
     let count = ((samples.len() as f64).sqrt().round() as usize).clamp(6, 16);
-    let min_positive = totals.iter().cloned().filter(|t| *t > 0.0).fold(f64::INFINITY, f64::min);
+    let min_positive = totals
+        .iter()
+        .cloned()
+        .filter(|t| *t > 0.0)
+        .fold(f64::INFINITY, f64::min);
     let lo = 0.01_f64.max(min_positive).log10();
     let hi = max.log10();
     let span = if hi - lo == 0.0 { 1.0 } else { hi - lo };
-    let edges: Vec<f64> = (0..=count).map(|i| 10f64.powf(lo + span * i as f64 / count as f64)).collect();
+    let edges: Vec<f64> = (0..=count)
+        .map(|i| 10f64.powf(lo + span * i as f64 / count as f64))
+        .collect();
     let mut bins: Vec<UsageBin> = (0..count)
-        .map(|i| UsageBin { low: edges[i], high: edges[i + 1], users: [0.0; 3] })
+        .map(|i| UsageBin {
+            low: edges[i],
+            high: edges[i + 1],
+            users: [0.0; 3],
+        })
         .collect();
     for sample in samples {
         let total = sample.total.max(0.0);
@@ -4362,7 +6671,10 @@ fn parse_forecast_page(json: &str) -> Result<ForecastPage, String> {
         .cloned()
         .unwrap_or(Value::Null);
     Ok(ForecastPage {
-        active_users: distribution.get("activeUsers").and_then(Value::as_i64).unwrap_or(0),
+        active_users: distribution
+            .get("activeUsers")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
         window_label: str_field(distribution, "windowLabel").unwrap_or_default(),
         monthly: cadence("monthly"),
         weekly: cadence("weekly"),
@@ -4380,7 +6692,10 @@ fn parse_forecast_page(json: &str) -> Result<ForecastPage, String> {
 impl AppInteractions {
     /// Admin data lanes: the portable core behind `apply_admin_forecast_data`.
     /// Returns the monthly sample count.
-    pub(super) fn apply_admin_forecast_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+    pub(super) fn apply_admin_forecast_data_core(
+        &mut self,
+        page_json: &str,
+    ) -> Result<u32, String> {
         let parsed = parse_forecast_page(page_json)?;
         let count = parsed.sample_count as u32;
         self.admin_pages.forecast = Some(parsed);
@@ -4390,7 +6705,17 @@ impl AppInteractions {
 
     /// The ComponentBar: the stat's driver split as one rounded bar.
     fn admin_component_bar(nodes: &mut Vec<SceneNode>, stat: &UsageStat, x: f64, y: f64, w: f64) {
-        nodes.push(rounded(x, y, w, 8.0, 4.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            8.0,
+            4.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z_admin(3),
+        ));
         let total: f64 = stat.parts.iter().sum();
         if total <= 0.0 {
             return;
@@ -4421,7 +6746,11 @@ impl AppInteractions {
         const DESCRIPTION: &str =
             "See how AI spend is distributed across users, measured per active user-week and user-month.";
         let Some(page) = self.admin_pages.forecast.clone() else {
-            return Self::admin_titled_page_body("Forecast", Some(DESCRIPTION), Self::admin_usage_skeleton_body());
+            return Self::admin_titled_page_body(
+                "Forecast",
+                Some(DESCRIPTION),
+                Self::admin_usage_skeleton_body(),
+            );
         };
         let mut nodes: Vec<SceneNode> = Vec::new();
         Self::admin_page_title(&mut nodes, "Forecast", Some(DESCRIPTION), z_admin(2));
@@ -4431,49 +6760,187 @@ impl AppInteractions {
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
-        body.push(text_node_weighted("Historical usage across users", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
-        Self::admin_icon_slot(&mut body, ix + self.measure_width_at("Historical usage across users", 18.0) + 14.0, top + 37.0, 6.0, z_admin(3));
+        body.push(text_node_weighted(
+            "Historical usage across users",
+            ix,
+            top + 24.0,
+            18.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
+        Self::admin_icon_slot(
+            &mut body,
+            ix + self.measure_width_at("Historical usage across users", 18.0) + 14.0,
+            top + 37.0,
+            6.0,
+            z_admin(3),
+        );
         let description = format!(
             "Based on {} active user{} in the {}. Low / typical / high are the 10th / median / 90th percentile active user-periods.",
             page.active_users,
             if page.active_users == 1 { "" } else { "s" },
             page.window_label
         );
-        body.push(text_node(&description, ix, top + 56.0, 14.0, COLOR_MUTED, z_admin(3), Some(iw)));
+        body.push(text_node(
+            &description,
+            ix,
+            top + 56.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            Some(iw),
+        ));
         let mut y = top + 56.0 + 20.0 + 24.0;
         let has_data = page.monthly.is_some_and(|monthly| monthly.sample_count > 0);
-        if let (true, Some(monthly), Some(weekly), Some(daily)) = (has_data, page.monthly, page.weekly, page.daily) {
+        if let (true, Some(monthly), Some(weekly), Some(daily)) =
+            (has_data, page.monthly, page.weekly, page.daily)
+        {
             // The three ProfileCards.
             let card_w = (iw - 32.0) / 3.0;
             let profiles = [
-                ("Low-usage user", "10th percentile", monthly.low, weekly.low, daily.low),
-                ("Typical user", "median", monthly.typical, weekly.typical, daily.typical),
-                ("High-usage user", "90th percentile", monthly.high, weekly.high, daily.high),
+                (
+                    "Low-usage user",
+                    "10th percentile",
+                    monthly.low,
+                    weekly.low,
+                    daily.low,
+                ),
+                (
+                    "Typical user",
+                    "median",
+                    monthly.typical,
+                    weekly.typical,
+                    daily.typical,
+                ),
+                (
+                    "High-usage user",
+                    "90th percentile",
+                    monthly.high,
+                    weekly.high,
+                    daily.high,
+                ),
             ];
             for (index, (title, percentile, month, week, day)) in profiles.iter().enumerate() {
                 let cx = ix + (card_w + 16.0) * index as f64;
-                body.push(rounded(cx, y, card_w, 150.0, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+                body.push(rounded(
+                    cx,
+                    y,
+                    card_w,
+                    150.0,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z_admin(3),
+                ));
                 let px = cx + 16.0;
                 let pw = card_w - 32.0;
-                body.push(text_node_weighted(title, px, y + 16.0, 14.0, COLOR_TEXT, z_admin(4), None, 500));
+                body.push(text_node_weighted(
+                    title,
+                    px,
+                    y + 16.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(4),
+                    None,
+                    500,
+                ));
                 let pct_w = self.measure_width_at(percentile, 12.0);
-                body.push(text_node(percentile, px + pw - pct_w, y + 18.0, 12.0, COLOR_MUTED, z_admin(4), None));
-                body.push(text_node_weighted(&format_usd(month.total), px, y + 44.0, 24.0, COLOR_TEXT, z_admin(4), None, 600));
-                body.push(text_node("per active user-month", px, y + 76.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                body.push(text_node(
+                    percentile,
+                    px + pw - pct_w,
+                    y + 18.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(4),
+                    None,
+                ));
+                body.push(text_node_weighted(
+                    &format_usd(month.total),
+                    px,
+                    y + 44.0,
+                    24.0,
+                    COLOR_TEXT,
+                    z_admin(4),
+                    None,
+                    600,
+                ));
+                body.push(text_node(
+                    "per active user-month",
+                    px,
+                    y + 76.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(4),
+                    None,
+                ));
                 Self::admin_component_bar(&mut body, month, px, y + 102.0, pw);
-                body.push(text_node(&format!("Weekly {}", format_usd(week.total)), px, y + 118.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                body.push(text_node(
+                    &format!("Weekly {}", format_usd(week.total)),
+                    px,
+                    y + 118.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(4),
+                    None,
+                ));
                 let daily_text = format!("Daily {}", format_usd(day.total));
                 let daily_w = self.measure_width_at(&daily_text, 12.0);
-                body.push(text_node(&daily_text, px + pw - daily_w, y + 118.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                body.push(text_node(
+                    &daily_text,
+                    px + pw - daily_w,
+                    y + 118.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(4),
+                    None,
+                ));
             }
             y += 150.0 + 24.0;
             // The histogram header: the title + its toggles, the legend.
-            body.push(text_node_weighted("Monthly spend distribution across users", ix, y + 4.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
-            Self::admin_icon_slot(&mut body, ix + self.measure_width_at("Monthly spend distribution across users", 14.0) + 12.0, y + 14.0, 5.0, z_admin(3));
-            let scale_w = ["Log", "Linear"].iter().map(|o| self.measure_width_at(o, 12.0) + 24.0).sum::<f64>() + 8.0;
-            let metric_w = ["By users", "By spend"].iter().map(|o| self.measure_width_at(o, 12.0) + 24.0).sum::<f64>() + 8.0;
-            self.admin_quick_select(&mut body, &["Log", "Linear"], Some(0), ix + iw - scale_w, y - 4.0);
-            self.admin_quick_select(&mut body, &["By users", "By spend"], Some(0), ix + iw - scale_w - 8.0 - metric_w, y - 4.0);
+            body.push(text_node_weighted(
+                "Monthly spend distribution across users",
+                ix,
+                y + 4.0,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+                500,
+            ));
+            Self::admin_icon_slot(
+                &mut body,
+                ix + self.measure_width_at("Monthly spend distribution across users", 14.0) + 12.0,
+                y + 14.0,
+                5.0,
+                z_admin(3),
+            );
+            let scale_w = ["Log", "Linear"]
+                .iter()
+                .map(|o| self.measure_width_at(o, 12.0) + 24.0)
+                .sum::<f64>()
+                + 8.0;
+            let metric_w = ["By users", "By spend"]
+                .iter()
+                .map(|o| self.measure_width_at(o, 12.0) + 24.0)
+                .sum::<f64>()
+                + 8.0;
+            self.admin_quick_select(
+                &mut body,
+                &["Log", "Linear"],
+                Some(0),
+                ix + iw - scale_w,
+                y - 4.0,
+            );
+            self.admin_quick_select(
+                &mut body,
+                &["By users", "By spend"],
+                Some(0),
+                ix + iw - scale_w - 8.0 - metric_w,
+                y - 4.0,
+            );
             y += 32.0 + 8.0;
             let mut lx = ix;
             for (label, color) in FORECAST_DRIVERS {
@@ -4487,7 +6954,15 @@ impl AppInteractions {
                     stroke_align: StrokeAlign::Inside,
                     z_index: z_admin(3),
                 });
-                body.push(text_node(label, lx + 14.0, y, 12.0, COLOR_MUTED, z_admin(3), None));
+                body.push(text_node(
+                    label,
+                    lx + 14.0,
+                    y,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 lx += 14.0 + self.measure_width_at(label, 12.0) + 16.0;
             }
             y += 16.0 + 8.0;
@@ -4503,7 +6978,11 @@ impl AppInteractions {
                 z_index: z_admin(3),
             });
             y += 16.0;
-            let range = format!("{}–{}", currency_rounded(page.intensity.0), currency_rounded(page.intensity.1));
+            let range = format!(
+                "{}–{}",
+                currency_rounded(page.intensity.0),
+                currency_rounded(page.intensity.1)
+            );
             let source = match page.intensity.2.as_str() {
                 "history" => ("Learned from your usage", BadgeVariant::Secondary),
                 "blended" => ("Learning", BadgeVariant::Outline),
@@ -4515,13 +6994,25 @@ impl AppInteractions {
                 (range.as_str(), COLOR_TEXT, 500),
                 ("per active user-week", COLOR_MUTED, 400),
             ] {
-                body.push(text_node_weighted(text, fx, y + 1.0, 14.0, color, z_admin(3), None, weight));
+                body.push(text_node_weighted(
+                    text,
+                    fx,
+                    y + 1.0,
+                    14.0,
+                    color,
+                    z_admin(3),
+                    None,
+                    weight,
+                ));
                 fx += self.measure_width_at(text, 14.0) + 5.0;
             }
             fx += 4.0;
             fx += self.admin_badge(&mut body, source.0, fx, y, source.1, z_admin(3)) + 8.0;
             body.push(text_node(
-                &format!("— fitted from this distribution ({} active user-weeks).", weekly.sample_count),
+                &format!(
+                    "— fitted from this distribution ({} active user-weeks).",
+                    weekly.sample_count
+                ),
                 fx,
                 y + 1.0,
                 14.0,
@@ -4546,7 +7037,17 @@ impl AppInteractions {
             y += 20.0;
         }
         y += ADMIN_UI_CARD_INSET;
-        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            y - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         self.admin_pages.content_bottom = y;
         nodes
@@ -4599,7 +7100,15 @@ impl AppInteractions {
             });
             let label = format!("{}", value.round() as i64);
             let lw = self.measure_width_at(&label, 12.0);
-            nodes.push(text_node(&label, left - 8.0 - lw, ty - 8.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                &label,
+                left - 8.0 - lw,
+                ty - 8.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
         for bin in &page.bins {
             let bx = to_x(bin.low) + 0.5;
@@ -4636,10 +7145,34 @@ impl AppInteractions {
                 color_rgba: COLOR_TEXT,
                 z_index: z_admin(5),
             });
-            nodes.push(text_node(&format!("{label} {}", format_usd(value)), mx + 4.0, y + dy, 11.0, COLOR_TEXT, z_admin(5), None));
+            nodes.push(text_node(
+                &format!("{label} {}", format_usd(value)),
+                mx + 4.0,
+                y + dy,
+                11.0,
+                COLOR_TEXT,
+                z_admin(5),
+                None,
+            ));
         }
-        nodes.push(text_node("Monthly spend per active user (USD) →", left, base + 20.0, 12.0, COLOR_MUTED, z_admin(3), None));
-        nodes.push(text_node("Active user-months", x, y + MARGIN_TOP - 24.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node(
+            "Monthly spend per active user (USD) →",
+            left,
+            base + 20.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        nodes.push(text_node(
+            "Active user-months",
+            x,
+            y + MARGIN_TOP - 24.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         y + HEIGHT
     }
 }
@@ -4733,7 +7266,10 @@ fn parse_implementation_page(json: &str, now_ms: f64) -> Result<ImplementationPa
         }
         return Ok(ImplementationPage::Empty {
             organization_name: str_field(empty, "organizationName").unwrap_or_default(),
-            suggested_task_count: empty.get("suggestedTaskCount").and_then(Value::as_i64).unwrap_or(0),
+            suggested_task_count: empty
+                .get("suggestedTaskCount")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
             start_day: (now_ms / 86_400_000.0).floor() as i64,
         });
     }
@@ -4749,7 +7285,13 @@ fn parse_implementation_page(json: &str, now_ms: f64) -> Result<ImplementationPa
         .ok_or_else(|| "the target card carries no targetDate".to_string())?;
     let timeline = object.get("timeline").cloned().unwrap_or(Value::Null);
     let wins = object.get("wins").cloned().unwrap_or(Value::Null);
-    let array = |value: &Value, key: &str| value.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let array = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
     Ok(ImplementationPage::Plan(Box::new(ImplementationPlan {
         target_date,
         days_left: target.get("daysLeft").and_then(Value::as_i64).unwrap_or(0),
@@ -4758,9 +7300,18 @@ fn parse_implementation_page(json: &str, now_ms: f64) -> Result<ImplementationPa
         health: str_field(health, "health").unwrap_or_else(|| "GREEN".to_string()),
         overridden: bool_field(health, "overridden"),
         note: str_field(health, "note").filter(|note| !note.is_empty()),
-        overdue_count: health.get("overdueCount").and_then(Value::as_i64).unwrap_or(0),
-        blocked_count: health.get("blockedCount").and_then(Value::as_i64).unwrap_or(0),
-        due_soon_count: health.get("dueSoonCount").and_then(Value::as_i64).unwrap_or(0),
+        overdue_count: health
+            .get("overdueCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        blocked_count: health
+            .get("blockedCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        due_soon_count: health
+            .get("dueSoonCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
         additions: object
             .get("templateUpdate")
             .map(|update| array(update, "additions"))
@@ -4796,9 +7347,12 @@ fn parse_implementation_page(json: &str, now_ms: f64) -> Result<ImplementationPa
                 Some(AttentionTask {
                     title: str_field(task, "title")?,
                     blocked: bool_field(task, "blocked"),
-                    owner: task.get("owner").filter(|owner| owner.is_object()).and_then(|owner| {
-                        Some((str_field(owner, "name"), str_field(owner, "email")?))
-                    }),
+                    owner: task
+                        .get("owner")
+                        .filter(|owner| owner.is_object())
+                        .and_then(|owner| {
+                            Some((str_field(owner, "name"), str_field(owner, "email")?))
+                        }),
                     owner_fallback: str_field(task, "ownerFallback"),
                     due_date: str_field(task, "dueDate"),
                     overdue: bool_field(task, "overdue"),
@@ -4850,7 +7404,10 @@ fn parse_implementation_page(json: &str, now_ms: f64) -> Result<ImplementationPa
                 ))
             })
             .collect(),
-        cohort_count: object.get("cohortCount").and_then(Value::as_i64).unwrap_or(0),
+        cohort_count: object
+            .get("cohortCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
     })))
 }
 
@@ -4863,7 +7420,11 @@ impl AppInteractions {
     /// Admin data lanes: the portable core behind
     /// `apply_admin_implementation_data` (the empty state's date defaults
     /// ride `now_ms`). Returns the attention rows.
-    pub(super) fn apply_admin_implementation_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub(super) fn apply_admin_implementation_data_core(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         let parsed = parse_implementation_page(page_json, now_ms)?;
         let count = match &parsed {
             ImplementationPage::Plan(plan) => plan.attention.len() as u32,
@@ -4877,11 +7438,29 @@ impl AppInteractions {
     /// The implementation section's rail (React's ImplementationNav:
     /// Overview / Plan / Team / Wins / Reports, Overview active).
     fn admin_implementation_rail(nodes: &mut Vec<SceneNode>) {
-        for (index, label) in ["Overview", "Plan", "Team", "Wins", "Reports"].iter().enumerate() {
-            let (tx, ty, tw, th) = (ADMIN_CONTENT_X, ADMIN_TITLE_Y + 29.0 * index as f64, 234.0, 28.0);
+        for (index, label) in ["Overview", "Plan", "Team", "Wins", "Reports"]
+            .iter()
+            .enumerate()
+        {
+            let (tx, ty, tw, th) = (
+                ADMIN_CONTENT_X,
+                ADMIN_TITLE_Y + 29.0 * index as f64,
+                234.0,
+                28.0,
+            );
             let active = index == 0;
             if active {
-                nodes.push(rounded(tx, ty, tw, th, 4.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(2)));
+                nodes.push(rounded(
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    4.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z_admin(2),
+                ));
             }
             nodes.push(SceneNode::Circle {
                 cx: tx + 16.0,
@@ -4893,19 +7472,70 @@ impl AppInteractions {
                 stroke_align: StrokeAlign::Inside,
                 z_index: z_admin(3),
             });
-            nodes.push(text_node(label, tx + 32.0, ty + 6.0, 13.0, if active { COLOR_TEXT } else { COLOR_MUTED }, z_admin(3), None));
+            nodes.push(text_node(
+                label,
+                tx + 32.0,
+                ty + 6.0,
+                13.0,
+                if active { COLOR_TEXT } else { COLOR_MUTED },
+                z_admin(3),
+                None,
+            ));
         }
     }
 
     /// An OverviewCard's header (the text-sm title, the xs description,
     /// the ghost hand-off link). Returns the content's top.
-    fn admin_overview_card_header(&mut self, nodes: &mut Vec<SceneNode>, title: &str, description: &str, link: Option<&str>, x: f64, w: f64, top: f64) -> f64 {
-        nodes.push(text_node_weighted(title, x + 12.0, top + 10.0, 14.0, COLOR_TEXT, z_admin(3), None, 600));
-        nodes.push(text_node(description, x + 12.0, top + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(w - 160.0)));
+    #[allow(clippy::too_many_arguments)]
+    fn admin_overview_card_header(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        title: &str,
+        description: &str,
+        link: Option<&str>,
+        x: f64,
+        w: f64,
+        top: f64,
+    ) -> f64 {
+        nodes.push(text_node_weighted(
+            title,
+            x + 12.0,
+            top + 10.0,
+            14.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            description,
+            x + 12.0,
+            top + 30.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            Some(w - 160.0),
+        ));
         if let Some(link) = link {
             let lw = self.measure_width_at(link, 12.0);
-            nodes.push(text_node(link, x + w - 12.0 - 18.0 - lw, top + 12.0, 12.0, COLOR_MUTED, z_admin(3), None));
-            nodes.push(text_node("→", x + w - 12.0 - 14.0, top + 11.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                link,
+                x + w - 12.0 - 18.0 - lw,
+                top + 12.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            nodes.push(text_node(
+                "→",
+                x + w - 12.0 - 14.0,
+                top + 11.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
         top + 56.0
     }
@@ -4920,8 +7550,24 @@ impl AppInteractions {
         };
         let mut nodes: Vec<SceneNode> = Vec::new();
         Self::admin_implementation_rail(&mut nodes);
-        nodes.push(text_node("Overview", IMPL_X, ADMIN_TITLE_Y, 24.0, COLOR_TEXT, z_admin(2), None));
-        nodes.push(text_node(DESCRIPTION, IMPL_X, ADMIN_TITLE_DESC_Y, 13.0, COLOR_MUTED, z_admin(2), Some(ADMIN_CONTENT_RIGHT - IMPL_X)));
+        nodes.push(text_node(
+            "Overview",
+            IMPL_X,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z_admin(2),
+            None,
+        ));
+        nodes.push(text_node(
+            DESCRIPTION,
+            IMPL_X,
+            ADMIN_TITLE_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z_admin(2),
+            Some(ADMIN_CONTENT_RIGHT - IMPL_X),
+        ));
         let x = IMPL_X;
         let w = ADMIN_CONTENT_RIGHT - IMPL_X;
         let mut y = ADMIN_CARDS_TOP;
@@ -4935,19 +7581,69 @@ impl AppInteractions {
                 let ix = x + ADMIN_UI_CARD_INSET;
                 let iw = w - ADMIN_UI_CARD_INSET * 2.0;
                 let mut body: Vec<SceneNode> = Vec::new();
-                body.push(text_node_weighted("Start an implementation plan", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+                body.push(text_node_weighted(
+                    "Start an implementation plan",
+                    ix,
+                    top + 24.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    600,
+                ));
                 let copy = format!(
                     "One checklist shared by the Nomic and {organization_name} teams: who owns which part of the rollout, when it is due, and what is already done. Tasks that can be checked against this instance — integrations, indexing, seats, spend limits, published workflows — update themselves."
                 );
                 let lines = self.measure_lines_at(&copy, 14.0, iw).max(1) as f64;
-                body.push(text_node(&copy, ix, top + 54.0, 14.0, COLOR_MUTED, z_admin(3), Some(iw)));
+                body.push(text_node(
+                    &copy,
+                    ix,
+                    top + 54.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    Some(iw),
+                ));
                 let mut cy = top + 54.0 + lines * 20.0 + 24.0;
                 let field_w = (iw - 16.0) / 2.0;
-                for (index, (label, day)) in [("Start date", start_day), ("Target completion", start_day + 112)].iter().enumerate() {
+                for (index, (label, day)) in [
+                    ("Start date", start_day),
+                    ("Target completion", start_day + 112),
+                ]
+                .iter()
+                .enumerate()
+                {
                     let fx = ix + (field_w + 16.0) * index as f64;
-                    body.push(text_node_weighted(label, fx, cy, 14.0, COLOR_TEXT, z_admin(3), None, 500));
-                    body.push(rounded(fx, cy + 26.0, field_w, 36.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
-                    body.push(text_node(&date_picker_label(*day), fx + 12.0, cy + 26.0 + center_text(36.0, 14.0), 14.0, COLOR_TEXT, z_admin(4), None));
+                    body.push(text_node_weighted(
+                        label,
+                        fx,
+                        cy,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        None,
+                        500,
+                    ));
+                    body.push(rounded(
+                        fx,
+                        cy + 26.0,
+                        field_w,
+                        36.0,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        z_admin(3),
+                    ));
+                    body.push(text_node(
+                        &date_picker_label(*day),
+                        fx + 12.0,
+                        cy + 26.0 + center_text(36.0, 14.0),
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(4),
+                        None,
+                    ));
                 }
                 cy += 26.0 + 36.0 + 24.0;
                 body.push(SceneNode::Rect {
@@ -4971,9 +7667,26 @@ impl AppInteractions {
                     None,
                 ));
                 let create_w = self.admin_button_width("Create plan");
-                self.admin_button(&mut body, "Create plan", ix + iw - create_w, cy, true, z_admin(3));
+                self.admin_button(
+                    &mut body,
+                    "Create plan",
+                    ix + iw - create_w,
+                    cy,
+                    true,
+                    z_admin(3),
+                );
                 y = cy + 32.0 + ADMIN_UI_CARD_INSET;
-                nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+                nodes.push(rounded(
+                    x,
+                    top,
+                    w,
+                    y - top,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z_admin(2),
+                ));
                 nodes.extend(body);
             }
             ImplementationPage::Plan(plan) => {
@@ -4985,16 +7698,36 @@ impl AppInteractions {
     }
 
     /// The plan's overview stack (space-y-6). Returns the stack's bottom.
-    fn admin_implementation_plan(&mut self, nodes: &mut Vec<SceneNode>, plan: &ImplementationPlan, x: f64, w: f64, top: f64) -> f64 {
+    fn admin_implementation_plan(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        plan: &ImplementationPlan,
+        x: f64,
+        w: f64,
+        top: f64,
+    ) -> f64 {
         let mut y = top;
         // TemplateUpdateBanner (Alert, mb-6).
         if !plan.additions.is_empty() {
             let count = plan.additions.len();
             let h = 16.0 + 20.0 + 8.0 + 20.0 * count as f64 + 12.0 + 32.0 + 16.0;
-            nodes.push(rounded(x, y, w, h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                h,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z_admin(2),
+            ));
             Self::admin_icon_slot(nodes, x + 24.0, y + 26.0, 6.0, z_admin(3));
             nodes.push(text_node_weighted(
-                &format!("{count} new recommended {}", if count == 1 { "task" } else { "tasks" }),
+                &format!(
+                    "{count} new recommended {}",
+                    if count == 1 { "task" } else { "tasks" }
+                ),
                 x + 44.0,
                 y + 16.0,
                 14.0,
@@ -5005,13 +7738,37 @@ impl AppInteractions {
             ));
             let mut ly = y + 44.0;
             for title in &plan.additions {
-                nodes.push(text_node("•", x + 44.0, ly, 14.0, COLOR_MUTED, z_admin(3), None));
-                nodes.push(text_node(title, x + 56.0, ly, 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    "•",
+                    x + 44.0,
+                    ly,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
+                nodes.push(text_node(
+                    title,
+                    x + 56.0,
+                    ly,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 ly += 20.0;
             }
             ly += 12.0;
             let add_w = self.admin_button(nodes, "Add to plan", x + 44.0, ly, true, z_admin(3));
-            nodes.push(text_node("No thanks", x + 44.0 + add_w + 8.0 + 12.0, ly + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(3), None));
+            nodes.push(text_node(
+                "No thanks",
+                x + 44.0 + add_w + 8.0 + 12.0,
+                ly + center_text(32.0, 13.0),
+                13.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+            ));
             y += h + 24.0;
         }
         // The target + health cards (lg:grid-cols-3, the target spans 2).
@@ -5020,9 +7777,27 @@ impl AppInteractions {
         let card_h = 132.0;
         Self::admin_body_card(nodes, x, y, target_w, card_h, z_admin(2));
         let tx = x + 24.0;
-        nodes.push(text_node_weighted("PROGRESS", tx, y + 16.0, 12.0, COLOR_MUTED, z_admin(3), None, 500));
+        nodes.push(text_node_weighted(
+            "PROGRESS",
+            tx,
+            y + 16.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+            500,
+        ));
         let done = format!("{}", plan.done);
-        nodes.push(text_node_weighted(&done, tx, y + 34.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+        nodes.push(text_node_weighted(
+            &done,
+            tx,
+            y + 34.0,
+            24.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
         nodes.push(text_node(
             &format!("/ {} tasks", plan.total),
             tx + self.measure_width_at(&done, 24.0) + 6.0,
@@ -5035,15 +7810,62 @@ impl AppInteractions {
         if let Some(day) = epoch_day(&plan.target_date) {
             let label = date_picker_label(day);
             let lw = self.measure_width_at(&label, 13.0) + 40.0;
-            nodes.push(rounded(x + target_w - 24.0 - lw, y + 16.0, lw, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
-            nodes.push(text_node(&label, x + target_w - 24.0 - lw + 12.0, y + 16.0 + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
+            nodes.push(rounded(
+                x + target_w - 24.0 - lw,
+                y + 16.0,
+                lw,
+                32.0,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z_admin(3),
+            ));
+            nodes.push(text_node(
+                &label,
+                x + target_w - 24.0 - lw + 12.0,
+                y + 16.0 + center_text(32.0, 13.0),
+                13.0,
+                COLOR_TEXT,
+                z_admin(4),
+                None,
+            ));
         }
-        let percent = if plan.total == 0 { 0 } else { ((plan.done as f64 / plan.total as f64) * 100.0).round() as i64 };
-        Self::admin_progress(nodes, tx, y + 80.0, target_w - 48.0, 8.0, percent as f64, z_admin(3));
+        let percent = if plan.total == 0 {
+            0
+        } else {
+            ((plan.done as f64 / plan.total as f64) * 100.0).round() as i64
+        };
+        Self::admin_progress(
+            nodes,
+            tx,
+            y + 80.0,
+            target_w - 48.0,
+            8.0,
+            percent as f64,
+            z_admin(3),
+        );
         let pct = format!("{percent}%");
-        nodes.push(text_node_weighted(&pct, tx, y + 98.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+        nodes.push(text_node_weighted(
+            &pct,
+            tx,
+            y + 98.0,
+            14.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            500,
+        ));
         let mut px = tx + self.measure_width_at(&pct, 14.0) + 6.0;
-        nodes.push(text_node("·", px, y + 98.0, 14.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node(
+            "·",
+            px,
+            y + 98.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         px += 12.0;
         let day_text = format_day(&plan.target_date);
         let (deadline, late) = if plan.days_left >= 0 {
@@ -5051,13 +7873,32 @@ impl AppInteractions {
         } else {
             (format!("{} days past {day_text}", -plan.days_left), true)
         };
-        nodes.push(text_node(&deadline, px, y + 98.0, 14.0, if late { COLOR_DESTRUCTIVE } else { COLOR_MUTED }, z_admin(3), None));
+        nodes.push(text_node(
+            &deadline,
+            px,
+            y + 98.0,
+            14.0,
+            if late { COLOR_DESTRUCTIVE } else { COLOR_MUTED },
+            z_admin(3),
+            None,
+        ));
         // The health card.
         let hx = x + target_w + 16.0;
-        let health_h = card_h + if plan.note.is_some() { 28.0 } else { 0.0 } + if plan.overridden { 20.0 } else { 0.0 };
+        let health_h = card_h
+            + if plan.note.is_some() { 28.0 } else { 0.0 }
+            + if plan.overridden { 20.0 } else { 0.0 };
         Self::admin_body_card(nodes, hx, y, col, health_h, z_admin(2));
         let ix = hx + 24.0;
-        nodes.push(text_node_weighted("STATUS", ix, y + 16.0, 12.0, COLOR_MUTED, z_admin(3), None, 500));
+        nodes.push(text_node_weighted(
+            "STATUS",
+            ix,
+            y + 16.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+            500,
+        ));
         let (label, dot) = match plan.health.as_str() {
             "YELLOW" => ("At risk", COLOR_WARNING),
             "RED" => ("Off track", COLOR_DESTRUCTIVE),
@@ -5073,7 +7914,16 @@ impl AppInteractions {
             stroke_align: StrokeAlign::Outside,
             z_index: z_admin(3),
         });
-        nodes.push(text_node_weighted(label, ix + 20.0, y + 34.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+        nodes.push(text_node_weighted(
+            label,
+            ix + 20.0,
+            y + 34.0,
+            24.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
         Self::admin_kebab(nodes, hx + col - 24.0, y + 30.0, z_admin(3));
         let mut mx = ix;
         for (index, (count, words, tone)) in [
@@ -5085,11 +7935,27 @@ impl AppInteractions {
         .enumerate()
         {
             if index > 0 {
-                nodes.push(text_node("·", mx, y + 76.0, 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    "·",
+                    mx,
+                    y + 76.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 mx += 12.0;
             }
             let text = format!("{count} {words}");
-            nodes.push(text_node(&text, mx, y + 76.0, 14.0, if *count > 0 { *tone } else { COLOR_MUTED }, z_admin(3), None));
+            nodes.push(text_node(
+                &text,
+                mx,
+                y + 76.0,
+                14.0,
+                if *count > 0 { *tone } else { COLOR_MUTED },
+                z_admin(3),
+                None,
+            ));
             mx += self.measure_width_at(&text, 14.0) + 6.0;
         }
         let mut ny = y + 100.0;
@@ -5102,11 +7968,27 @@ impl AppInteractions {
                 color_rgba: COLOR_BORDER,
                 z_index: z_admin(3),
             });
-            nodes.push(text_node(note, ix, ny + 8.0, 14.0, COLOR_TEXT, z_admin(3), Some(col - 48.0)));
+            nodes.push(text_node(
+                note,
+                ix,
+                ny + 8.0,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                Some(col - 48.0),
+            ));
             ny += 28.0;
         }
         if plan.overridden {
-            nodes.push(text_node("Set manually.", ix, ny + 4.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node(
+                "Set manually.",
+                ix,
+                ny + 4.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
         y += health_h.max(card_h) + 24.0;
         // The rollout calendar (React renders it only when stages carry tasks).
@@ -5139,47 +8021,144 @@ impl AppInteractions {
         cy += 41.0;
         const ROW_H: f64 = 52.0;
         if plan.attention.is_empty() {
-            Self::admin_centered_paragraph(&mut body, "Nothing overdue or blocked.", x, cy + 32.0, w, 14.0, COLOR_MUTED, 400);
+            Self::admin_centered_paragraph(
+                &mut body,
+                "Nothing overdue or blocked.",
+                x,
+                cy + 32.0,
+                w,
+                14.0,
+                COLOR_MUTED,
+                400,
+            );
             cy += 84.0;
         }
         for task in &plan.attention {
             if self.admin_row_visible(cy, ROW_H) {
                 let text_y = cy + center_text(ROW_H, 14.0);
-                body.push(text_node_weighted(&task.title, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                body.push(text_node_weighted(
+                    &task.title,
+                    columns[0].x + 8.0,
+                    text_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    500,
+                ));
                 if task.blocked {
                     let tw = self.measure_width_at(&task.title, 14.0);
-                    self.admin_badge(&mut body, "Blocked", columns[0].x + 8.0 + tw + 8.0, cy + (ROW_H - 22.0) / 2.0, BadgeVariant::Warning, z_admin(3));
+                    self.admin_badge(
+                        &mut body,
+                        "Blocked",
+                        columns[0].x + 8.0 + tw + 8.0,
+                        cy + (ROW_H - 22.0) / 2.0,
+                        BadgeVariant::Warning,
+                        z_admin(3),
+                    );
                 }
                 match &task.owner {
                     Some((name, email)) => {
-                        Self::admin_avatar(&mut body, columns[1].x + 20.0, cy + ROW_H / 2.0, 12.0, name.as_deref(), email, z_admin(3));
+                        Self::admin_avatar(
+                            &mut body,
+                            columns[1].x + 20.0,
+                            cy + ROW_H / 2.0,
+                            12.0,
+                            name.as_deref(),
+                            email,
+                            z_admin(3),
+                        );
                         let display = name.clone().unwrap_or_else(|| email.clone());
-                        body.push(text_node(&display, columns[1].x + 40.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[1].w - 48.0)));
+                        body.push(text_node(
+                            &display,
+                            columns[1].x + 40.0,
+                            text_y,
+                            14.0,
+                            COLOR_TEXT,
+                            z_admin(3),
+                            Some(columns[1].w - 48.0),
+                        ));
                     }
                     None => {
                         let fallback = task.owner_fallback.clone().unwrap_or_default();
-                        self.admin_cell(&mut body, &columns[1], &fallback, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                        self.admin_cell(
+                            &mut body,
+                            &columns[1],
+                            &fallback,
+                            text_y,
+                            14.0,
+                            COLOR_MUTED,
+                            z_admin(3),
+                        );
                     }
                 }
                 match &task.due_date {
                     Some(due) => {
                         let label = format_day(due);
                         if task.overdue {
-                            Self::admin_icon_slot(&mut body, columns[2].x + 14.0, cy + ROW_H / 2.0, 6.0, z_admin(3));
-                            body.push(text_node_weighted(&label, columns[2].x + 28.0, text_y, 14.0, COLOR_DESTRUCTIVE, z_admin(3), None, 500));
+                            Self::admin_icon_slot(
+                                &mut body,
+                                columns[2].x + 14.0,
+                                cy + ROW_H / 2.0,
+                                6.0,
+                                z_admin(3),
+                            );
+                            body.push(text_node_weighted(
+                                &label,
+                                columns[2].x + 28.0,
+                                text_y,
+                                14.0,
+                                COLOR_DESTRUCTIVE,
+                                z_admin(3),
+                                None,
+                                500,
+                            ));
                         } else {
-                            self.admin_cell(&mut body, &columns[2], &label, text_y, 14.0, COLOR_TEXT, z_admin(3));
+                            self.admin_cell(
+                                &mut body,
+                                &columns[2],
+                                &label,
+                                text_y,
+                                14.0,
+                                COLOR_TEXT,
+                                z_admin(3),
+                            );
                         }
                     }
-                    None => self.admin_cell(&mut body, &columns[2], "—", text_y, 14.0, COLOR_MUTED, z_admin(3)),
+                    None => self.admin_cell(
+                        &mut body,
+                        &columns[2],
+                        "—",
+                        text_y,
+                        14.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                    ),
                 }
-                self.admin_badge(&mut body, &task.stage, columns[3].x + 8.0, cy + (ROW_H - 22.0) / 2.0, BadgeVariant::Outline, z_admin(3));
+                self.admin_badge(
+                    &mut body,
+                    &task.stage,
+                    columns[3].x + 8.0,
+                    cy + (ROW_H - 22.0) / 2.0,
+                    BadgeVariant::Outline,
+                    z_admin(3),
+                );
                 Self::admin_row_rule(&mut body, &columns, cy + ROW_H, z_admin(3));
             }
             cy += ROW_H;
         }
         cy += 10.0;
-        nodes.push(rounded(x, top, w, cy - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            cy - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         y = cy + 24.0;
         // Stages + Wins (lg:grid-cols-2).
@@ -5196,12 +8175,40 @@ impl AppInteractions {
             top,
         );
         for (label, done, total) in &plan.stages {
-            stages_body.push(text_node(label, x + 12.0, sy, 14.0, COLOR_TEXT, z_admin(3), None));
+            stages_body.push(text_node(
+                label,
+                x + 12.0,
+                sy,
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                None,
+            ));
             let count = format!("{done} / {total}");
             let cw = self.measure_width_at(&count, 14.0);
-            stages_body.push(text_node(&count, x + half - 12.0 - cw, sy, 14.0, COLOR_MUTED, z_admin(3), None));
-            let percent = if *total == 0 { 0.0 } else { *done as f64 / *total as f64 * 100.0 };
-            Self::admin_progress(&mut stages_body, x + 12.0, sy + 26.0, half - 24.0, 6.0, percent, z_admin(3));
+            stages_body.push(text_node(
+                &count,
+                x + half - 12.0 - cw,
+                sy,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            let percent = if *total == 0 {
+                0.0
+            } else {
+                *done as f64 / *total as f64 * 100.0
+            };
+            Self::admin_progress(
+                &mut stages_body,
+                x + 12.0,
+                sy + 26.0,
+                half - 24.0,
+                6.0,
+                percent,
+                z_admin(3),
+            );
             sy += 44.0;
         }
         let mut wins_body: Vec<SceneNode> = Vec::new();
@@ -5242,8 +8249,25 @@ impl AppInteractions {
             .enumerate()
             {
                 let gx = wx + 12.0 + (third + 12.0) * index as f64;
-                wins_body.push(text_node_weighted(value, gx, wy, 20.0, COLOR_TEXT, z_admin(3), None, 600));
-                wins_body.push(text_node(caption, gx, wy + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(third)));
+                wins_body.push(text_node_weighted(
+                    value,
+                    gx,
+                    wy,
+                    20.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    600,
+                ));
+                wins_body.push(text_node(
+                    caption,
+                    gx,
+                    wy + 30.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    Some(third),
+                ));
             }
             wy += 60.0;
             wins_body.push(SceneNode::Rect {
@@ -5257,9 +8281,26 @@ impl AppInteractions {
             wy += 12.0;
             for (person, summary, scale) in plan.win_items.iter().take(3) {
                 let mut lx = wx + 12.0;
-                wins_body.push(text_node_weighted(person, lx, wy, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                wins_body.push(text_node_weighted(
+                    person,
+                    lx,
+                    wy,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    500,
+                ));
                 lx += self.measure_width_at(person, 14.0) + 5.0;
-                wins_body.push(text_node(summary, lx, wy, 14.0, COLOR_MUTED, z_admin(3), None));
+                wins_body.push(text_node(
+                    summary,
+                    lx,
+                    wy,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 lx += self.measure_width_at(summary, 14.0) + 5.0;
                 if let Some(hours) = scale {
                     wins_body.push(text_node(
@@ -5276,8 +8317,28 @@ impl AppInteractions {
             }
         }
         let pair_bottom = sy.max(wy) + 10.0;
-        nodes.push(rounded(x, top, half, pair_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
-        nodes.push(rounded(wx, top, half, pair_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            half,
+            pair_bottom - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
+        nodes.push(rounded(
+            wx,
+            top,
+            half,
+            pair_bottom - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(stages_body);
         nodes.extend(wins_body);
         y = pair_bottom + 24.0;
@@ -5299,18 +8360,49 @@ impl AppInteractions {
             } else {
                 "Every cohort has a champion, a backup and a recent session."
             };
-            body.push(text_node(copy, x + 12.0, cy + 16.0, 14.0, COLOR_MUTED, z_admin(3), None));
+            body.push(text_node(
+                copy,
+                x + 12.0,
+                cy + 16.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
             cy += 56.0;
         } else {
-            let columns = admin_columns(x, w, &[("Cohort", Some(320.0), false), ("What needs attention", None, false)]);
+            let columns = admin_columns(
+                x,
+                w,
+                &[
+                    ("Cohort", Some(320.0), false),
+                    ("What needs attention", None, false),
+                ],
+            );
             self.admin_table_header(&mut body, &columns, cy, z_admin(3));
             cy += 41.0;
             for (name, risks) in &plan.cohorts_at_risk {
                 if self.admin_row_visible(cy, ROW_H) {
-                    body.push(text_node_weighted(name, columns[0].x + 8.0, cy + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    body.push(text_node_weighted(
+                        name,
+                        columns[0].x + 8.0,
+                        cy + center_text(ROW_H, 14.0),
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        None,
+                        500,
+                    ));
                     let mut bx = columns[1].x + 8.0;
                     for risk in risks {
-                        bx += self.admin_badge(&mut body, risk, bx, cy + (ROW_H - 22.0) / 2.0, BadgeVariant::Outline, z_admin(3)) + 6.0;
+                        bx += self.admin_badge(
+                            &mut body,
+                            risk,
+                            bx,
+                            cy + (ROW_H - 22.0) / 2.0,
+                            BadgeVariant::Outline,
+                            z_admin(3),
+                        ) + 6.0;
                     }
                     Self::admin_row_rule(&mut body, &columns, cy + ROW_H, z_admin(3));
                 }
@@ -5318,25 +8410,59 @@ impl AppInteractions {
             }
         }
         cy += 10.0;
-        nodes.push(rounded(x, top, w, cy - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            cy - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         y = cy + 24.0;
         // The status report hand-off.
         let label = "Export a status report";
         let bw = self.admin_button_width(label) + 20.0;
         self.admin_button(nodes, label, x + w - bw, y, false, z_admin(3));
-        nodes.push(text_node("→", x + w - 24.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
+        nodes.push(text_node(
+            "→",
+            x + w - 24.0,
+            y + center_text(32.0, 13.0),
+            13.0,
+            COLOR_TEXT,
+            z_admin(4),
+            None,
+        ));
         y + 32.0
     }
 
     /// The rollout calendar (ImplementationCalendarChart): the stage rows'
     /// tracks and bars, the month ticks, the today/target rules, and the
     /// legend. Returns the card's bottom.
-    fn admin_rollout_timeline(&mut self, nodes: &mut Vec<SceneNode>, plan: &ImplementationPlan, x: f64, w: f64, top: f64) -> f64 {
+    fn admin_rollout_timeline(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        plan: &ImplementationPlan,
+        x: f64,
+        w: f64,
+        top: f64,
+    ) -> f64 {
         let ix = x + ADMIN_UI_CARD_INSET;
         let iw = w - ADMIN_UI_CARD_INSET * 2.0;
         let mut body: Vec<SceneNode> = Vec::new();
-        body.push(text_node_weighted("Rollout timeline", ix, top + 16.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+        body.push(text_node_weighted(
+            "Rollout timeline",
+            ix,
+            top + 16.0,
+            16.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            600,
+        ));
         body.push(text_node(
             "Stages follow dated plan work. Sessions land on Enablement; wins on Value.",
             ix,
@@ -5353,8 +8479,26 @@ impl AppInteractions {
         let mut ry = top + 76.0;
         let rows_top = ry;
         for row in &plan.timeline {
-            body.push(text_node(&row.label, ix, ry + center_text(28.0, 14.0), 14.0, COLOR_TEXT, z_admin(3), Some(LABEL_W - 12.0)));
-            body.push(rounded(track_x, ry + 4.0, track_w, 20.0, 3.0, Rgba(238, 238, 233, 140), Rgba::TRANSPARENT, 0.0, z_admin(3)));
+            body.push(text_node(
+                &row.label,
+                ix,
+                ry + center_text(28.0, 14.0),
+                14.0,
+                COLOR_TEXT,
+                z_admin(3),
+                Some(LABEL_W - 12.0),
+            ));
+            body.push(rounded(
+                track_x,
+                ry + 4.0,
+                track_w,
+                20.0,
+                3.0,
+                Rgba(238, 238, 233, 140),
+                Rgba::TRANSPARENT,
+                0.0,
+                z_admin(3),
+            ));
             let (surface, fill) = match row.tone.as_str() {
                 "success" => (Rgba(22, 120, 72, 38), Rgba(22, 120, 72, 128)),
                 "danger" => (Rgba(220, 38, 38, 38), Rgba(220, 38, 38, 102)),
@@ -5362,10 +8506,38 @@ impl AppInteractions {
             };
             let bx = track_x + track_w * row.left / 100.0;
             let bw = track_w * row.width / 100.0;
-            body.push(rounded(bx, ry + 4.0, bw, 20.0, 3.0, surface, Rgba::TRANSPARENT, 0.0, z_admin(4)));
-            body.push(rounded(bx, ry + 4.0, bw * (row.fill / 100.0).clamp(0.0, 1.0), 20.0, 3.0, fill, Rgba::TRANSPARENT, 0.0, z_admin(5)));
+            body.push(rounded(
+                bx,
+                ry + 4.0,
+                bw,
+                20.0,
+                3.0,
+                surface,
+                Rgba::TRANSPARENT,
+                0.0,
+                z_admin(4),
+            ));
+            body.push(rounded(
+                bx,
+                ry + 4.0,
+                bw * (row.fill / 100.0).clamp(0.0, 1.0),
+                20.0,
+                3.0,
+                fill,
+                Rgba::TRANSPARENT,
+                0.0,
+                z_admin(5),
+            ));
             let ew = self.measure_width_at(&row.end, 12.0);
-            body.push(text_node(&row.end, ix + iw - ew, ry + center_text(28.0, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+            body.push(text_node(
+                &row.end,
+                ix + iw - ew,
+                ry + center_text(28.0, 12.0),
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
             ry += 28.0 + 8.0;
         }
         let rows_bottom = ry - 8.0;
@@ -5401,10 +8573,27 @@ impl AppInteractions {
         let axis_y = rows_bottom + 12.0;
         for (label, fraction) in &plan.ticks {
             let lw = self.measure_width_at(label, 12.0);
-            body.push(text_node(label, track_x + track_w * fraction - lw / 2.0, axis_y, 12.0, COLOR_MUTED, z_admin(3), None));
+            body.push(text_node(
+                label,
+                track_x + track_w * fraction - lw / 2.0,
+                axis_y,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
         }
         let today_w = self.measure_width_at("Today", 11.0);
-        body.push(text_node_weighted("Today", today_x - today_w / 2.0, axis_y + 14.0, 11.0, COLOR_TEXT, z_admin(3), None, 500));
+        body.push(text_node_weighted(
+            "Today",
+            today_x - today_w / 2.0,
+            axis_y + 14.0,
+            11.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            500,
+        ));
         let legend_y = axis_y + 28.0 + 12.0;
         body.push(SceneNode::Rect {
             x: ix,
@@ -5430,11 +8619,29 @@ impl AppInteractions {
                 stroke_align: StrokeAlign::Inside,
                 z_index: z_admin(3),
             });
-            body.push(text_node(label, lx + 14.0, legend_y + 12.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            body.push(text_node(
+                label,
+                lx + 14.0,
+                legend_y + 12.0,
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
             lx += 14.0 + self.measure_width_at(label, 12.0) + 16.0;
         }
         let bottom = legend_y + 12.0 + 16.0 + 16.0;
-        nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            bottom - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         bottom
     }
@@ -5451,10 +8658,30 @@ const OUTCOMES_QUARTER_WEEKS: i64 = 13;
 fn level_info(level: &str) -> Option<(usize, &'static str, &'static str, Option<&'static str>)> {
     Some(match level {
         "active" => (0, "Active", "Asks questions over project files", None),
-        "results" => (1, "Gets results", "Gets markups, findings or documents out", Some("of active people get results")),
-        "reuse" => (2, "Reuse", "Runs a workflow again, not from scratch", Some("of those reuse a workflow")),
-        "build" => (3, "Build", "Writes workflows they rely on", Some("of those build their own")),
-        "spread" => (4, "Spread", "Builds workflows colleagues run", Some("of those have a workflow colleagues run")),
+        "results" => (
+            1,
+            "Gets results",
+            "Gets markups, findings or documents out",
+            Some("of active people get results"),
+        ),
+        "reuse" => (
+            2,
+            "Reuse",
+            "Runs a workflow again, not from scratch",
+            Some("of those reuse a workflow"),
+        ),
+        "build" => (
+            3,
+            "Build",
+            "Writes workflows they rely on",
+            Some("of those build their own"),
+        ),
+        "spread" => (
+            4,
+            "Spread",
+            "Builds workflows colleagues run",
+            Some("of those have a workflow colleagues run"),
+        ),
         _ => return None,
     })
 }
@@ -5490,7 +8717,10 @@ fn change_points(current: f64, previous: f64) -> Option<(String, bool)> {
     if rounded == 0 {
         return None;
     }
-    Some((format!("{rounded} {}", if rounded == 1 { "pt" } else { "pts" }), change > 0.0))
+    Some((
+        format!("{rounded} {}", if rounded == 1 { "pt" } else { "pts" }),
+        change > 0.0,
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -5505,17 +8735,25 @@ struct OutcomesProjectRow {
     days_since_active: Option<i64>,
 }
 
+/// One MetricExplorer headline tab: the label, the figure, the Change
+/// (text, up), and the comparison period.
+type HeadlineTab = (String, String, Option<(String, bool)>, String);
+
+/// One Top workflows row: the name, the creator (name, email), the runs,
+/// and the people who ran it.
+type TopWorkflowRow = (String, Option<(Option<String>, String)>, i64, i64);
+
 #[derive(Clone, Debug)]
 struct OutcomesPage {
     period: (i64, i64),
-    headlines: Vec<(String, String, Option<(String, bool)>, String)>,
+    headlines: Vec<HeadlineTab>,
     chart_title: Option<String>,
     active: i64,
     /// The ladder's rungs, lowest first: (level, reached, arrived).
     levels: Vec<(String, i64, i64)>,
     moved_up: i64,
     results_mix: (i64, i64, i64),
-    top_workflows: Vec<(String, Option<(Option<String>, String)>, i64, i64)>,
+    top_workflows: Vec<TopWorkflowRow>,
     projects_current: i64,
     projects_total: i64,
     project_rows: Vec<OutcomesProjectRow>,
@@ -5556,7 +8794,12 @@ fn parse_outcomes_page(json: &str) -> Result<OutcomesPage, String> {
             .flatten()
             .filter_map(|tab| {
                 let change = str_field(tab, "change").map(|change| (change, bool_field(tab, "up")));
-                Some((str_field(tab, "label")?, str_field(tab, "value")?, change, str_field(tab, "period").unwrap_or_default()))
+                Some((
+                    str_field(tab, "label")?,
+                    str_field(tab, "value")?,
+                    change,
+                    str_field(tab, "period").unwrap_or_default(),
+                ))
             })
             .collect(),
         chart_title: str_field(&Value::Object(object.clone()), "chartTitle"),
@@ -5566,22 +8809,36 @@ fn parse_outcomes_page(json: &str) -> Result<OutcomesPage, String> {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|entry| Some((str_field(entry, "level")?, int(entry, "reached"), int(entry, "arrived"))))
+            .filter_map(|entry| {
+                Some((
+                    str_field(entry, "level")?,
+                    int(entry, "reached"),
+                    int(entry, "arrived"),
+                ))
+            })
             .filter(|(level, _, _)| level_info(level).is_some())
             .collect(),
         moved_up: int(maturity, "movedUp"),
-        results_mix: (int(&mix, "reviewed"), int(&mix, "created"), int(&mix, "both")),
+        results_mix: (
+            int(&mix, "reviewed"),
+            int(&mix, "created"),
+            int(&mix, "both"),
+        ),
         top_workflows: overview
             .get("topWorkflows")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|entry| {
-                let name = entry.get("workflow").and_then(|workflow| str_field(workflow, "name"))?;
+                let name = entry
+                    .get("workflow")
+                    .and_then(|workflow| str_field(workflow, "name"))?;
                 let creator = entry
                     .get("creator")
                     .filter(|creator| creator.is_object())
-                    .and_then(|creator| Some((str_field(creator, "name"), str_field(creator, "email")?)));
+                    .and_then(|creator| {
+                        Some((str_field(creator, "name"), str_field(creator, "email")?))
+                    });
                 Some((name, creator, int(entry, "runs"), int(entry, "people")))
             })
             .collect(),
@@ -5598,7 +8855,11 @@ fn parse_outcomes_page(json: &str) -> Result<OutcomesPage, String> {
                 let members = int(row, "members");
                 let detail = [
                     str_field(project, "number"),
-                    Some(format!("{} {}", grouped(members), if members == 1 { "member" } else { "members" })),
+                    Some(format!(
+                        "{} {}",
+                        grouped(members),
+                        if members == 1 { "member" } else { "members" }
+                    )),
                 ]
                 .into_iter()
                 .flatten()
@@ -5610,7 +8871,12 @@ fn parse_outcomes_page(json: &str) -> Result<OutcomesPage, String> {
                     share: row
                         .get("activity")
                         .filter(|activity| activity.is_object())
-                        .map(|activity| (num_field(activity, "share").unwrap_or(0.0), num_field(activity, "previousShare").unwrap_or(0.0))),
+                        .map(|activity| {
+                            (
+                                num_field(activity, "share").unwrap_or(0.0),
+                                num_field(activity, "previousShare").unwrap_or(0.0),
+                            )
+                        }),
                     runs: int(row, "runs"),
                     runs_by_week: row
                         .get("runsByWeek")
@@ -5618,9 +8884,16 @@ fn parse_outcomes_page(json: &str) -> Result<OutcomesPage, String> {
                         .map(|weeks| weeks.iter().filter_map(Value::as_f64).collect())
                         .unwrap_or_default(),
                     deliverables: int(row, "deliverables"),
-                    main_workflow: row.get("mainWorkflow").filter(|main| main.is_object()).and_then(|main| {
-                        Some((main.get("workflow").and_then(|workflow| str_field(workflow, "name"))?, int(main, "others")))
-                    }),
+                    main_workflow: row
+                        .get("mainWorkflow")
+                        .filter(|main| main.is_object())
+                        .and_then(|main| {
+                            Some((
+                                main.get("workflow")
+                                    .and_then(|workflow| str_field(workflow, "name"))?,
+                                int(main, "others"),
+                            ))
+                        }),
                     days_since_active: row.get("daysSinceActive").and_then(Value::as_i64),
                 })
             })
@@ -5631,7 +8904,10 @@ fn parse_outcomes_page(json: &str) -> Result<OutcomesPage, String> {
 impl AppInteractions {
     /// Admin data lanes: the portable core behind `apply_admin_outcomes_data`.
     /// Returns the project rows.
-    pub(super) fn apply_admin_outcomes_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+    pub(super) fn apply_admin_outcomes_data_core(
+        &mut self,
+        page_json: &str,
+    ) -> Result<u32, String> {
         let parsed = parse_outcomes_page(page_json)?;
         let count = parsed.project_rows.len() as u32;
         self.admin_pages.outcomes = Some(parsed);
@@ -5641,12 +8917,42 @@ impl AppInteractions {
 
     /// A SectionCard's header: the text-sm title + info slot, the optional
     /// xs description. Returns the content's top.
-    fn admin_section_card_header(&mut self, nodes: &mut Vec<SceneNode>, title: &str, description: Option<&str>, x: f64, top: f64) -> f64 {
-        nodes.push(text_node_weighted(title, x + 20.0, top + 16.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
-        Self::admin_icon_slot(nodes, x + 20.0 + self.measure_width_at(title, 14.0) + 12.0, top + 26.0, 5.0, z_admin(3));
+    fn admin_section_card_header(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        title: &str,
+        description: Option<&str>,
+        x: f64,
+        top: f64,
+    ) -> f64 {
+        nodes.push(text_node_weighted(
+            title,
+            x + 20.0,
+            top + 16.0,
+            14.0,
+            COLOR_TEXT,
+            z_admin(3),
+            None,
+            500,
+        ));
+        Self::admin_icon_slot(
+            nodes,
+            x + 20.0 + self.measure_width_at(title, 14.0) + 12.0,
+            top + 26.0,
+            5.0,
+            z_admin(3),
+        );
         match description {
             Some(description) => {
-                nodes.push(text_node(description, x + 20.0, top + 38.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    description,
+                    x + 20.0,
+                    top + 38.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 top + 16.0 + 40.0 + 12.0
             }
             None => top + 16.0 + 20.0 + 12.0,
@@ -5668,24 +8974,52 @@ impl AppInteractions {
         let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
         let mut y = ADMIN_CARDS_TOP;
         // The tabs row: Overview / Next steps, the period, Search.
-        self.admin_tabs(&mut nodes, &["Overview", "Next steps"], Some(0), x, y, z_admin(3));
+        self.admin_tabs(
+            &mut nodes,
+            &["Overview", "Next steps"],
+            Some(0),
+            x,
+            y,
+            z_admin(3),
+        );
         let search_w = self.admin_button_width("Search") + 20.0;
         let search_x = x + w - search_w;
         self.admin_button(&mut nodes, "Search", search_x, y + 2.0, false, z_admin(3));
         let suffix = "· vs the 13 weeks before";
         let suffix_w = self.measure_width_at(suffix, 12.0);
         let suffix_x = search_x - 12.0 - suffix_w;
-        nodes.push(text_node(suffix, suffix_x, y + center_text(36.0, 12.0), 12.0, Rgba(163, 163, 154, 178), z_admin(3), None));
-        let range = format!("{} – {}", month_day(page.period.0), month_day(page.period.1));
+        nodes.push(text_node(
+            suffix,
+            suffix_x,
+            y + center_text(36.0, 12.0),
+            12.0,
+            Rgba(163, 163, 154, 178),
+            z_admin(3),
+            None,
+        ));
+        let range = format!(
+            "{} – {}",
+            month_day(page.period.0),
+            month_day(page.period.1)
+        );
         let range_w = self.measure_width_at(&range, 12.0);
-        nodes.push(text_node(&range, suffix_x - 4.0 - range_w, y + center_text(36.0, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node(
+            &range,
+            suffix_x - 4.0 - range_w,
+            y + center_text(36.0, 12.0),
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         y += 36.0 + 20.0;
         // MetricExplorer's headline tabs (the scanned figures) and the chart
         // title.
         if !page.headlines.is_empty() {
             let top = y;
             let tab_w = w / 4.0;
-            for (index, (label, value, change, period)) in page.headlines.iter().take(4).enumerate() {
+            for (index, (label, value, change, period)) in page.headlines.iter().take(4).enumerate()
+            {
                 let tx = x + tab_w * index as f64;
                 if index == 0 {
                     nodes.push(SceneNode::Rect {
@@ -5705,14 +9039,53 @@ impl AppInteractions {
                         z_index: z_admin(4),
                     });
                 }
-                nodes.push(text_node_weighted(label, tx + 20.0, top + 16.0, 12.0, if index == 0 { COLOR_TEXT } else { COLOR_MUTED }, z_admin(4), None, 500));
-                nodes.push(text_node_weighted(value, tx + 20.0, top + 36.0, 24.0, COLOR_TEXT, z_admin(4), None, 600));
+                nodes.push(text_node_weighted(
+                    label,
+                    tx + 20.0,
+                    top + 16.0,
+                    12.0,
+                    if index == 0 { COLOR_TEXT } else { COLOR_MUTED },
+                    z_admin(4),
+                    None,
+                    500,
+                ));
+                nodes.push(text_node_weighted(
+                    value,
+                    tx + 20.0,
+                    top + 36.0,
+                    24.0,
+                    COLOR_TEXT,
+                    z_admin(4),
+                    None,
+                    600,
+                ));
                 if let Some((text, up)) = change {
-                    let color = if *up { ADMIN_COLOR_SUCCESS } else { COLOR_MUTED };
+                    let color = if *up {
+                        ADMIN_COLOR_SUCCESS
+                    } else {
+                        COLOR_MUTED
+                    };
                     Self::admin_icon_slot(&mut nodes, tx + 25.0, top + 79.0, 4.0, z_admin(4));
-                    nodes.push(text_node_weighted(text, tx + 34.0, top + 71.0, 12.0, color, z_admin(4), None, 500));
+                    nodes.push(text_node_weighted(
+                        text,
+                        tx + 34.0,
+                        top + 71.0,
+                        12.0,
+                        color,
+                        z_admin(4),
+                        None,
+                        500,
+                    ));
                     let cw = self.measure_width_at(text, 12.0);
-                    nodes.push(text_node(period, tx + 38.0 + cw, top + 71.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                    nodes.push(text_node(
+                        period,
+                        tx + 38.0 + cw,
+                        top + 71.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z_admin(4),
+                        None,
+                    ));
                 }
             }
             nodes.push(SceneNode::Rect {
@@ -5725,10 +9098,28 @@ impl AppInteractions {
             });
             let mut bottom = top + 96.0;
             if let Some(title) = &page.chart_title {
-                nodes.push(text_node(title, x + 20.0, bottom + 20.0, 14.0, COLOR_MUTED, z_admin(3), None));
+                nodes.push(text_node(
+                    title,
+                    x + 20.0,
+                    bottom + 20.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 bottom += 20.0 + 20.0 + 20.0;
             }
-            nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+            nodes.push(rounded(
+                x,
+                top,
+                w,
+                bottom - top,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z_admin(2),
+            ));
             y = bottom + 24.0;
         }
         // The maturity ladder + the top workflows (the 2:1 grid).
@@ -5737,9 +9128,20 @@ impl AppInteractions {
         let top = y;
         let mut ladder: Vec<SceneNode> = Vec::new();
         let mut ly = self.admin_section_card_header(&mut ladder, "AI maturity", None, x, top);
-        let moved = format!("{} moved up in {OUTCOMES_QUARTER_WEEKS} weeks", grouped(page.moved_up));
+        let moved = format!(
+            "{} moved up in {OUTCOMES_QUARTER_WEEKS} weeks",
+            grouped(page.moved_up)
+        );
         let moved_w = self.measure_width_at(&moved, 12.0);
-        ladder.push(text_node(&moved, x + ladder_w - 20.0 - moved_w, top + 18.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        ladder.push(text_node(
+            &moved,
+            x + ladder_w - 20.0 - moved_w,
+            top + 18.0,
+            12.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         if page.active == 0 {
             ladder.push(text_node(
                 &format!("Nobody was active in the last {OUTCOMES_WEEKS} weeks."),
@@ -5760,24 +9162,71 @@ impl AppInteractions {
                     continue;
                 };
                 let share = *reached as f64 / page.active as f64;
-                ladder.push(text_node(&format!("{step}"), x + 20.0, ly + 6.0, 12.0, COLOR_MUTED, z_admin(3), None));
-                ladder.push(text_node_weighted(name, x + 34.0, ly + 4.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
-                ladder.push(text_node(description, x + 20.0, ly + 24.0, 12.0, COLOR_MUTED, z_admin(3), Some(240.0)));
+                ladder.push(text_node(
+                    &format!("{step}"),
+                    x + 20.0,
+                    ly + 6.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
+                ladder.push(text_node_weighted(
+                    name,
+                    x + 34.0,
+                    ly + 4.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    500,
+                ));
+                ladder.push(text_node(
+                    description,
+                    x + 20.0,
+                    ly + 24.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    Some(240.0),
+                ));
                 // The bar (the results level splits by its mix).
-                ladder.push(rounded(track_x, ly + 14.0, track_w, 20.0, 3.0, Rgba(238, 238, 233, 128), Rgba::TRANSPARENT, 0.0, z_admin(3)));
+                ladder.push(rounded(
+                    track_x,
+                    ly + 14.0,
+                    track_w,
+                    20.0,
+                    3.0,
+                    Rgba(238, 238, 233, 128),
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z_admin(3),
+                ));
                 let bar_w = (track_w * share).max(2.0);
                 let mut segments: Vec<(Option<&str>, i64, Rgba)> = Vec::new();
                 if level == "results" {
                     let (reviewed, created, both) = page.results_mix;
-                    for (label, people, alpha) in [("Reviewed", reviewed, 255u8), ("Created", created, 178), ("Both", both, 115)] {
+                    for (label, people, alpha) in [
+                        ("Reviewed", reviewed, 255u8),
+                        ("Created", created, 178),
+                        ("Both", both, 115),
+                    ] {
                         if people > 0 {
-                            segments.push((Some(label), people, Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, alpha)));
+                            segments.push((
+                                Some(label),
+                                people,
+                                Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, alpha),
+                            ));
                         }
                     }
                 }
                 let named: i64 = segments.iter().map(|(_, people, _)| *people).sum();
                 if *reached - named > 0 {
-                    segments.push((None, *reached - named, Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 64)));
+                    segments.push((
+                        None,
+                        *reached - named,
+                        Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 64),
+                    ));
                 }
                 let mut sx = track_x;
                 for (label, people, color) in &segments {
@@ -5793,7 +9242,15 @@ impl AppInteractions {
                     if label.is_some() {
                         let count = grouped(*people);
                         if seg_w >= self.measure_width_at(&count, 10.0) + 8.0 {
-                            ladder.push(text_node(&count, sx + 4.0, ly + 16.0, 10.0, COLOR_WHITE, z_admin(5), None));
+                            ladder.push(text_node(
+                                &count,
+                                sx + 4.0,
+                                ly + 16.0,
+                                10.0,
+                                COLOR_WHITE,
+                                z_admin(5),
+                                None,
+                            ));
                         }
                     }
                     sx += seg_w;
@@ -5812,7 +9269,16 @@ impl AppInteractions {
                 let rx = x + ladder_w - 20.0;
                 let count = grouped(*reached);
                 let cw = self.measure_width_at(&count, 14.0);
-                ladder.push(text_node_weighted(&count, rx - cw, ly + 4.0, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+                ladder.push(text_node_weighted(
+                    &count,
+                    rx - cw,
+                    ly + 4.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    None,
+                    600,
+                ));
                 let caption = if step == 0 {
                     "everyone active".to_string()
                 } else if step == 4 {
@@ -5821,20 +9287,56 @@ impl AppInteractions {
                     format!("{} or higher", format_percent(share))
                 };
                 let capw = self.measure_width_at(&caption, 12.0);
-                ladder.push(text_node(&caption, rx - capw, ly + 24.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                ladder.push(text_node(
+                    &caption,
+                    rx - capw,
+                    ly + 24.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
                 let mut legend_y = ly + 48.0;
                 if level == "results" && segments.iter().any(|(label, _, _)| label.is_some()) {
                     let mut lx = x + 20.0;
-                    for (label, _, color) in segments.iter().filter(|(label, _, _)| label.is_some()) {
-                        ladder.push(rounded(lx, legend_y + 2.0, 8.0, 8.0, 2.0, *color, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+                    for (label, _, color) in segments.iter().filter(|(label, _, _)| label.is_some())
+                    {
+                        ladder.push(rounded(
+                            lx,
+                            legend_y + 2.0,
+                            8.0,
+                            8.0,
+                            2.0,
+                            *color,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            z_admin(3),
+                        ));
                         let label = label.unwrap_or("");
-                        ladder.push(text_node(label, lx + 12.0, legend_y - 1.0, 10.0, COLOR_MUTED, z_admin(3), None));
+                        ladder.push(text_node(
+                            label,
+                            lx + 12.0,
+                            legend_y - 1.0,
+                            10.0,
+                            COLOR_MUTED,
+                            z_admin(3),
+                            None,
+                        ));
                         lx += 12.0 + self.measure_width_at(label, 10.0) + 10.0;
                     }
                     legend_y += 14.0;
                 }
-                if let (Some(climb), Some((_, below, _))) = (climb, index.checked_sub(1).and_then(|below| page.levels.get(below))) {
-                    let ratio = if *below > 0 { *reached as f64 / *below as f64 } else { 0.0 };
+                if let (Some(climb), Some((_, below, _))) = (
+                    climb,
+                    index
+                        .checked_sub(1)
+                        .and_then(|below| page.levels.get(below)),
+                ) {
+                    let ratio = if *below > 0 {
+                        *reached as f64 / *below as f64
+                    } else {
+                        0.0
+                    };
                     ladder.push(text_node(
                         &format!("↑ {} {climb}", format_percent(ratio)),
                         track_x,
@@ -5852,17 +9354,57 @@ impl AppInteractions {
         let mut workflows: Vec<SceneNode> = Vec::new();
         let wx = x + ladder_w + 24.0;
         let mut wy = self.admin_section_card_header(&mut workflows, "Top workflows", None, wx, top);
-        let max_runs = page.top_workflows.iter().map(|(_, _, runs, _)| *runs).max().unwrap_or(1).max(1);
+        let max_runs = page
+            .top_workflows
+            .iter()
+            .map(|(_, _, runs, _)| *runs)
+            .max()
+            .unwrap_or(1)
+            .max(1);
         let right = wx + third - 20.0;
         let runs_w = self.measure_width_at("Runs", 10.0);
-        workflows.push(text_node("Runs", right - 10.0 - runs_w, wy, 10.0, COLOR_MUTED, z_admin(3), None));
-        workflows.push(text_node("People", right - 48.0 - 12.0 - self.measure_width_at("People", 10.0), wy, 10.0, COLOR_MUTED, z_admin(3), None));
+        workflows.push(text_node(
+            "Runs",
+            right - 10.0 - runs_w,
+            wy,
+            10.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        workflows.push(text_node(
+            "People",
+            right - 48.0 - 12.0 - self.measure_width_at("People", 10.0),
+            wy,
+            10.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
         wy += 20.0;
         for (name, creator, runs, people) in &page.top_workflows {
             let row_w = third - 40.0;
-            workflows.push(rounded(wx + 20.0, wy, row_w * *runs as f64 / max_runs as f64, 32.0, 6.0, Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 26), Rgba::TRANSPARENT, 0.0, z_admin(3)));
+            workflows.push(rounded(
+                wx + 20.0,
+                wy,
+                row_w * *runs as f64 / max_runs as f64,
+                32.0,
+                6.0,
+                Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 26),
+                Rgba::TRANSPARENT,
+                0.0,
+                z_admin(3),
+            ));
             match creator {
-                Some((creator_name, email)) => Self::admin_avatar(&mut workflows, wx + 40.0, wy + 16.0, 10.0, creator_name.as_deref(), email, z_admin(4)),
+                Some((creator_name, email)) => Self::admin_avatar(
+                    &mut workflows,
+                    wx + 40.0,
+                    wy + 16.0,
+                    10.0,
+                    creator_name.as_deref(),
+                    email,
+                    z_admin(4),
+                ),
                 None => {
                     workflows.push(SceneNode::Circle {
                         cx: wx + 40.0,
@@ -5877,18 +9419,63 @@ impl AppInteractions {
                     Self::admin_icon_slot(&mut workflows, wx + 40.0, wy + 16.0, 4.0, z_admin(5));
                 }
             }
-            workflows.push(text_node(name, wx + 62.0, wy + center_text(32.0, 14.0), 14.0, COLOR_TEXT, z_admin(4), Some(row_w - 140.0)));
+            workflows.push(text_node(
+                name,
+                wx + 62.0,
+                wy + center_text(32.0, 14.0),
+                14.0,
+                COLOR_TEXT,
+                z_admin(4),
+                Some(row_w - 140.0),
+            ));
             let runs_text = grouped(*runs);
             let rw = self.measure_width_at(&runs_text, 14.0);
-            workflows.push(text_node_weighted(&runs_text, right - 10.0 - rw, wy + center_text(32.0, 14.0), 14.0, COLOR_TEXT, z_admin(4), None, 500));
+            workflows.push(text_node_weighted(
+                &runs_text,
+                right - 10.0 - rw,
+                wy + center_text(32.0, 14.0),
+                14.0,
+                COLOR_TEXT,
+                z_admin(4),
+                None,
+                500,
+            ));
             let people_text = grouped(*people);
             let pw = self.measure_width_at(&people_text, 12.0);
-            workflows.push(text_node(&people_text, right - 48.0 - 12.0 - pw, wy + center_text(32.0, 12.0), 12.0, COLOR_MUTED, z_admin(4), None));
+            workflows.push(text_node(
+                &people_text,
+                right - 48.0 - 12.0 - pw,
+                wy + center_text(32.0, 12.0),
+                12.0,
+                COLOR_MUTED,
+                z_admin(4),
+                None,
+            ));
             wy += 36.0;
         }
         let grid_bottom = (ly + 20.0).max(wy + 20.0);
-        nodes.push(rounded(x, top, ladder_w, grid_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
-        nodes.push(rounded(wx, top, third, grid_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            ladder_w,
+            grid_bottom - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
+        nodes.push(rounded(
+            wx,
+            top,
+            third,
+            grid_bottom - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(ladder);
         nodes.extend(workflows);
         y = grid_bottom + 24.0;
@@ -5900,18 +9487,52 @@ impl AppInteractions {
             grouped(page.projects_current),
             grouped(page.projects_total)
         );
-        let mut py = self.admin_section_card_header(&mut body, "Projects", Some(&description), x, top);
+        let mut py =
+            self.admin_section_card_header(&mut body, "Projects", Some(&description), x, top);
         let options = ["Most runs", "Widest use"];
-        let seg_w = options.iter().map(|o| self.measure_width_at(o, 12.0) + 20.0).sum::<f64>() + 4.0;
+        let seg_w = options
+            .iter()
+            .map(|o| self.measure_width_at(o, 12.0) + 20.0)
+            .sum::<f64>()
+            + 4.0;
         let seg_x = x + w - 20.0 - seg_w;
-        body.push(rounded(seg_x, top + 14.0, seg_w, 28.0, 8.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+        body.push(rounded(
+            seg_x,
+            top + 14.0,
+            seg_w,
+            28.0,
+            8.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z_admin(3),
+        ));
         let mut ox = seg_x + 2.0;
         for (index, option) in options.iter().enumerate() {
             let ow = self.measure_width_at(option, 12.0) + 20.0;
             if index == 0 {
-                body.push(rounded(ox, top + 16.0, ow, 24.0, 6.0, COLOR_WHITE, Rgba::TRANSPARENT, 0.0, z_admin(4)));
+                body.push(rounded(
+                    ox,
+                    top + 16.0,
+                    ow,
+                    24.0,
+                    6.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z_admin(4),
+                ));
             }
-            body.push(text_node_weighted(option, ox + 10.0, top + 16.0 + center_text(24.0, 12.0), 12.0, if index == 0 { COLOR_TEXT } else { COLOR_MUTED }, z_admin(5), None, 500));
+            body.push(text_node_weighted(
+                option,
+                ox + 10.0,
+                top + 16.0 + center_text(24.0, 12.0),
+                12.0,
+                if index == 0 { COLOR_TEXT } else { COLOR_MUTED },
+                z_admin(5),
+                None,
+                500,
+            ));
             ox += ow;
         }
         if page.project_rows.is_empty() {
@@ -5941,9 +9562,25 @@ impl AppInteractions {
             for column in &columns {
                 if column.right {
                     let lw = self.measure_width_at(&column.label, 12.0);
-                    body.push(text_node(&column.label, column.x + column.w - 8.0 - lw, py, 12.0, COLOR_MUTED, z_admin(3), None));
+                    body.push(text_node(
+                        &column.label,
+                        column.x + column.w - 8.0 - lw,
+                        py,
+                        12.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                        None,
+                    ));
                 } else {
-                    body.push(text_node(&column.label, column.x + 8.0, py, 12.0, COLOR_MUTED, z_admin(3), None));
+                    body.push(text_node(
+                        &column.label,
+                        column.x + 8.0,
+                        py,
+                        12.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                        None,
+                    ));
                 }
             }
             py += 26.0;
@@ -5952,24 +9589,89 @@ impl AppInteractions {
             for row in &page.project_rows {
                 if self.admin_row_visible(py, ROW_H) {
                     let c = &columns;
-                    body.push(text_node_weighted(&row.name, c[0].x + 8.0, py + 6.0, 14.0, COLOR_TEXT, z_admin(3), Some(c[0].w - 16.0), 500));
-                    body.push(text_node(&row.detail, c[0].x + 8.0, py + 26.0, 12.0, COLOR_MUTED, z_admin(3), Some(c[0].w - 16.0)));
+                    body.push(text_node_weighted(
+                        &row.name,
+                        c[0].x + 8.0,
+                        py + 6.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        Some(c[0].w - 16.0),
+                        500,
+                    ));
+                    body.push(text_node(
+                        &row.detail,
+                        c[0].x + 8.0,
+                        py + 26.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                        Some(c[0].w - 16.0),
+                    ));
                     match row.share {
                         Some((share, previous)) => {
-                            Self::admin_progress(&mut body, c[1].x + 8.0, py + 22.0, 72.0, 4.0, share * 100.0, z_admin(3));
+                            Self::admin_progress(
+                                &mut body,
+                                c[1].x + 8.0,
+                                py + 22.0,
+                                72.0,
+                                4.0,
+                                share * 100.0,
+                                z_admin(3),
+                            );
                             let pct = format_percent(share);
-                            body.push(text_node_weighted(&pct, c[1].x + 88.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3), None, 500));
+                            body.push(text_node_weighted(
+                                &pct,
+                                c[1].x + 88.0,
+                                py + center_text(ROW_H, 12.0),
+                                12.0,
+                                COLOR_TEXT,
+                                z_admin(3),
+                                None,
+                                500,
+                            ));
                             if let Some((text, up)) = change_points(share, previous) {
-                                body.push(text_node_weighted(&text, c[1].x + 128.0, py + center_text(ROW_H, 12.0), 12.0, if up { ADMIN_COLOR_SUCCESS } else { COLOR_MUTED }, z_admin(3), None, 500));
+                                body.push(text_node_weighted(
+                                    &text,
+                                    c[1].x + 128.0,
+                                    py + center_text(ROW_H, 12.0),
+                                    12.0,
+                                    if up { ADMIN_COLOR_SUCCESS } else { COLOR_MUTED },
+                                    z_admin(3),
+                                    None,
+                                    500,
+                                ));
                             }
                         }
-                        None => body.push(text_node("No members", c[1].x + 8.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None)),
+                        None => body.push(text_node(
+                            "No members",
+                            c[1].x + 8.0,
+                            py + center_text(ROW_H, 12.0),
+                            12.0,
+                            COLOR_MUTED,
+                            z_admin(3),
+                            None,
+                        )),
                     }
                     let runs = grouped(row.runs);
-                    body.push(text_node_weighted(&runs, c[2].x + 8.0, py + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    body.push(text_node_weighted(
+                        &runs,
+                        c[2].x + 8.0,
+                        py + center_text(ROW_H, 14.0),
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                        None,
+                        500,
+                    ));
                     // The sparkline as weekly ticks (the bar interim).
                     let spark_x = c[2].x + 52.0;
-                    let peak = row.runs_by_week.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+                    let peak = row
+                        .runs_by_week
+                        .iter()
+                        .cloned()
+                        .fold(0.0_f64, f64::max)
+                        .max(1.0);
                     for (week, value) in row.runs_by_week.iter().enumerate() {
                         let h = (16.0 * value / peak).max(1.0);
                         body.push(SceneNode::Rect {
@@ -5977,33 +9679,88 @@ impl AppInteractions {
                             y: py + 32.0 - h,
                             width: 3.0,
                             height: h,
-                            color_rgba: Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 153),
+                            color_rgba: Rgba(
+                                COLOR_PRIMARY.0,
+                                COLOR_PRIMARY.1,
+                                COLOR_PRIMARY.2,
+                                153,
+                            ),
                             z_index: z_admin(3),
                         });
                     }
-                    self.admin_cell(&mut body, &c[3], &grouped(row.deliverables), py + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3));
+                    self.admin_cell(
+                        &mut body,
+                        &c[3],
+                        &grouped(row.deliverables),
+                        py + center_text(ROW_H, 14.0),
+                        14.0,
+                        COLOR_TEXT,
+                        z_admin(3),
+                    );
                     match &row.main_workflow {
                         Some((name, others)) => {
-                            body.push(text_node(name, c[4].x + 8.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3), None));
+                            body.push(text_node(
+                                name,
+                                c[4].x + 8.0,
+                                py + center_text(ROW_H, 12.0),
+                                12.0,
+                                COLOR_TEXT,
+                                z_admin(3),
+                                None,
+                            ));
                             if *others > 0 {
                                 let nw = self.measure_width_at(name, 12.0);
-                                body.push(text_node(&format!("+{} more", grouped(*others)), c[4].x + 8.0 + nw + 4.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                                body.push(text_node(
+                                    &format!("+{} more", grouped(*others)),
+                                    c[4].x + 8.0 + nw + 4.0,
+                                    py + center_text(ROW_H, 12.0),
+                                    12.0,
+                                    COLOR_MUTED,
+                                    z_admin(3),
+                                    None,
+                                ));
                             }
                         }
-                        None => body.push(text_node("No runs", c[4].x + 8.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None)),
+                        None => body.push(text_node(
+                            "No runs",
+                            c[4].x + 8.0,
+                            py + center_text(ROW_H, 12.0),
+                            12.0,
+                            COLOR_MUTED,
+                            z_admin(3),
+                            None,
+                        )),
                     }
                     let last = match row.days_since_active {
                         Some(days) => format_days_ago(days),
                         None => format!("Over {OUTCOMES_WEEKS} weeks ago"),
                     };
-                    self.admin_cell(&mut body, &c[5], &last, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3));
+                    self.admin_cell(
+                        &mut body,
+                        &c[5],
+                        &last,
+                        py + center_text(ROW_H, 12.0),
+                        12.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                    );
                     Self::admin_row_rule(&mut body, &columns, py + ROW_H, z_admin(3));
                 }
                 py += ROW_H;
             }
         }
         let bottom = py + 20.0;
-        nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(
+            x,
+            top,
+            w,
+            bottom - top,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z_admin(2),
+        ));
         nodes.extend(body);
         self.admin_pages.content_bottom = bottom;
         nodes

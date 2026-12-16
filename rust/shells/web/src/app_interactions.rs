@@ -8945,7 +8945,11 @@ impl AppInteractions {
     /// WorkflowsAdminCard's props). The last-run distances compute at
     /// `now_ms`. Returns the row count; a malformed envelope adopts
     /// nothing and errors.
-    pub fn apply_admin_workflows_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+    pub fn apply_admin_workflows_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
         self.apply_admin_workflows_data_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
@@ -8954,7 +8958,11 @@ impl AppInteractions {
     /// (getAdminProjectsPageData() — the ProjectsAnalyticsCard's props).
     /// The last-used distances compute at `now_ms`. Returns the row count;
     /// a malformed envelope adopts nothing and errors.
-    pub fn apply_admin_projects_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+    pub fn apply_admin_projects_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
         self.apply_admin_projects_data_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
@@ -8964,7 +8972,11 @@ impl AppInteractions {
     /// UsageLeaderboard's users). The heatmap's year rides `now_ms`.
     /// Returns the active-users days with activity; a malformed envelope
     /// adopts nothing and errors.
-    pub fn apply_admin_analytics_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+    pub fn apply_admin_analytics_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
         self.apply_admin_analytics_data_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
@@ -8974,7 +8986,11 @@ impl AppInteractions {
     /// by-user, and events props). The range's quick-select rides
     /// `now_ms`. Returns the event rows; a malformed envelope adopts
     /// nothing and errors.
-    pub fn apply_admin_usage_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+    pub fn apply_admin_usage_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
         self.apply_admin_usage_data_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
@@ -9003,7 +9019,11 @@ impl AppInteractions {
     /// calendar, and the overview cards). The empty state's date defaults
     /// ride `now_ms`. Returns the attention rows; a malformed envelope
     /// adopts nothing and errors.
-    pub fn apply_admin_implementation_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+    pub fn apply_admin_implementation_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
         self.apply_admin_implementation_data_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
@@ -10922,7 +10942,10 @@ impl AppInteractions {
     }
 
     /// Admin data lanes: the requests page's native adopt.
-    pub fn apply_admin_action_requests_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+    pub fn apply_admin_action_requests_data_native(
+        &mut self,
+        page_json: &str,
+    ) -> Result<u32, String> {
         self.apply_admin_action_requests_data_core(page_json)
     }
 
@@ -10932,22 +10955,38 @@ impl AppInteractions {
     }
 
     /// Admin data lanes: the workflows page's native adopt.
-    pub fn apply_admin_workflows_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub fn apply_admin_workflows_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         self.apply_admin_workflows_data_core(page_json, now_ms)
     }
 
     /// Admin data lanes: the projects page's native adopt.
-    pub fn apply_admin_projects_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub fn apply_admin_projects_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         self.apply_admin_projects_data_core(page_json, now_ms)
     }
 
     /// Admin data lanes: the analytics page's native adopt.
-    pub fn apply_admin_analytics_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub fn apply_admin_analytics_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         self.apply_admin_analytics_data_core(page_json, now_ms)
     }
 
     /// Admin data lanes: the usage page's native adopt.
-    pub fn apply_admin_usage_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub fn apply_admin_usage_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         self.apply_admin_usage_data_core(page_json, now_ms)
     }
 
@@ -10962,7 +11001,11 @@ impl AppInteractions {
     }
 
     /// Admin data lanes: the implementation page's native adopt.
-    pub fn apply_admin_implementation_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+    pub fn apply_admin_implementation_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
         self.apply_admin_implementation_data_core(page_json, now_ms)
     }
 

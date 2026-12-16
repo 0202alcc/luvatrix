@@ -27335,7 +27335,10 @@ fn the_admin_members_page_paints_the_scanned_members() {
     open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
     // Until the lane lands, the page keeps React's while-streaming body.
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_MEMBERS_CARD), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_CARD),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_members_data_native(&admin_members_envelope())
         .expect("the members page adopts");
@@ -27452,11 +27455,15 @@ fn the_admin_members_page_paints_the_invites_and_empty_states() {
         );
     }
     assert!(
-        !texts.iter().any(|t| t == "Within limit" || t.starts_with("Over limit by")),
+        !texts
+            .iter()
+            .any(|t| t == "Within limit" || t.starts_with("Over limit by")),
         "unlimited seats render no seat-limit badge"
     );
     assert!(
-        !texts.iter().any(|t| t == "Spend status" || t == "Export CSV"),
+        !texts
+            .iter()
+            .any(|t| t == "Spend status" || t == "Export CSV"),
         "spend columns and the CSV export stay off the invited tab with limits off"
     );
     // An empty unfiltered list paints React's organization empty copy; a
@@ -27473,7 +27480,9 @@ fn the_admin_members_page_paints_the_invites_and_empty_states() {
         .expect("the empty list adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(
-        texts.iter().any(|t| t == "No users found for this organization."),
+        texts
+            .iter()
+            .any(|t| t == "No users found for this organization."),
         "the empty organization copy paints: {texts:?}"
     );
     assert!(texts.iter().any(|t| t == "Showing 0–0 of 0"));
@@ -27482,7 +27491,9 @@ fn the_admin_members_page_paints_the_invites_and_empty_states() {
         .expect("the filtered list adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(
-        texts.iter().any(|t| t == "No users match your current filters."),
+        texts
+            .iter()
+            .any(|t| t == "No users match your current filters."),
         "the filtered empty copy paints: {texts:?}"
     );
 }
@@ -27528,7 +27539,11 @@ fn the_admin_page_lanes_leave_the_at_rest_frame_untouched() {
     d.apply_admin_members_data_native(&admin_members_envelope())
         .expect("the members page adopts");
     let after = composed_nodes(&d.compose(base.clone()).expect("compose at rest"));
-    assert_eq!(after.len(), before.len(), "no overlays at rest with admin data present");
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays at rest with admin data present"
+    );
     assert_eq!(d.overlay_nodes_json(), "[]");
     for (composed, base) in after.iter().zip(before.iter()) {
         assert_eq!(&canonical_node(composed), &canonical_node(base));
@@ -27558,7 +27573,10 @@ fn the_admin_requests_page_paints_the_scanned_queue() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_REQUESTS);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_TABLE_CARD), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_TABLE_CARD),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_action_requests_data_native(&admin_requests_envelope())
         .expect("the requests page adopts");
@@ -27649,19 +27667,28 @@ fn the_admin_requests_page_paints_the_empty_states_and_rejects_malformed() {
         .expect("an empty queue adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "Pending (0)"));
-    assert!(texts.iter().any(|t| t == "No pending requests"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "No pending requests"),
+        "{texts:?}"
+    );
     assert!(texts.iter().any(|t| {
         t == "Requests from members of your organization that require administrator approval appear here, such as a request to raise a spend limit or to regain access."
     }));
-    assert!(!texts.iter().any(|t| t == "Your organization has reached its member limit"));
+    assert!(!texts
+        .iter()
+        .any(|t| t == "Your organization has reached its member limit"));
     for malformed in ["{}", r#"{"requests": {}}"#, "null", r#"{"requests": [1, 2"#] {
         assert!(
-            d.apply_admin_action_requests_data_native(malformed).is_err(),
+            d.apply_admin_action_requests_data_native(malformed)
+                .is_err(),
             "{malformed} is rejected"
         );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No pending requests"), "the empty queue stays");
+    assert!(
+        texts.iter().any(|t| t == "No pending requests"),
+        "the empty queue stays"
+    );
 }
 
 const ADMIN_ROW_BUDGETS: f64 = 716.0;
@@ -27699,7 +27726,10 @@ fn the_admin_budgets_page_paints_the_scanned_pools() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_BUDGETS);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_MEMBERS_BAND), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_BAND),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_budgets_data_native(&admin_budgets_envelope())
         .expect("the budgets page adopts");
@@ -27793,16 +27823,25 @@ fn the_admin_budgets_page_paints_the_disabled_and_empty_variants() {
         .expect("the empty overview adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No projects yet"), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "Create a project to allocate budget from the company pool."));
+    assert!(texts
+        .iter()
+        .any(|t| t == "Create a project to allocate budget from the company pool."));
     assert!(!texts.iter().any(|t| t == "View map"), "no pools, no map");
-    for malformed in ["{}", r#"{"overview": []}"#, r#"{"overview": {"projectPools": []}}"#] {
+    for malformed in [
+        "{}",
+        r#"{"overview": []}"#,
+        r#"{"overview": {"projectPools": []}}"#,
+    ] {
         assert!(
             d.apply_admin_budgets_data_native(malformed).is_err(),
             "{malformed} is rejected"
         );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No projects yet"), "the empty overview stays");
+    assert!(
+        texts.iter().any(|t| t == "No projects yet"),
+        "the empty overview stays"
+    );
 }
 
 const ADMIN_ROW_WORKFLOWS: f64 = 552.0;
@@ -27833,13 +27872,19 @@ fn the_admin_workflows_page_paints_the_scanned_stats_and_table() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_WORKFLOWS);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_WORKFLOWS_TABLE), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_WORKFLOWS_TABLE),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS)
         .expect("the workflows page adopts");
     assert_eq!(adopted, 2);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(!rect_at(&nodes, ADMIN_WORKFLOWS_TABLE), "the table skeleton yields");
+    assert!(
+        !rect_at(&nodes, ADMIN_WORKFLOWS_TABLE),
+        "the table skeleton yields"
+    );
     let texts = node_texts(&nodes);
     for expected in [
         "Workflows",
@@ -27902,7 +27947,10 @@ fn the_admin_workflows_page_streams_its_blocks_independently() {
     d.apply_admin_workflows_data_native(&without_stats, NOW_MS)
         .expect("the table adopts without the stats");
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_STATS_BAND), "the stats skeleton band stays");
+    assert!(
+        rect_at(&nodes, ADMIN_STATS_BAND),
+        "the stats skeleton band stays"
+    );
     let texts = node_texts(&nodes);
     assert!(texts.iter().any(|t| t == "RFI Response"));
     assert!(!texts.iter().any(|t| t == "Total Workflows"));
@@ -27911,17 +27959,27 @@ fn the_admin_workflows_page_streams_its_blocks_independently() {
     d.apply_admin_workflows_data_native(empty, NOW_MS)
         .expect("the empty table adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No workflows match your filters"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "No workflows match your filters"),
+        "{texts:?}"
+    );
     let unfiltered = empty.replace(r#", "currentSearch": "zzz""#, "");
     d.apply_admin_workflows_data_native(&unfiltered, NOW_MS)
         .expect("the unfiltered empty table adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No workflows found"));
     for malformed in ["{}", r#"{"workflows": null}"#, r#"{"stats": {"total": 1}}"#] {
-        assert!(d.apply_admin_workflows_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+        assert!(
+            d.apply_admin_workflows_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No workflows found"), "the last landing stays");
+    assert!(
+        texts.iter().any(|t| t == "No workflows found"),
+        "the last landing stays"
+    );
 }
 
 const ADMIN_ROW_PROJECTS: f64 = 522.0;
@@ -27958,13 +28016,19 @@ fn the_admin_projects_page_paints_the_scanned_table() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_PROJECTS);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_PROJECTS_BLOCK), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_PROJECTS_BLOCK),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS)
         .expect("the projects page adopts");
     assert_eq!(adopted, 2);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(!rect_at(&nodes, ADMIN_PROJECTS_BLOCK), "the skeleton yields");
+    assert!(
+        !rect_at(&nodes, ADMIN_PROJECTS_BLOCK),
+        "the skeleton yields"
+    );
     let texts = node_texts(&nodes);
     for expected in [
         "Projects",
@@ -28019,16 +28083,26 @@ fn the_admin_projects_page_paints_the_empty_copy_and_rejects_malformed() {
     d.apply_admin_projects_data_native(r#"{"projects": [], "currentSearch": "zed"}"#, NOW_MS)
         .expect("the filtered empty table adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No projects match your filters"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "No projects match your filters"),
+        "{texts:?}"
+    );
     d.apply_admin_projects_data_native(r#"{"projects": []}"#, NOW_MS)
         .expect("the empty table adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No projects found."), "{texts:?}");
     for malformed in ["{}", r#"{"projects": "x"}"#, "true"] {
-        assert!(d.apply_admin_projects_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+        assert!(
+            d.apply_admin_projects_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No projects found."), "the last landing stays");
+    assert!(
+        texts.iter().any(|t| t == "No projects found."),
+        "the last landing stays"
+    );
 }
 
 #[test]
@@ -28040,9 +28114,15 @@ fn the_admin_data_pages_scroll_like_reacts_document() {
     let mut d = desktop();
     register_test_font(&mut d);
     tap_menu_option(&mut d, "home-pill", "Admin");
-    assert!(!d.scroll_admin_native(200.0), "the overview's fixed cards do not scroll");
+    assert!(
+        !d.scroll_admin_native(200.0),
+        "the overview's fixed cards do not scroll"
+    );
     open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
-    assert!(!d.scroll_admin_native(200.0), "the skeleton does not scroll");
+    assert!(
+        !d.scroll_admin_native(200.0),
+        "the skeleton does not scroll"
+    );
     let users: Vec<String> = (0..20)
         .map(|i| {
             format!(
@@ -28057,7 +28137,8 @@ fn the_admin_data_pages_scroll_like_reacts_document() {
             "spendLimitsConfig": {{"enabled": false, "users": []}}}}"#,
         users.join(",")
     );
-    d.apply_admin_members_data_native(&envelope).expect("the long page adopts");
+    d.apply_admin_members_data_native(&envelope)
+        .expect("the long page adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "User Number 0"));
     assert!(
@@ -28067,7 +28148,10 @@ fn the_admin_data_pages_scroll_like_reacts_document() {
     assert!(d.scroll_admin_native(5000.0), "the wheel scrolls the page");
     let nodes = composed(&mut d, &representative_desktop_base());
     let texts = node_texts(&nodes);
-    assert!(texts.iter().any(|t| t == "User Number 19"), "the bottom row scrolls in");
+    assert!(
+        texts.iter().any(|t| t == "User Number 19"),
+        "the bottom row scrolls in"
+    );
     assert!(texts.iter().any(|t| t.starts_with("Showing 1–20 of 20")));
     let footer = nodes
         .iter()
@@ -28079,15 +28163,21 @@ fn the_admin_data_pages_scroll_like_reacts_document() {
     );
     assert!(!d.scroll_admin_native(400.0), "the bottom clamps");
     // The sidebar rail never scrolls with the page.
-    assert!(nodes
-        .iter()
-        .any(|n| n["type"] == "text" && n["text"] == "Admin settings" && n["y"].as_f64() == Some(24.0)));
-    assert!(d.scroll_admin_native(-100_000.0), "the wheel scrolls back up");
+    assert!(nodes.iter().any(|n| n["type"] == "text"
+        && n["text"] == "Admin settings"
+        && n["y"].as_f64() == Some(24.0)));
+    assert!(
+        d.scroll_admin_native(-100_000.0),
+        "the wheel scrolls back up"
+    );
     assert!(!d.scroll_admin_native(-10.0), "the top clamps");
     d.scroll_admin_native(300.0);
     open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "Used Seats"), "a navigation remounts at the top");
+    assert!(
+        texts.iter().any(|t| t == "Used Seats"),
+        "a navigation remounts at the top"
+    );
     assert!(!texts.iter().any(|t| t == "User Number 19"));
 }
 
@@ -28131,13 +28221,19 @@ fn the_admin_analytics_page_paints_the_scanned_charts_and_leaderboard() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_ANALYTICS);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_ANALYTICS_CHART), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_ANALYTICS_CHART),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS)
         .expect("the analytics page adopts");
     assert_eq!(adopted, 3, "the adopt reports the active-users points");
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(!rect_at(&nodes, ADMIN_ANALYTICS_CHART), "the skeleton yields");
+    assert!(
+        !rect_at(&nodes, ADMIN_ANALYTICS_CHART),
+        "the skeleton yields"
+    );
     let texts = node_texts(&nodes);
     for expected in [
         "Analytics",
@@ -28225,23 +28321,36 @@ fn the_admin_analytics_leaderboard_streams_and_rejects_malformed() {
         .expect("the charts adopt without the leaderboard");
     assert!(d.scroll_admin_native(2000.0));
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(!texts.iter().any(|t| t == "Usage Leaderboard"), "the skeleton holds its slot");
+    assert!(
+        !texts.iter().any(|t| t == "Usage Leaderboard"),
+        "the skeleton holds its slot"
+    );
     // An empty leaderboard paints React's empty row and count.
     value["leaderboard"] = json!([]);
     d.apply_admin_analytics_data_native(&value.to_string(), NOW_MS)
         .expect("the empty leaderboard adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No usage data for this period."), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "No usage data for this period."),
+        "{texts:?}"
+    );
     assert!(texts.iter().any(|t| t == "Top 0 of 0 Members"));
     for malformed in [
         "{}",
         r#"{"dateRange": {"from": "2026-11-14", "to": "2026-12-14"}}"#,
         r#"{"activeUsersData": [], "activeUserTotals": {"period": 1}}"#,
     ] {
-        assert!(d.apply_admin_analytics_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+        assert!(
+            d.apply_admin_analytics_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "Top 0 of 0 Members"), "the last landing stays");
+    assert!(
+        texts.iter().any(|t| t == "Top 0 of 0 Members"),
+        "the last landing stays"
+    );
 }
 
 const ADMIN_ROW_USAGE: f64 = 432.0;
@@ -28294,7 +28403,10 @@ fn the_admin_usage_page_paints_the_scanned_summary_chart_and_tables() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_USAGE);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_USAGE_SUMMARY), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_SUMMARY),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS)
         .expect("the usage page adopts");
@@ -28381,16 +28493,35 @@ fn the_admin_usage_page_paints_the_empty_states_and_rejects_malformed() {
     d.apply_admin_usage_data_native(&value.to_string(), NOW_MS)
         .expect("the empty usage page adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No usage data for this range"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "No usage data for this range"),
+        "{texts:?}"
+    );
     d.scroll_admin_native(3000.0);
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No usage events found"), "{texts:?}");
-    assert!(!texts.iter().any(|t| t == "By User"), "the business-plan gate hides the card");
-    for malformed in ["{}", r#"{"summary": {"billingFrequency": "Annual"}}"#, r#"{"summary": []}"#] {
-        assert!(d.apply_admin_usage_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+    assert!(
+        texts.iter().any(|t| t == "No usage events found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "By User"),
+        "the business-plan gate hides the card"
+    );
+    for malformed in [
+        "{}",
+        r#"{"summary": {"billingFrequency": "Annual"}}"#,
+        r#"{"summary": []}"#,
+    ] {
+        assert!(
+            d.apply_admin_usage_data_native(malformed, NOW_MS).is_err(),
+            "{malformed}"
+        );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "No usage events found"), "the last landing stays");
+    assert!(
+        texts.iter().any(|t| t == "No usage events found"),
+        "the last landing stays"
+    );
 }
 
 const ADMIN_ROW_PARSING: f64 = 582.0;
@@ -28419,7 +28550,10 @@ fn the_admin_parsing_page_paints_the_scanned_events() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_PARSING);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_CHART),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_parsing_data_native(&admin_parsing_envelope())
         .expect("the parsing page adopts");
@@ -28479,13 +28613,28 @@ fn the_admin_parsing_page_paints_all_time_and_empty_and_rejects_malformed() {
         .expect("the empty all-time page adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "All time"), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "No parse spend events found for this date range."));
-    assert!(!texts.iter().any(|t| t.ends_with("events total")), "no pager with zero events");
-    for malformed in ["{}", r#"{"events": []}"#, r#"{"events": {}, "totalEventCount": 1}"#] {
-        assert!(d.apply_admin_parsing_data_native(malformed).is_err(), "{malformed}");
+    assert!(texts
+        .iter()
+        .any(|t| t == "No parse spend events found for this date range."));
+    assert!(
+        !texts.iter().any(|t| t.ends_with("events total")),
+        "no pager with zero events"
+    );
+    for malformed in [
+        "{}",
+        r#"{"events": []}"#,
+        r#"{"events": {}, "totalEventCount": 1}"#,
+    ] {
+        assert!(
+            d.apply_admin_parsing_data_native(malformed).is_err(),
+            "{malformed}"
+        );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t == "All time"), "the last landing stays");
+    assert!(
+        texts.iter().any(|t| t == "All time"),
+        "the last landing stays"
+    );
 }
 
 const ADMIN_ROW_FORECAST: f64 = 462.0;
@@ -28523,7 +28672,10 @@ fn the_admin_forecast_page_paints_the_scanned_distribution() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_FORECAST);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_CHART),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_forecast_data_native(&admin_forecast_envelope())
         .expect("the forecast page adopts");
@@ -28584,7 +28736,8 @@ fn the_admin_forecast_page_paints_the_empty_copy_and_rejects_malformed() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_FORECAST);
     let empty = r#"{"distribution": {"cadences": [], "monthlySamples": [], "activeUsers": 1, "windowLabel": "last 30 days"}, "fitted": {"intensity": {"lowUsd": 0, "highUsd": 0, "source": "assumption"}}}"#;
-    d.apply_admin_forecast_data_native(empty).expect("the empty distribution adopts");
+    d.apply_admin_forecast_data_native(empty)
+        .expect("the empty distribution adopts");
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| {
         t == "Based on 1 active user in the last 30 days. Low / typical / high are the 10th / median / 90th percentile active user-periods."
@@ -28593,11 +28746,23 @@ fn the_admin_forecast_page_paints_the_empty_copy_and_rejects_malformed() {
         t == "No per-user usage recorded yet in the last 30 days. The distribution will populate as users start spending."
     }));
     assert!(!texts.iter().any(|t| t == "Typical user"));
-    for malformed in ["{}", r#"{"distribution": {"cadences": {}}}"#, r#"{"distribution": []}"#] {
-        assert!(d.apply_admin_forecast_data_native(malformed).is_err(), "{malformed}");
+    for malformed in [
+        "{}",
+        r#"{"distribution": {"cadences": {}}}"#,
+        r#"{"distribution": []}"#,
+    ] {
+        assert!(
+            d.apply_admin_forecast_data_native(malformed).is_err(),
+            "{malformed}"
+        );
     }
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    assert!(texts.iter().any(|t| t.starts_with("No per-user usage recorded yet")), "the last landing stays");
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("No per-user usage recorded yet")),
+        "the last landing stays"
+    );
 }
 
 const ADMIN_ROW_IMPLEMENTATION: f64 = 328.0;
@@ -28639,13 +28804,19 @@ fn the_admin_implementation_page_paints_the_scanned_plan() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     open_admin_page(&mut d, ADMIN_ROW_IMPLEMENTATION);
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS)
         .expect("the implementation page adopts");
     assert_eq!(adopted, 2, "the adopt reports the attention rows");
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(!rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)), "the skeleton yields");
+    assert!(
+        !rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)),
+        "the skeleton yields"
+    );
     let texts = node_texts(&nodes);
     for expected in [
         // The section rail (React's ImplementationNav at lg).
@@ -28693,7 +28864,10 @@ fn the_admin_implementation_page_paints_the_scanned_plan() {
             "the implementation page carries '{expected}': {texts:?}"
         );
     }
-    assert!(d.scroll_admin_native(4000.0), "the overview scrolls to its lower cards");
+    assert!(
+        d.scroll_admin_native(4000.0),
+        "the overview scrolls to its lower cards"
+    );
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     for expected in [
         "Needs attention",
@@ -28777,18 +28951,33 @@ fn the_admin_implementation_page_paints_the_empty_plan_and_rejects_malformed() {
     let texts = node_texts(&nodes);
     d.scroll_admin_native(-4000.0);
     let top_texts = node_texts(&composed(&mut d, &representative_desktop_base()));
-    for expected in ["On track", "Set manually.", "0%", "13 days past Dec 1, 2026"] {
-        assert!(top_texts.iter().any(|t| t == expected), "the quiet plan carries '{expected}': {top_texts:?}");
+    for expected in [
+        "On track",
+        "Set manually.",
+        "0%",
+        "13 days past Dec 1, 2026",
+    ] {
+        assert!(
+            top_texts.iter().any(|t| t == expected),
+            "the quiet plan carries '{expected}': {top_texts:?}"
+        );
     }
     for expected in [
         "Nothing overdue or blocked.",
         "Nothing recorded yet. One named person and one number is enough to start.",
         "No cohorts defined yet.",
     ] {
-        assert!(texts.iter().any(|t| t == expected), "the quiet plan carries '{expected}': {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the quiet plan carries '{expected}': {texts:?}"
+        );
     }
     for malformed in ["{}", r#"{"target": {"done": 1}}"#, r#"{"empty": "Acme"}"#] {
-        assert!(d.apply_admin_implementation_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+        assert!(
+            d.apply_admin_implementation_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
     }
 }
 
@@ -28854,7 +29043,10 @@ fn the_admin_outcomes_page_paints_the_scanned_views() {
     open_admin_page(&mut d, ADMIN_ROW_OUTCOMES);
     assert_eq!(state(&mut d)["admin"]["nav"], "analytics/outcomes");
     let nodes = composed(&mut d, &representative_desktop_base());
-    assert!(rect_at(&nodes, ADMIN_OUTCOMES_CARD), "the skeleton paints before the data");
+    assert!(
+        rect_at(&nodes, ADMIN_OUTCOMES_CARD),
+        "the skeleton paints before the data"
+    );
     let adopted = d
         .apply_admin_outcomes_data_native(&admin_outcomes_envelope())
         .expect("the outcomes page adopts");
@@ -28958,21 +29150,31 @@ fn the_admin_outcomes_page_paints_the_empty_copies_and_rejects_malformed() {
     .expect("the gate adopts");
     open_admin_page(&mut d, ADMIN_ROW_OUTCOMES);
     let quiet = r#"{"views": {"period": {"start": "2026-09-14T00:00:00.000Z", "end": "2026-12-13T00:00:00.000Z"}, "overview": {"topWorkflows": [], "projects": {"current": 0, "total": 2}, "projectRows": {"mostRuns": [], "widestUse": []}}, "maturity": {"active": 0, "levels": [], "movedUp": 0, "resultsMix": {"reviewed": 0, "both": 0, "created": 0}}}}"#;
-    d.apply_admin_outcomes_data_native(quiet).expect("the quiet views adopt");
+    d.apply_admin_outcomes_data_native(quiet)
+        .expect("the quiet views adopt");
     let nodes = composed(&mut d, &representative_desktop_base());
     let mut texts = node_texts(&nodes);
     if d.scroll_admin_native(2000.0) {
-        texts.extend(node_texts(&composed(&mut d, &representative_desktop_base())));
+        texts.extend(node_texts(&composed(
+            &mut d,
+            &representative_desktop_base(),
+        )));
     }
     for expected in [
         "Nobody was active in the last 26 weeks.",
         "0 of 2 projects ran a workflow in the last 13 weeks",
         "No project ran a workflow in the last 13 weeks.",
     ] {
-        assert!(texts.iter().any(|t| t == expected), "the quiet views carry '{expected}': {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the quiet views carry '{expected}': {texts:?}"
+        );
     }
     for malformed in ["{}", r#"{"views": {"period": {}}}"#, r#"{"views": []}"#] {
-        assert!(d.apply_admin_outcomes_data_native(malformed).is_err(), "{malformed}");
+        assert!(
+            d.apply_admin_outcomes_data_native(malformed).is_err(),
+            "{malformed}"
+        );
     }
 }
 
@@ -28988,20 +29190,38 @@ fn every_admin_page_lane_leaves_the_at_rest_frame_untouched() {
         .as_array()
         .unwrap()
         .clone();
-    d.apply_admin_members_data_native(&admin_members_envelope()).unwrap();
-    d.apply_admin_action_requests_data_native(&admin_requests_envelope()).unwrap();
-    d.apply_admin_budgets_data_native(&admin_budgets_envelope()).unwrap();
-    d.apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS).unwrap();
-    d.apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS).unwrap();
-    d.apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS).unwrap();
-    d.apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS).unwrap();
-    d.apply_admin_parsing_data_native(&admin_parsing_envelope()).unwrap();
-    d.apply_admin_forecast_data_native(&admin_forecast_envelope()).unwrap();
-    d.apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS).unwrap();
-    d.apply_admin_outcomes_data_native(&admin_outcomes_envelope()).unwrap();
-    assert!(!d.scroll_admin_native(500.0), "the scroll dial is inert off the admin screen");
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .unwrap();
+    d.apply_admin_action_requests_data_native(&admin_requests_envelope())
+        .unwrap();
+    d.apply_admin_budgets_data_native(&admin_budgets_envelope())
+        .unwrap();
+    d.apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_parsing_data_native(&admin_parsing_envelope())
+        .unwrap();
+    d.apply_admin_forecast_data_native(&admin_forecast_envelope())
+        .unwrap();
+    d.apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_outcomes_data_native(&admin_outcomes_envelope())
+        .unwrap();
+    assert!(
+        !d.scroll_admin_native(500.0),
+        "the scroll dial is inert off the admin screen"
+    );
     let after = composed_nodes(&d.compose(base.clone()).expect("compose at rest"));
-    assert_eq!(after.len(), before.len(), "no overlays at rest with every admin page adopted");
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays at rest with every admin page adopted"
+    );
     assert_eq!(d.overlay_nodes_json(), "[]");
     for (composed, base) in after.iter().zip(before.iter()) {
         assert_eq!(&canonical_node(composed), &canonical_node(base));
@@ -29012,5 +29232,8 @@ fn every_admin_page_lane_leaves_the_at_rest_frame_untouched() {
     open_admin_page(&mut d, ADMIN_ROW_USAGE);
     let first = d.compose(representative_desktop_base()).unwrap();
     let second = d.compose(representative_desktop_base()).unwrap();
-    assert_eq!(first, second, "the at-rest composed page is byte-identical across composes");
+    assert_eq!(
+        first, second,
+        "the at-rest composed page is byte-identical across composes"
+    );
 }
