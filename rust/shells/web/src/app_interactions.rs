@@ -451,6 +451,12 @@ const HOME_OPTIONS: &[&str] = &[
     "Developer",
     "Parse",
 ];
+/// The desktop profile strip's menu (React's sidebar user menu mapped onto
+/// the shell's carried destinations: the Personal Settings entry opens the
+/// settings area, Log out rides the bridge's sign-out watcher; the org
+/// switchers, Help, Changelog, and the platform-surface upsells are the
+/// account area's follow-ups).
+const PROFILE_OPTIONS: &[&str] = &["Personal Settings", "Log out"];
 // ── Parse parity: React's provider constants (parse-settings-provider.tsx) ──
 /// React's DEFAULT_SETTINGS.layoutModel.
 const PARSE_DEFAULT_LAYOUT_MODEL: &str = "nomic-layout-20251215";
@@ -715,7 +721,7 @@ const DESKTOP_CONTROLS: &[Control] = &[
     },
     Control {
         id: "profile",
-        kind: Kind::Item,
+        kind: Kind::Menu(PROFILE_OPTIONS),
         x: 12.0,
         y: 1040.0,
         w: 232.0,
@@ -2799,6 +2805,58 @@ pub struct AppInteractions {
     /// The pane's inline edit (the page-number or the zoom percent
     /// field) — the house input context.
     pdf_edit: Option<PdfEdit>,
+    // ── Settings parity: the /settings pages (LPM-14; React is the spec) ────
+    /// The screen flag: the settings area owns the main column the way the
+    /// workflows surface does (Home and a new session return to the chat
+    /// surface). Entered from the hamburger's Settings destination (the
+    /// React drawer's map of the sidebar user menu's Personal Settings).
+    settings_screen: bool,
+    /// The open settings page (React's route under /settings; the rail's
+    /// own destination switches it).
+    settings_page: SettingsPage,
+    /// The overview page's scanned six cards (the bridge's
+    /// getNomicSettingsOverview output; null until a scan lands).
+    settings_overview: Option<SettingsOverview>,
+    /// The notifications page's scanned preference rows ({group, enabled};
+    /// the shell's bounds drop rows outside the schema's groups).
+    settings_notifications: Option<Vec<SettingsNotificationPref>>,
+    /// The onboarding page's scanned settings (the card's full shape).
+    settings_onboarding: Option<SettingsOnboarding>,
+    /// The onboarding page's reset confirmation (React's
+    /// ConfirmationDialog stands between Reset progress and the commit).
+    settings_reset_confirm: bool,
+    /// The integrations page's branch (the org render's per-service rows
+    /// or the sandbox upsell's marker).
+    settings_integrations: Option<SettingsIntegrations>,
+    /// The MCP page's scanned catalog rows (the raw McpPlugin objects;
+    /// the member policy's derivations ride the shell).
+    settings_mcp_plugins: Option<Vec<Value>>,
+    /// The General page's account identity (the /api/docs-session lane
+    /// the bridge feeds; null until it lands).
+    settings_profile: Option<SettingsProfile>,
+    /// The appearance state React binds to localStorage: the theme
+    /// (next-themes' `theme` key; the None default paints System) and
+    /// the getting-started guide's sidebar visibility
+    /// (readShowGuideInSidebar; the None default paints ON).
+    settings_theme: Option<String>,
+    settings_guide_sidebar: Option<bool>,
+    /// The theme select's open menu (React's SelectContent popup).
+    settings_theme_menu: bool,
+    /// The usage page's scanned window (the range shell's range plus the
+    /// summary tiles' props).
+    settings_usage: Option<SettingsUsage>,
+    /// The usage breakdown card's selected slice family (React's local
+    /// useState('source'); None is Source).
+    settings_usage_breakdown: Option<String>,
+    /// The write lanes' one-shot observables (the glue invokes the
+    /// actions and refetches the page's scan; the shell flips the
+    /// optimistic state first, React's useOptimistic rule).
+    settings_email_committed: Option<(String, bool)>,
+    settings_onboarding_reset_committed: Option<u64>,
+    /// The Open guide button's one-shot (React's handleOpenGuide: the
+    /// bridge ensures the guide is enabled, then opens it).
+    settings_guide_open_committed: Option<u64>,
+    settings_seq: u64,
     /// The thumbnails rail (the React ThumbnailsToggle's state) and its
     /// width (the Resizer's drag).
     pdf_thumbs_open: bool,
@@ -4075,6 +4133,9 @@ impl AppInteractions {
         }
         // Global-search parity: the results page's own regions answer taps
         // while the screen owns the main column.
+        if let Some(outcome) = self.dispatch_settings_tap(x, y) {
+            return outcome;
+        }
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
             return outcome;
         }
@@ -4695,6 +4756,13 @@ impl AppInteractions {
         if self.rename.is_some() {
             self.cancel_rename();
             return self.outcome(1);
+        }
+        // Settings parity: the settings pages carry no row menus — a
+        // long-press on the covered main column dispatches nothing (the
+        // covered chat rows must not open through the pages); the
+        // sidebar's own rows keep their menus (React's sidebar persists).
+        if self.settings_screen && self.spec.name == "desktop" && x >= 276.0 {
+            return self.outcome(0);
         }
         // Global-search parity: the page's rename capture swallows the press
         // first, then its own row menu routes like the session one.
@@ -6674,6 +6742,8 @@ impl AppInteractions {
                 "codes"
             } else if self.search_screen {
                 "search"
+            } else if self.settings_screen {
+                "settings"
             } else if self.parse_screen {
                 "parse"
             } else {
@@ -7390,6 +7460,9 @@ impl AppInteractions {
             // home-pill Parse destination's surface; React is the spec).
             // The block publishes even while the screen is closed so the
             // one-shot intents stay readable for the bridge.
+            // Settings parity: the /settings pages' state (the page, the
+            // rail's rects, the scans' data, the write lanes' observables).
+            "settings": self.settings_state_json(),
             "parse": self.parse_state_json(),
             "geometry": self.geometry_json(&bubbles),
         });
@@ -8411,6 +8484,80 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Adopt the overview page's scanned six cards (the bridge's
+    /// getNomicSettingsOverview output). Returns 1 when the page's data
+    /// adopted (the bridge re-presents); a malformed envelope adopts
+    /// nothing and errors.
+    pub fn apply_settings_overview(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_overview_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the notifications page's scanned rows. Returns the rows
+    /// adopted; rows outside the schema's groups stay in the published
+    /// shape (the shell's bounds drop them from the paint and the
+    /// toggles, the wire tests' rule).
+    pub fn apply_settings_notifications(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_notifications_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the onboarding page's scanned settings.
+    pub fn apply_settings_onboarding(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_onboarding_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the MCP page's scanned catalog (the raw plugin rows; an
+    /// empty list IS a list).
+    pub fn apply_settings_mcp_catalog(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_mcp_catalog_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the integrations page's branch (the org rows or the sandbox
+    /// upsell's marker).
+    pub fn apply_settings_integrations(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_integrations_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the usage page's scanned window.
+    pub fn apply_settings_usage(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_usage_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the General page's account identity (the /api/docs-session
+    /// lane the bridge feeds — React's ProfileCard rides the client auth
+    /// context, whose shell equivalent is the greeting lane's endpoint).
+    /// Empty strings stay absent (React's fullName trim; a missing name
+    /// promotes the email to the title line).
+    pub fn set_profile_identity(&mut self, name: String, email: String) {
+        let name = name.trim();
+        let email = email.trim();
+        self.settings_profile = Some(SettingsProfile {
+            name: (!name.is_empty()).then(|| name.to_string()),
+            email: (!email.is_empty()).then(|| email.to_string()),
+        });
+    }
+
+    /// Adopt the appearance state React binds to localStorage: the theme
+    /// (next-themes' `theme` key; the boot feed reads it). An unknown
+    /// value errors (the shell's bounds — React's setTheme carries only
+    /// light | dark | system).
+    pub fn set_settings_theme(&mut self, theme: String) -> Result<(), JsValue> {
+        self.set_settings_theme_core(&theme)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the guide sidebar's stored visibility (the boot feed's
+    /// readShowGuideInSidebar semantics: the JS resolves the absent-key
+    /// default to true before the dial).
+    pub fn set_settings_guide_sidebar(&mut self, shown: bool) {
+        self.settings_guide_sidebar = Some(shown);
+    }
+
     /// Adopt the typeahead's hits (React's suggestions state; the debounced
     /// limit-10 read). Returns the adopted count.
     pub fn apply_search_suggestions(
@@ -9270,11 +9417,12 @@ impl AppInteractions {
                     continue;
                 }
             }
-            // Parse parity: the playground's main column replaces the chat
-            // surface's own chrome — the welcome headline and the composer
-            // card cluster yield while the tool is open (React's tool has
-            // neither).
-            if self.parse_screen && self.spec.name == "desktop" {
+            // Settings parity: the settings pages replace the chat
+            // surface's own chrome the same way. Parse parity: the
+            // playground's main column replaces the chat surface's own
+            // chrome — the welcome headline and the composer card cluster
+            // yield while the tool is open (React's tool has neither).
+            if (self.settings_screen || self.parse_screen) && self.spec.name == "desktop" {
                 if Self::is_welcome(node) {
                     continue;
                 }
@@ -9616,6 +9764,24 @@ impl AppInteractions {
             search_integration_slug: None,
             search_integrations: Vec::new(),
             search_scope_menu_open: false,
+            settings_screen: false,
+            settings_page: SettingsPage::Overview,
+            settings_overview: None,
+            settings_notifications: None,
+            settings_onboarding: None,
+            settings_reset_confirm: false,
+            settings_integrations: None,
+            settings_mcp_plugins: None,
+            settings_profile: None,
+            settings_theme: None,
+            settings_guide_sidebar: None,
+            settings_theme_menu: false,
+            settings_usage: None,
+            settings_usage_breakdown: None,
+            settings_email_committed: None,
+            settings_onboarding_reset_committed: None,
+            settings_guide_open_committed: None,
+            settings_seq: 0,
             search_create_draft: None,
             search_create_committed: None,
             file_palette: None,
@@ -14099,11 +14265,12 @@ impl AppInteractions {
                 return false;
             }
         }
-        if self.parse_screen && self.spec.name == "desktop" {
-            // React's tool: the composer card cluster is not on the parse
-            // playground (the welcome and the composer yield); the card's
-            // controls stop answering taps while it is hidden. The
-            // sidebar's own affordances stay live.
+        if (self.settings_screen || self.parse_screen) && self.spec.name == "desktop" {
+            // React's settings pages and parse tool: the composer card
+            // cluster is not on these surfaces (the welcome and the
+            // composer yield); the card's controls stop answering taps
+            // while the pages cover them. The sidebar's own affordances
+            // stay live.
             if control.in_card && matches!(control.kind, Kind::Input | Kind::Submit | Kind::Menu(_))
             {
                 return false;
@@ -14250,6 +14417,8 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // Destinations-exclusive: entering leaves the settings area.
+            self.leave_settings_screen();
             // The destinations are exclusive (React navigates away):
             // opening Projects leaves the other screens (the tags arm's
             // own cross-clear is the model).
@@ -14322,6 +14491,7 @@ impl AppInteractions {
             // opening Tags leaves the other screens.
             self.leave_workflows_screen();
             self.leave_search_screen();
+            self.leave_settings_screen();
             self.leave_parse_screen();
             self.leave_codes_screen();
             self.projects_screen = false;
@@ -14349,6 +14519,22 @@ impl AppInteractions {
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.tags_screen = false;
             self.tag_detail = None;
+        }
+        // Settings parity: the hamburger's Settings destination opens the
+        // settings area (React's drawer maps the sidebar user menu's
+        // Personal Settings entry); Home and a new session return to the
+        // chat surface.
+        if id == "hamburger" && option == "Settings" {
+            self.enter_settings_screen();
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_settings_screen();
+        }
+        // Settings parity: the desktop profile strip is React's sidebar
+        // user menu's trigger — its Personal Settings entry opens the
+        // settings area the same way.
+        if id == "profile" && option == "Personal Settings" {
+            self.enter_settings_screen();
         }
         // Codes parity: the home-pill's Codes destination opens the codes
         // family (React's /codes route group; nothing in React's chrome
@@ -14500,6 +14686,8 @@ impl AppInteractions {
     /// stay until the refetch lands, and any open file page closes.
     fn open_drive_root(&mut self) {
         self.drive_screen = true;
+        // Destinations-exclusive: entering leaves the settings area.
+        self.leave_settings_screen();
         self.drive_file = None;
         self.drive_seq += 1;
         self.drive_nav = Some(DriveNav {
@@ -15199,8 +15387,11 @@ impl AppInteractions {
                     self.move_root_menu = None;
                     self.move_create_committed = None;
                     self.share_panel = None;
-                    // Parse parity: a new session navigates back into the
-                    // chat surface, wherever the viewer was.
+                    // Settings parity: a new session navigates back into
+                    // the chat surface the same way. Parse parity: a new
+                    // session navigates back into the chat surface,
+                    // wherever the viewer was.
+                    self.leave_settings_screen();
                     self.leave_parse_screen();
                 }
                 if control.id == "drive" {
@@ -16137,6 +16328,9 @@ impl AppInteractions {
         if self.workflows_screen {
             return;
         }
+        // Destinations-exclusive: entering leaves the settings area (the
+        // React navigation rule in both directions).
+        self.leave_settings_screen();
         self.workflows_screen = true;
         self.workflows_visibility = None;
         self.workflows_filters_open = false;
@@ -22387,6 +22581,9 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+        if self.settings_screen && self.spec.name == "desktop" {
+            nodes.extend(self.settings_overlay_nodes());
+        }
         // Developer parity: the /dev page replaces the whole frame (both
         // viewports — React's dev route group renders no dashboard chrome
         // at all), its own z-band above everything.
@@ -25235,6 +25432,9 @@ impl AppInteractions {
             return false;
         }
         self.search_screen = true;
+        // Destinations-exclusive: entering leaves the settings area (the
+        // React navigation rule in both directions).
+        self.leave_settings_screen();
         self.reset_search_page_state();
         self.search_integration_slug = slug;
         self.search_query = trimmed;
@@ -31516,6 +31716,4099 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
         });
     }
     Ok(workflows)
+}
+// ── Settings parity: the /settings pages (LPM-14; React is the spec) ────────
+//
+// The personal settings surfaces: the secondary-nav rail (React's
+// settings-nav groups) plus each page's content in the main column. The
+// data rides the page scans the invoker serves (the drive-next LPM-14
+// suite): getNomicSettingsOverview / getNomicNotificationPreferences /
+// getNomicOnboardingSettings / getNomicMcpCatalog / getNomicIntegrationsPage
+// / getNomicUsagePage; the write lanes invoke setEmailPreference /
+// setGettingStartedEnabled / resetGettingStartedProgress. No Figma frame
+// inventory exists for these screens — the geometry is React-derived (the
+// /workflows and /search precedents), documented per screen below.
+
+/// The settings pages the shell carries (React's route family under
+/// /settings). The carried set is the pages whose data rides the page
+/// scans: General's identity rides the client auth provider (no scan),
+/// Nomic MCP the hosted-OAuth gate, Billing the sandbox branch — all
+/// follow-ups, and the rail lists the acting items only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SettingsPage {
+    Overview,
+    General,
+    Notifications,
+    Onboarding,
+    Integrations,
+    Mcps,
+    Usage,
+}
+
+impl SettingsPage {
+    pub(crate) fn slug(self) -> &'static str {
+        match self {
+            Self::Overview => "overview",
+            Self::General => "general",
+            Self::Notifications => "notifications",
+            Self::Onboarding => "onboarding",
+            Self::Integrations => "integrations",
+            Self::Mcps => "mcps",
+            Self::Usage => "usage",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::General => "General",
+            Self::Notifications => "Notifications",
+            Self::Onboarding => "Onboarding",
+            Self::Integrations => "Integrations",
+            Self::Mcps => "MCPs",
+            Self::Usage => "Usage",
+        }
+    }
+}
+
+/// The overview page's account card (the scanned props; the avatar image
+/// rides the icon lane — the interim paints the initial chip).
+#[derive(Clone, Debug, Default)]
+struct SettingsAccount {
+    name: Option<String>,
+    email: Option<String>,
+    account_label: Option<String>,
+    badge: Option<String>,
+}
+
+/// The raw allowance the scans pass through (the shapes describeAllowance
+/// words: memberCap / uncapped / selfServe). The cents fields carry the
+/// shape's own names — memberCap spends `spentCents` against `limitCents`,
+/// selfServe uses `usedCents` against `grantedCents` — unified here so the
+/// painter's one describe reads the right pair.
+#[derive(Clone, Debug)]
+struct SettingsAllowance {
+    kind: String,
+    used_cents: Option<f64>,
+    limit_cents: Option<f64>,
+    plan: Option<String>,
+    period: Option<String>,
+    on_demand_cents: Option<f64>,
+}
+
+/// The overview usage card (the scanned insights + the allowance).
+#[derive(Clone, Debug)]
+struct SettingsOverviewUsage {
+    total_usd: f64,
+    previous_total_usd: f64,
+    session_usd: f64,
+    days: u32,
+    daily: Vec<(String, f64)>,
+    sources: Vec<SettingsUsageSource>,
+    allowance: Option<SettingsAllowance>,
+}
+
+/// One top-spend source row (React's breakdowns.source slice).
+#[derive(Clone, Debug)]
+struct SettingsUsageSource {
+    label: Option<String>,
+    cost_usd: f64,
+}
+
+/// The overview page's six cards (the connections card's rows stay raw —
+/// the member policy's derivations ride the painter).
+#[derive(Clone, Debug)]
+struct SettingsOverview {
+    account: SettingsAccount,
+    usage: Option<SettingsOverviewUsage>,
+    getting_started: Option<(u32, u32)>,
+    notifications_card: Option<(u32, u32)>,
+    integrations: Option<Vec<(String, bool)>>,
+    mcp_plugins: Vec<Value>,
+}
+
+/// One notifications-page preference row (the scan's raw pass-through; the
+/// shell's bounds drop rows outside the schema's groups).
+#[derive(Clone, Debug, PartialEq)]
+struct SettingsNotificationPref {
+    group: String,
+    enabled: bool,
+}
+
+/// The General page's account identity row (the /api/docs-session lane the
+/// bridge feeds — React's ProfileCard rides the client auth context, whose
+/// shell equivalent is the greeting lane's own endpoint). Empty strings
+/// stay absent (React's fullName trim; a missing name promotes the email
+/// to the title line).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SettingsProfile {
+    name: Option<String>,
+    email: Option<String>,
+}
+
+/// The onboarding page's settings (the card's full shape).
+#[derive(Clone, Debug)]
+struct SettingsOnboarding {
+    enabled: bool,
+    is_complete: bool,
+    completed_count: u32,
+    total_tasks: u32,
+}
+
+/// The integrations page's branch: the org render's per-service rows or
+/// the sandbox upsell's marker.
+#[derive(Clone, Debug)]
+struct SettingsIntegrations {
+    sandbox: bool,
+    rows: Vec<(Option<String>, Vec<Value>)>,
+}
+
+/// The usage page's scanned window (the range shell's range plus the
+/// summary tiles' allowance/insights/sessionCount and the spend
+/// breakdowns the breakdown card renders).
+#[derive(Clone, Debug)]
+struct SettingsUsage {
+    preset: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    days: u32,
+    allowance: Option<SettingsAllowance>,
+    total_usd: f64,
+    previous_total_usd: f64,
+    session_usd: f64,
+    daily: Vec<(String, f64)>,
+    session_count: u32,
+    breakdowns: Vec<(String, Vec<SettingsUsageSource>)>,
+}
+
+/// React's fixed email groups (emailPreferenceGroupSchema.options) with
+/// the card's own copy (email-preferences-card.tsx GROUP_COPY).
+const SETTINGS_EMAIL_GROUPS: [(&str, &str, &str); 3] = [
+    (
+        "requestsToReview",
+        "Requests to review",
+        "Someone asks you to approve a spend limit, top-up, or access.",
+    ),
+    ("projects", "Projects", "You are added to a project."),
+    (
+        "workflows",
+        "Workflows",
+        "You are added to a workflow or become its owner.",
+    ),
+];
+
+/// The usage page's preset chips (React's USAGE_RANGE_PRESET_OPTIONS; the
+/// custom calendar range rides the date-picker lane — a follow-up).
+const SETTINGS_USAGE_PRESETS: [&str; 3] = ["7d", "30d", "90d"];
+
+/// The overlay z-band the settings pages paint in (Z_OVERLAY + 400..: the
+/// pages sit above the /search band like every later screen slice).
+const SETTINGS_Z_BASE: i64 = 400;
+
+/// The layout frame (React-derived, documented): the settings layout's
+/// `p-5` (20px) inside the main column, the rail's `lg:w-[234px]`
+/// (secondaryNavColumnClassName), the flex gap-6 (24px) between the rail
+/// and the content, the content's right inset mirroring the left pad.
+const SETTINGS_RAIL_X: f64 = 296.0;
+const SETTINGS_RAIL_W: f64 = 234.0;
+const SETTINGS_RAIL_Y: f64 = 116.0;
+const SETTINGS_CONTENT_X: f64 = 554.0;
+const SETTINGS_CONTENT_RIGHT: f64 = 1876.0;
+/// The rail's rows (secondaryNavItemClassName: h-7) and the group blocks
+/// (label text-xs, the group's gap-1, the groups' gap-4).
+const SETTINGS_NAV_ROW_H: f64 = 28.0;
+const SETTINGS_GROUP_LABEL_H: f64 = 16.0;
+const SETTINGS_GROUP_INNER_GAP: f64 = 4.0;
+const SETTINGS_GROUP_GAP: f64 = 16.0;
+/// The page's title block (PageTitle: title text-lg font-semibold, the
+/// description text-sm muted) and where the cards start (the space-y-6).
+const SETTINGS_TITLE_Y: f64 = 116.0;
+const SETTINGS_DESC_Y: f64 = 142.0;
+const SETTINGS_PAGE_TOP: f64 = 180.0;
+const SETTINGS_CARD_RADIUS: f64 = 12.0;
+const SETTINGS_CARD_PAD: f64 = 20.0;
+/// The overview grid (lg:grid-cols-2 gap-4: the 16px gap rides the right
+/// column's fixed start at 1223).
+const SETTINGS_COL_W: f64 = 653.0;
+const SETTINGS_OVERVIEW_COL_X: f64 = 1223.0;
+/// The painted switches (React's Switch: w-9 h-5, the knob the rest).
+const SETTINGS_SWITCH_W: f64 = 36.0;
+const SETTINGS_SWITCH_H: f64 = 20.0;
+/// The mcp rows' cap (the connections card's MAX_MCP_ROWS).
+const SETTINGS_MAX_MCP_ROWS: usize = 5;
+/// The sparkline's capacity (the 30d window; the scan's array caps here).
+const SETTINGS_SPARKLINE_CAP: usize = 62;
+
+/// The rail layout's shared shape (the group labels' y positions and each
+/// item's painted tap rect — one geometry for the paint and the dispatch).
+type SettingsNavLayout = (
+    Vec<(&'static str, f64)>,
+    Vec<(SettingsPage, f64, f64, f64, f64)>,
+);
+
+impl AppInteractions {
+    /// Open the settings area the way React mounts /settings: the Overview
+    /// page, a fresh view state (no confirmation open). Destinations
+    /// exclusive like every screen: entering leaves the other screens (the
+    /// React navigation rule in both directions).
+    fn enter_settings_screen(&mut self) {
+        if self.settings_screen {
+            return;
+        }
+        self.settings_screen = true;
+        self.settings_page = SettingsPage::Overview;
+        self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
+        self.focus = false;
+        self.caret_on = false;
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.selected_tag = None;
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.selected_project = None;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+    }
+
+    /// Leave the settings area (React's navigation away unmounts the
+    /// pages; the scans' data stays cached like the tags list — a return
+    /// shows the cached page and the bridge refetches on the open).
+    fn leave_settings_screen(&mut self) {
+        if !self.settings_screen {
+            return;
+        }
+        self.settings_screen = false;
+        self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
+    }
+
+    /// The rail's page switch (React's navigation to the route): a fresh
+    /// view state per page, the bridge refetches the page's scan on the
+    /// published change. A no-op on the open page.
+    fn select_settings_page(&mut self, page: SettingsPage) {
+        if !self.settings_screen || self.settings_page == page {
+            return;
+        }
+        self.settings_page = page;
+        self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
+        self.settings_usage_breakdown = None;
+        self.last_action = format!("settings-page:{}", page.slug());
+    }
+
+    /// Flip one email preference (React's Switch onCheckedChange with the
+    /// card's useOptimistic: the flip paints immediately, the one-shot
+    /// observable drives the action, the refetch's truth lands after).
+    /// Rows outside the schema's groups never toggle (the shell's bounds).
+    fn toggle_settings_notification(&mut self, group: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Notifications {
+            return false;
+        }
+        if !SETTINGS_EMAIL_GROUPS
+            .iter()
+            .any(|(known, _, _)| *known == group)
+        {
+            return false;
+        }
+        let Some(prefs) = self.settings_notifications.as_mut() else {
+            return false;
+        };
+        let Some(row) = prefs.iter_mut().find(|row| row.group == group) else {
+            return false;
+        };
+        row.enabled = !row.enabled;
+        let enabled = row.enabled;
+        self.settings_seq += 1;
+        self.settings_email_committed = Some((group.to_string(), enabled));
+        self.last_action = format!("settings-email:{group}:{enabled}");
+        true
+    }
+
+    /// The reset confirmation's open state (React's ConfirmationDialog).
+    fn set_settings_reset_confirm(&mut self, open: bool) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Onboarding {
+            return false;
+        }
+        if self.settings_reset_confirm == open {
+            return false;
+        }
+        self.settings_reset_confirm = open;
+        self.last_action = if open {
+            "settings-reset-open".to_string()
+        } else {
+            "settings-reset-cancel".to_string()
+        };
+        true
+    }
+
+    /// The confirmed reset (React's dialog's Reset): the one-shot
+    /// observable drives resetGettingStartedProgress; the refetch's
+    /// truth lands after (the optimistic zero paints when the adopt
+    /// consumes the observable).
+    fn commit_settings_onboarding_reset(&mut self) -> bool {
+        if !self.settings_screen
+            || self.settings_page != SettingsPage::Onboarding
+            || !self.settings_reset_confirm
+        {
+            return false;
+        }
+        self.settings_reset_confirm = false;
+        self.settings_seq += 1;
+        self.settings_onboarding_reset_committed = Some(self.settings_seq);
+        if let Some(onboarding) = self.settings_onboarding.as_mut() {
+            onboarding.completed_count = 0;
+        }
+        self.last_action = "settings-reset-commit".to_string();
+        true
+    }
+
+    /// The theme select's pick (React's Select onValueChange): the state
+    /// adopts, the menu closes, and the observable carries the value the
+    /// bridge's localStorage writer binds. The current value's pick closes
+    /// without a republish (React's Select only fires on a change).
+    fn pick_settings_theme(&mut self, value: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::General {
+            return false;
+        }
+        if !SETTINGS_THEME_OPTIONS.contains(&value) {
+            return false;
+        }
+        self.settings_theme_menu = false;
+        if self.settings_theme.as_deref() == Some(value) {
+            return true;
+        }
+        self.settings_theme = Some(value.to_string());
+        self.last_action = format!("settings-theme:{value}");
+        true
+    }
+
+    /// The guide sidebar's switch (React's Switch onCheckedChange): the
+    /// state flips and the observable carries it — the same localStorage
+    /// key the General page's switch binds (one setting, two rows).
+    fn toggle_settings_guide_sidebar(&mut self) -> bool {
+        if !self.settings_screen {
+            return false;
+        }
+        let shown = !self.settings_guide_sidebar.unwrap_or(true);
+        self.settings_guide_sidebar = Some(shown);
+        self.last_action = format!("settings-guide-sidebar:{shown}");
+        true
+    }
+
+    /// The usage page's preset chip (React's QuickSelectButtonGroup → the
+    /// URL's ?range=; the shell publishes the preset and the bridge
+    /// refetches the scan with it).
+    fn set_settings_usage_preset(&mut self, preset: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Usage {
+            return false;
+        }
+        if !SETTINGS_USAGE_PRESETS.contains(&preset) {
+            return false;
+        }
+        let current = self
+            .settings_usage
+            .as_ref()
+            .and_then(|usage| usage.preset.clone())
+            .unwrap_or_else(|| "30d".to_string());
+        if current == preset {
+            return false;
+        }
+        if let Some(usage) = self.settings_usage.as_mut() {
+            usage.preset = Some(preset.to_string());
+        }
+        self.last_action = format!("settings-usage-preset:{preset}");
+        true
+    }
+
+    /// The breakdown card's slice-family switch (React's local select).
+    fn select_settings_usage_breakdown(&mut self, key: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Usage {
+            return false;
+        }
+        if !matches!(key, "source" | "workflow" | "project" | "model") {
+            return false;
+        }
+        let current = self
+            .settings_usage_breakdown
+            .clone()
+            .unwrap_or_else(|| "source".to_string());
+        if current == key {
+            return false;
+        }
+        self.settings_usage_breakdown = Some(key.to_string());
+        self.last_action = format!("settings-usage-breakdown:{key}");
+        true
+    }
+
+    /// The portable core behind `apply_settings_overview` (String errors),
+    /// the native tests' entry.
+    pub fn apply_settings_overview_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_overview_core(json)
+    }
+
+    fn apply_settings_overview_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings overview: {err}"))?;
+        let account_value = value
+            .get("account")
+            .ok_or_else(|| "settings overview: no account card".to_string())?;
+        let account = SettingsAccount {
+            name: string_prop(account_value, "name"),
+            email: string_prop(account_value, "email"),
+            account_label: string_prop(account_value, "accountLabel"),
+            badge: string_prop(account_value, "badge"),
+        };
+        let usage = value.get("usageCard").and_then(parse_settings_usage_card);
+        let getting_started = value.get("gettingStarted").and_then(|card| {
+            Some((
+                u32_prop(card, "completedCount")?,
+                u32_prop(card, "totalTasks")?,
+            ))
+        });
+        let notifications_card = value.get("notificationsCard").and_then(|card| {
+            Some((
+                u32_prop(card, "enabledCount")?,
+                u32_prop(card, "totalCount")?,
+            ))
+        });
+        let (integrations, mcp_plugins) = match value.get("connections") {
+            Some(connections) => {
+                let integrations = connections.get("integrations").and_then(|rows| {
+                    rows.as_array().map(|rows| {
+                        rows.iter()
+                            .filter_map(|row| {
+                                Some((
+                                    row.get("service")?.as_str()?.to_string(),
+                                    row.get("needsReauth").and_then(Value::as_bool)?,
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                });
+                let mcp_plugins = connections
+                    .get("mcpPlugins")
+                    .and_then(Value::as_array)
+                    .map(|rows| rows.to_vec())
+                    .unwrap_or_default();
+                (integrations, mcp_plugins)
+            }
+            None => (None, Vec::new()),
+        };
+        self.settings_overview = Some(SettingsOverview {
+            account,
+            usage,
+            getting_started,
+            notifications_card,
+            integrations,
+            mcp_plugins,
+        });
+        Ok(1)
+    }
+
+    pub fn apply_settings_notifications_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_notifications_core(json)
+    }
+
+    fn apply_settings_notifications_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings notifications: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "settings notifications: not a list".to_string())?;
+        let prefs: Vec<SettingsNotificationPref> = rows
+            .iter()
+            .filter_map(|row| {
+                Some(SettingsNotificationPref {
+                    group: row.get("group")?.as_str()?.to_string(),
+                    enabled: row.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
+            .collect();
+        let count = prefs.len() as u32;
+        self.settings_notifications = Some(prefs);
+        Ok(count)
+    }
+
+    pub fn apply_settings_onboarding_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_onboarding_core(json)
+    }
+
+    fn apply_settings_onboarding_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings onboarding: {err}"))?;
+        self.settings_onboarding = Some(SettingsOnboarding {
+            enabled: value
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            is_complete: value
+                .get("isComplete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            completed_count: u32_prop(&value, "completedCount").unwrap_or(0),
+            total_tasks: u32_prop(&value, "totalTasks").unwrap_or(0),
+        });
+        Ok(1)
+    }
+
+    pub fn apply_settings_mcp_catalog_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_mcp_catalog_core(json)
+    }
+
+    fn apply_settings_mcp_catalog_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings mcp: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "settings mcp: not a list".to_string())?
+            .to_vec();
+        let count = rows.len() as u32;
+        self.settings_mcp_plugins = Some(rows);
+        Ok(count)
+    }
+
+    pub fn apply_settings_integrations_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_integrations_core(json)
+    }
+
+    fn apply_settings_integrations_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings integrations: {err}"))?;
+        let sandbox = value.get("mode").and_then(Value::as_str) == Some("sandbox");
+        let rows = value
+            .get("integrations")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        (
+                            string_prop(row, "service"),
+                            row.get("userIntegrations")
+                                .and_then(Value::as_array)
+                                .map(|rows| rows.to_vec())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let count = rows.len() as u32;
+        self.settings_integrations = Some(SettingsIntegrations { sandbox, rows });
+        Ok(count)
+    }
+
+    pub fn apply_settings_usage_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_usage_core(json)
+    }
+
+    /// The portable core behind `set_settings_theme` (String errors),
+    /// the native tests' entry.
+    pub fn set_settings_theme_native(&mut self, theme: &str) -> Result<(), String> {
+        self.set_settings_theme_core(theme)
+    }
+
+    fn set_settings_theme_core(&mut self, theme: &str) -> Result<(), String> {
+        if !SETTINGS_THEME_OPTIONS.contains(&theme) {
+            return Err("settings theme: unknown value".to_string());
+        }
+        self.settings_theme = Some(theme.to_string());
+        Ok(())
+    }
+
+    fn apply_settings_usage_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings usage: {err}"))?;
+        let range = value
+            .get("range")
+            .ok_or_else(|| "settings usage: no range".to_string())?;
+        let insights_raw = value.get("insights");
+        let (total_usd, previous_total_usd, session_usd, daily) = match insights_raw {
+            Some(insights) => (
+                f64_prop(insights, "totalUsd").unwrap_or(0.0),
+                f64_prop(insights, "previousTotalUsd").unwrap_or(0.0),
+                f64_prop(insights, "sessionUsd").unwrap_or(0.0),
+                parse_daily_points(insights),
+            ),
+            None => (0.0, 0.0, 0.0, Vec::new()),
+        };
+        self.settings_usage = Some(SettingsUsage {
+            preset: string_prop(range, "preset"),
+            from: string_prop(range, "from"),
+            to: string_prop(range, "to"),
+            days: u32_prop(range, "days").unwrap_or(30),
+            allowance: value.get("allowance").and_then(parse_settings_allowance),
+            total_usd,
+            previous_total_usd,
+            session_usd,
+            daily,
+            session_count: u32_prop(&value, "sessionCount").unwrap_or(0),
+            breakdowns: ["source", "workflow", "project", "model"]
+                .iter()
+                .filter_map(|key| {
+                    let slices = insights_raw
+                        .and_then(|insights| insights.get("breakdowns"))?
+                        .get(*key)?
+                        .as_array()?
+                        .iter()
+                        .map(|row| SettingsUsageSource {
+                            label: string_prop(row, "label"),
+                            cost_usd: f64_prop(row, "costUsd").unwrap_or(0.0),
+                        })
+                        .collect::<Vec<_>>();
+                    Some(((*key).to_string(), slices))
+                })
+                .collect(),
+        });
+        Ok(1)
+    }
+}
+
+/// One string prop out of a scanned object (absent stays absent).
+fn string_prop(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn f64_prop(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64)
+}
+
+fn u32_prop(value: &Value, key: &str) -> Option<u32> {
+    value
+        .get(key)
+        .and_then(Value::as_f64)
+        .map(|count| count.max(0.0) as u32)
+}
+
+/// The insights' daily points (the [{date, count}] rows, capped at the
+/// sparkline's window).
+fn parse_daily_points(insights: &Value) -> Vec<(String, f64)> {
+    insights
+        .get("daily")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    (
+                        string_prop(row, "date").unwrap_or_default(),
+                        f64_prop(row, "count").unwrap_or(0.0),
+                    )
+                })
+                .take(SETTINGS_SPARKLINE_CAP)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The scanned allowance's shape (the raw kinds; unknown kinds drop —
+/// describeAllowance's unhandled arm is a React panic, the shell's
+/// fail-soft drops the meter instead).
+fn parse_settings_allowance(value: &Value) -> Option<SettingsAllowance> {
+    let kind = value.get("kind")?.as_str()?.to_string();
+    if !matches!(kind.as_str(), "memberCap" | "uncapped" | "selfServe") {
+        return None;
+    }
+    Some(SettingsAllowance {
+        kind,
+        used_cents: f64_prop(value, "usedCents").or_else(|| f64_prop(value, "spentCents")),
+        limit_cents: f64_prop(value, "limitCents").or_else(|| f64_prop(value, "grantedCents")),
+        plan: string_prop(value, "plan"),
+        period: string_prop(value, "period"),
+        on_demand_cents: f64_prop(value, "onDemandCents"),
+    })
+}
+
+/// The overview's usageCard shape (a null/absent card stays absent — the
+/// page renders the card only when the insights exist).
+fn parse_settings_usage_card(value: &Value) -> Option<SettingsOverviewUsage> {
+    if !value.is_object() {
+        return None;
+    }
+    Some(SettingsOverviewUsage {
+        total_usd: f64_prop(value, "totalUsd").unwrap_or(0.0),
+        previous_total_usd: f64_prop(value, "previousTotalUsd").unwrap_or(0.0),
+        session_usd: f64_prop(value, "sessionUsd").unwrap_or(0.0),
+        days: u32_prop(value, "days").unwrap_or(30),
+        daily: parse_daily_points(value),
+        sources: value
+            .get("sources")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| SettingsUsageSource {
+                        label: string_prop(row, "label"),
+                        cost_usd: f64_prop(row, "costUsd").unwrap_or(0.0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        allowance: value.get("allowance").and_then(parse_settings_allowance),
+    })
+}
+
+impl AppInteractions {
+    /// The settings pages' published state (the ui_state's "settings"
+    /// key): the page, the rail's tap rects, the pages' scanned data, and
+    /// the write lanes' one-shot observables.
+    fn settings_state_json(&mut self) -> Value {
+        let nav = self
+            .settings_nav_layout()
+            .1
+            .iter()
+            .map(|(page, x, y, w, h)| {
+                json!({
+                    "slug": page.slug(),
+                    "label": page.label(),
+                    "x": x,
+                    "y": y,
+                    "width": w,
+                    "height": h,
+                })
+            })
+            .collect::<Vec<_>>();
+        let overview = self.settings_overview.as_ref().map(|overview| {
+            let mut card = json!({
+                "account": {
+                    "name": overview.account.name,
+                    "email": overview.account.email,
+                    "accountLabel": overview.account.account_label,
+                    "badge": overview.account.badge,
+                },
+                "gettingStarted": match overview.getting_started {
+                    Some((completed, total)) => json!({
+                        "completedCount": completed,
+                        "totalTasks": total,
+                    }),
+                    None => Value::Null,
+                },
+                "notificationsCard": match overview.notifications_card {
+                    Some((enabled, total)) => json!({
+                        "enabledCount": enabled,
+                        "totalCount": total,
+                    }),
+                    None => Value::Null,
+                },
+            });
+            if let Some(usage) = &overview.usage {
+                card["usageCard"] = json!({
+                    "totalUsd": usage.total_usd,
+                    "previousTotalUsd": usage.previous_total_usd,
+                    "sessionUsd": usage.session_usd,
+                    "days": usage.days,
+                    "daily": usage
+                        .daily
+                        .iter()
+                        .map(|(date, count)| json!({"date": date, "count": count}))
+                        .collect::<Vec<_>>(),
+                    "sources": usage
+                        .sources
+                        .iter()
+                        .map(|source| {
+                            json!({"label": source.label, "costUsd": source.cost_usd})
+                        })
+                        .collect::<Vec<_>>(),
+                    "allowance": settings_allowance_json(usage.allowance.as_ref()),
+                });
+            }
+            let mcps = settings_available_mcps(&overview.mcp_plugins);
+            let broken = overview
+                .integrations
+                .as_ref()
+                .map(|rows| rows.iter().filter(|(_, needs)| *needs).count())
+                .unwrap_or(0)
+                + mcps.iter().filter(|row| row.auth == "reconnect").count();
+            card["connections"] = json!({
+                "integrations": match &overview.integrations {
+                    Some(rows) => Value::from(
+                        rows.iter()
+                            .map(|(service, needs_reauth)| {
+                                json!({"service": service, "needsReauth": needs_reauth})
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    None => Value::Null,
+                },
+                "mcps": mcps
+                    .iter()
+                    .map(|row| {
+                        json!({
+                            "slug": row.slug,
+                            "name": row.name,
+                            "auth": row.auth,
+                            "needsConnection": row.needs_connection,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                "broken": broken,
+            });
+            card
+        });
+        json!({
+            "page": self.settings_page.slug(),
+            "nav": nav,
+            "overview": overview,
+            "notifications": self.settings_notifications.as_ref().map(|rows| {
+                rows.iter()
+                    .map(|row| json!({"group": row.group, "enabled": row.enabled}))
+                    .collect::<Vec<_>>()
+            }),
+            "onboarding": self.settings_onboarding.as_ref().map(|onboarding| {
+                json!({
+                    "enabled": onboarding.enabled,
+                    "isComplete": onboarding.is_complete,
+                    "completedCount": onboarding.completed_count,
+                    "totalTasks": onboarding.total_tasks,
+                })
+            }),
+            "resetConfirm": self.settings_reset_confirm,
+            "integrations": self.settings_integrations.as_ref().map(|page| {
+                json!({
+                    "mode": if page.sandbox { "sandbox" } else { "org" },
+                    "integrations": page
+                        .rows
+                        .iter()
+                        .map(|(service, rows)| {
+                            json!({"service": service, "userIntegrations": rows})
+                        })
+                        .collect::<Vec<_>>(),
+                })
+            }),
+            "mcpPlugins": self.settings_mcp_plugins.clone().unwrap_or_default(),
+            "usage": self.settings_usage.as_ref().map(|usage| {
+                json!({
+                    "preset": usage.preset,
+                    "from": usage.from,
+                    "to": usage.to,
+                    "days": usage.days,
+                    "allowance": settings_allowance_json(usage.allowance.as_ref()),
+                    "totalUsd": usage.total_usd,
+                    "previousTotalUsd": usage.previous_total_usd,
+                    "sessionUsd": usage.session_usd,
+                    "daily": usage
+                        .daily
+                        .iter()
+                        .map(|(date, count)| json!({"date": date, "count": count}))
+                        .collect::<Vec<_>>(),
+                    "sessionCount": usage.session_count,
+                })
+            }),
+            "emailCommitted": match &self.settings_email_committed {
+                Some((group, enabled)) => json!({"group": group, "enabled": enabled}),
+                None => Value::Null,
+            },
+            "onboardingResetCommitted": match self.settings_onboarding_reset_committed {
+                Some(seq) => json!({ "seq": seq }),
+                None => Value::Null,
+            },
+            "guideOpenCommitted": match self.settings_guide_open_committed {
+                Some(seq) => json!({ "seq": seq }),
+                None => Value::Null,
+            },
+            "profile": self.settings_profile.as_ref().map(|profile| {
+                json!({
+                    "name": profile.name,
+                    "email": profile.email,
+                })
+            }),
+            "theme": self
+                .settings_theme
+                .clone()
+                .unwrap_or_else(|| "system".to_string()),
+            "guideSidebar": self.settings_guide_sidebar.unwrap_or(true),
+            "themeMenu": self.settings_theme_menu,
+        })
+    }
+
+    /// The rail's layout (React's visibleGroups with the carried pages:
+    /// Account [Overview, Notifications, Onboarding], Connections
+    /// [Integrations, MCPs], and the lone Usage item — a lone item names
+    /// its group, React's own rule). One geometry both the paint and the
+    /// tap dispatch read, so the two can never drift: the group labels'
+    /// y positions and each item's painted tap rect.
+    fn settings_nav_layout(&self) -> SettingsNavLayout {
+        let groups: [(&str, &[SettingsPage]); 3] = [
+            (
+                "Account",
+                &[
+                    SettingsPage::Overview,
+                    SettingsPage::General,
+                    SettingsPage::Notifications,
+                    SettingsPage::Onboarding,
+                ],
+            ),
+            (
+                "Connections",
+                &[SettingsPage::Integrations, SettingsPage::Mcps],
+            ),
+            ("Usage", &[SettingsPage::Usage]),
+        ];
+        let mut labels = Vec::new();
+        let mut items = Vec::new();
+        let mut y = SETTINGS_RAIL_Y;
+        for (group, pages) in groups {
+            labels.push((group, y));
+            // The group label (text-xs) then the items (h-7, gap-px).
+            y += SETTINGS_GROUP_LABEL_H + SETTINGS_GROUP_INNER_GAP;
+            for (index, page) in pages.iter().enumerate() {
+                if index > 0 {
+                    y += 1.0;
+                }
+                items.push((
+                    *page,
+                    SETTINGS_RAIL_X,
+                    y,
+                    SETTINGS_RAIL_W,
+                    SETTINGS_NAV_ROW_H,
+                ));
+                y += SETTINGS_NAV_ROW_H;
+            }
+            y += SETTINGS_GROUP_GAP;
+        }
+        (labels, items)
+    }
+
+    /// The rail item under the point (the painted geometry's own rule).
+    fn settings_nav_page_at(&self, x: f64, y: f64) -> Option<SettingsPage> {
+        self.settings_nav_layout()
+            .1
+            .into_iter()
+            .find(|(_, ix, iy, iw, ih)| x >= *ix && x <= ix + iw && y >= *iy && y <= iy + ih)
+            .map(|(page, _, _, _, _)| page)
+    }
+
+    /// The settings pages' tap regions (the search dispatch's contract:
+    /// Some while the screen owns the main column — an affordance hit
+    /// dispatches, any other covered tap swallows; None lets the shell's
+    /// own controls keep working, React's sidebar persists).
+    fn dispatch_settings_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.settings_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        // The reset confirmation is a modal: its buttons route first, an
+        // outside tap closes it (the house dialogs' dismissal rule).
+        if self.settings_reset_confirm {
+            if let Some(label) = self.settings_confirm_button_at(x, y) {
+                if label == "Reset" {
+                    self.commit_settings_onboarding_reset();
+                } else {
+                    self.set_settings_reset_confirm(false);
+                }
+                return Some(self.outcome(1));
+            }
+            self.set_settings_reset_confirm(false);
+            return Some(self.outcome(1));
+        }
+        // The rail: the page switch (React's route navigation).
+        if let Some(page) = self.settings_nav_page_at(x, y) {
+            self.select_settings_page(page);
+            return Some(self.outcome(1));
+        }
+        // The page's own affordances (each returns whether it acted).
+        let acted = match self.settings_page {
+            SettingsPage::Overview => self.dispatch_overview_tap(x, y),
+            SettingsPage::General => self.dispatch_general_tap(x, y),
+            SettingsPage::Notifications => self.dispatch_notifications_tap(x, y),
+            SettingsPage::Onboarding => self.dispatch_onboarding_tap(x, y),
+            SettingsPage::Usage => self.dispatch_usage_tap(x, y),
+            // The integrations and MCPs pages paint rows and statuses;
+            // their connect/reconnect actions ride the integration OAuth
+            // flows (external URLs) — a follow-up lane.
+            SettingsPage::Integrations | SettingsPage::Mcps => false,
+        };
+        Some(self.outcome(u32::from(acted)))
+    }
+
+    /// The overview page's acting links (React's CardLinks): Details →
+    /// the usage page, Continue → the onboarding page, the notifications
+    /// card's Manage → the notifications page, the connections card's
+    /// Manage → the integrations page and Browse → the MCPs page, and
+    /// the account card's Preferences button → the General page
+    /// (React's /settings/general).
+    fn dispatch_overview_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if self.settings_overview.is_none() {
+            return false;
+        }
+        if hits(settings_overview_preferences_rect()) {
+            self.select_settings_page(SettingsPage::General);
+            return true;
+        }
+        if hits(settings_usage_details_rect()) {
+            self.select_settings_page(SettingsPage::Usage);
+            return true;
+        }
+        if self
+            .settings_overview
+            .as_ref()
+            .is_some_and(|overview| overview.getting_started.is_some())
+            && hits(settings_getting_started_link_rect())
+        {
+            self.select_settings_page(SettingsPage::Onboarding);
+            return true;
+        }
+        if self
+            .settings_overview
+            .as_ref()
+            .is_some_and(|overview| overview.notifications_card.is_some())
+            && hits(settings_notifications_card_link_rect(
+                self.settings_overview
+                    .as_ref()
+                    .is_some_and(|overview| overview.getting_started.is_some()),
+            ))
+        {
+            self.select_settings_page(SettingsPage::Notifications);
+            return true;
+        }
+        if hits(settings_connections_manage_rect()) {
+            self.select_settings_page(SettingsPage::Integrations);
+            return true;
+        }
+        if hits(settings_connections_browse_rect()) {
+            self.select_settings_page(SettingsPage::Mcps);
+            return true;
+        }
+        false
+    }
+
+    /// The General page's affordances (React's ProfileCard and
+    /// AppearanceCard): the theme select's trigger and menu, the guide
+    /// sidebar's switch, and the Log out ghost.
+    fn dispatch_general_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        // The open menu owns its area (the house menus' rule): an option
+        // pick routes, an outside tap closes (swallowed either way).
+        if self.settings_theme_menu {
+            if let Some(value) = settings_general_theme_option_at(x, y) {
+                return self.pick_settings_theme(value);
+            }
+            self.settings_theme_menu = false;
+            return true;
+        }
+        if hits(settings_general_theme_trigger_rect()) {
+            self.settings_theme_menu = true;
+            self.last_action = "settings-theme-menu-open".to_string();
+            return true;
+        }
+        if hits(settings_general_guide_switch_rect()) {
+            return self.toggle_settings_guide_sidebar();
+        }
+        if hits(settings_general_logout_rect()) {
+            // The bridge's signOut watcher consumes any action ending
+            // "Log out" (the hamburger menu's mapping is the same shape).
+            self.last_action = "settings-log-out:Log out".to_string();
+            return true;
+        }
+        false
+    }
+
+    /// The notifications page's switches (React's Switch rows; the flip
+    /// is optimistic and the observable carries it).
+    fn dispatch_notifications_tap(&mut self, x: f64, y: f64) -> bool {
+        let Some(index) = self.settings_notification_switch_at(x, y) else {
+            return false;
+        };
+        let Some(prefs) = self.settings_notifications.as_ref() else {
+            return false;
+        };
+        let group = prefs[index].group.clone();
+        self.toggle_settings_notification(&group)
+    }
+
+    /// The onboarding page's bottom row: the guide sidebar's switch (the
+    /// General page's same setting), the Open guide button (React's
+    /// handleOpenGuide publishes its one-shot; the bridge ensures the
+    /// guide is enabled and opens it), and the Reset progress ghost (the
+    /// confirm dialog opens from it; React disables it at zero progress —
+    /// the disabled button executes nothing).
+    fn dispatch_onboarding_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if hits(settings_onboarding_guide_switch_rect()) {
+            return self.toggle_settings_guide_sidebar();
+        }
+        if hits(settings_onboarding_open_guide_rect()) {
+            self.settings_seq += 1;
+            self.settings_guide_open_committed = Some(self.settings_seq);
+            self.last_action = "settings-open-guide-commit".to_string();
+            return true;
+        }
+        let enabled = self
+            .settings_onboarding
+            .as_ref()
+            .is_some_and(|onboarding| onboarding.completed_count > 0);
+        if !enabled {
+            return false;
+        }
+        let (rx, ry, rw, rh) = settings_onboarding_reset_rect();
+        if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+            return self.set_settings_reset_confirm(true);
+        }
+        false
+    }
+
+    /// The usage page's preset chips (React's QuickSelectButtonGroup) and
+    /// the breakdown card's slice-family chips.
+    fn dispatch_usage_tap(&mut self, x: f64, y: f64) -> bool {
+        if let Some(preset) = settings_usage_preset_at(x, y) {
+            return self.set_settings_usage_preset(preset);
+        }
+        if let Some(key) = settings_usage_breakdown_at(x, y) {
+            return self.select_settings_usage_breakdown(key);
+        }
+        false
+    }
+
+    /// The open notifications row's switch index under the point.
+    fn settings_notification_switch_at(&self, x: f64, y: f64) -> Option<usize> {
+        let prefs = self.settings_notifications.as_ref()?;
+        SETTINGS_EMAIL_GROUPS
+            .iter()
+            .enumerate()
+            .filter(|(index, (group, _, _))| {
+                prefs.iter().any(|row| &row.group == group)
+                    && settings_notification_switch_rect(*index).is_some()
+            })
+            .find(|(index, _)| {
+                let (sx, sy, sw, sh) = settings_notification_switch_rect(*index).unwrap();
+                x >= sx && x <= sx + sw && y >= sy && y <= sy + sh
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// The confirm dialog's button under the point.
+    fn settings_confirm_button_at(&self, x: f64, y: f64) -> Option<&'static str> {
+        let (cancel, reset) = settings_confirm_button_rects();
+        for (label, (bx, by, bw, bh)) in [("Cancel", cancel), ("Reset", reset)] {
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                return Some(label);
+            }
+        }
+        None
+    }
+}
+
+/// formatUsd (React's usage-format: the USD currency style, two decimals,
+/// grouped thousands).
+fn settings_format_usd(amount: f64) -> String {
+    let rounded = (amount * 100.0).round() / 100.0;
+    let whole = rounded.trunc().abs() as i64;
+    let cents = ((rounded.abs() - rounded.abs().trunc()) * 100.0).round() as i64;
+    let sign = if rounded < 0.0 { "-" } else { "" };
+    let grouped = {
+        let digits = whole.to_string();
+        let mut out = String::new();
+        for (index, ch) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+        out
+    };
+    format!("{sign}${grouped}.{cents:02}")
+}
+
+/// formatCents (the cents-shaped allowances render through the same USD
+/// style).
+fn settings_format_cents(cents: f64) -> String {
+    settings_format_usd(cents / 100.0)
+}
+
+/// The allowances' shared wording (describeAllowance): the label, the
+/// meter (None when the kind measures nothing), and the detail line.
+fn settings_describe_allowance(
+    allowance: &SettingsAllowance,
+) -> (String, Option<(f64, f64)>, String) {
+    match allowance.kind.as_str() {
+        "memberCap" => {
+            let (label, window) = match allowance.period.as_deref() {
+                Some("DAILY") => ("Daily spending limit", "today"),
+                Some("WEEKLY") => ("Weekly spending limit", "this week"),
+                Some("MONTHLY") => ("Monthly spending limit", "this month"),
+                _ => ("Spending limit", "in total"),
+            };
+            let meter = allowance
+                .used_cents
+                .zip(allowance.limit_cents)
+                .filter(|(_, limit)| *limit > 0.0);
+            let detail = match meter {
+                Some((used, limit)) => {
+                    format!("{:.0}% used {window}", (used / limit * 100.0).min(100.0))
+                }
+                None => format!("100% used {window}"),
+            };
+            (label.to_string(), meter, detail)
+        }
+        "uncapped" => (
+            "Spending limit".to_string(),
+            None,
+            "Your organization hasn't capped your usage.".to_string(),
+        ),
+        _ => {
+            // selfServe: the meter rides used/granted; the status line
+            // names the on-demand balance, a lapsed subscription, or the
+            // plan (sandboxPlanName).
+            let individual = matches!(
+                allowance.plan.as_deref(),
+                Some("individual") | Some("expired")
+            );
+            let label = if individual {
+                "Monthly included AI usage"
+            } else {
+                "Included AI usage"
+            };
+            let meter = allowance
+                .used_cents
+                .zip(allowance.limit_cents)
+                .filter(|(_, limit)| *limit > 0.0);
+            let status = if allowance.on_demand_cents.is_some() {
+                format!(
+                    "{} on-demand balance",
+                    settings_format_cents(allowance.on_demand_cents.unwrap_or(0.0))
+                )
+            } else if allowance.plan.as_deref() == Some("expired") {
+                "Subscription expired".to_string()
+            } else {
+                match allowance.plan.as_deref() {
+                    Some("individual") | Some("expired") => "Individual".to_string(),
+                    Some("paused") => "Paused".to_string(),
+                    _ => "Free plan".to_string(),
+                }
+            };
+            let detail = match meter {
+                Some((used, limit)) => {
+                    format!("{:.0}% used · {status}", (used / limit * 100.0).min(100.0))
+                }
+                None => format!("0% used · {status}"),
+            };
+            (label.to_string(), meter, detail)
+        }
+    }
+}
+
+/// SpendDelta's copy (the current window against the prior one).
+fn settings_spend_delta(current: f64, previous: f64, days: u32) -> String {
+    let window = if days == 1 {
+        "prior 1 day".to_string()
+    } else {
+        format!("prior {days} days")
+    };
+    if previous == 0.0 {
+        return if current == 0.0 {
+            "No spend in this period".to_string()
+        } else {
+            format!("No spend in the {window}")
+        };
+    }
+    let change = (current - previous) / previous;
+    let arrow = if change >= 0.0 { "↑" } else { "↓" };
+    format!(
+        "{arrow} {:.0}% {} than the {window}",
+        (change.abs() * 100.0),
+        if change >= 0.0 { "more" } else { "less" }
+    )
+}
+
+/// The overview card rows' derived MCP view (mcpAvailableServers: the
+/// installed plugins only, the member auth derived, problems first).
+struct SettingsMcpRow {
+    slug: String,
+    name: String,
+    auth: &'static str,
+    needs_connection: bool,
+}
+
+/// mcpInstalledForMember: on the member's list unless they opted out —
+/// added, or installed for everyone by default.
+fn settings_mcp_installed(plugin: &Value) -> bool {
+    if plugin
+        .get("optedOut")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    plugin
+        .get("added")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || plugin
+            .get("offering")
+            .and_then(|offering| offering.get("installMode"))
+            .and_then(Value::as_str)
+            == Some("default_on")
+}
+
+/// mcpMemberAuth: reconnect beats ready beats the not-signed-in kinds.
+fn settings_mcp_auth(plugin: &Value) -> &'static str {
+    if plugin
+        .get("needsReauth")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return "reconnect";
+    }
+    let connected = plugin
+        .get("connected")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let auth_kind = plugin
+        .get("authKind")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    if auth_kind == "none" || connected {
+        return "ready";
+    }
+    if auth_kind == "oauth" {
+        "signIn"
+    } else {
+        "credentials"
+    }
+}
+
+/// mcpAuthorizeLabel: the sign-in button's copy per auth kind.
+fn settings_mcp_authorize_label(auth: &str) -> &'static str {
+    match auth {
+        "signIn" => "Sign in",
+        "credentials" => "Connect",
+        _ => "Reconnect",
+    }
+}
+
+/// authRank (problems first: reconnect, then the not-signed-in kinds,
+/// then ready).
+fn settings_mcp_auth_rank(auth: &str) -> u8 {
+    match auth {
+        "reconnect" => 0,
+        "ready" => 2,
+        _ => 1,
+    }
+}
+
+fn settings_available_mcps(plugins: &[Value]) -> Vec<SettingsMcpRow> {
+    let mut rows: Vec<SettingsMcpRow> = plugins
+        .iter()
+        .filter(|plugin| settings_mcp_installed(plugin))
+        .filter_map(|plugin| {
+            Some(SettingsMcpRow {
+                slug: plugin.get("slug")?.as_str()?.to_string(),
+                name: plugin
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                auth: settings_mcp_auth(plugin),
+                needs_connection: !plugin
+                    .get("added")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        })
+        .collect();
+    rows.sort_by_key(|row| settings_mcp_auth_rank(row.auth));
+    rows
+}
+
+fn settings_allowance_json(allowance: Option<&SettingsAllowance>) -> Value {
+    match allowance {
+        Some(allowance) => json!({
+            "kind": allowance.kind,
+            "usedCents": allowance.used_cents,
+            "limitCents": allowance.limit_cents,
+            "plan": allowance.plan,
+            "period": allowance.period,
+        }),
+        None => Value::Null,
+    }
+}
+
+// ── Settings parity: the painted geometry (React-derived; one source for
+// the paint and the tap dispatch) ────────────────────────────────────────────
+
+/// The overview page's account card (the content row: the 48px avatar, the
+/// name + `email · label` lines, the badge pill at the right).
+const SETTINGS_ACCOUNT_CARD: (f64, f64, f64, f64) = (554.0, 180.0, 1322.0, 88.0);
+/// The overview grid's top (the space-y-6 after the account card) and its
+/// two columns (lg:grid-cols-2 at the 1322px content width; the gap-4's
+/// 16px rides the two columns' fixed starts).
+const SETTINGS_OVERVIEW_GRID_Y: f64 = 292.0;
+/// The usage card (header + the total block + the 48px sparkline + up to
+/// three source rows + the allowance summary behind the border-t).
+const SETTINGS_USAGE_CARD_H: f64 = 448.0;
+/// The compact cards' height (the icon chip + the two text lines).
+const SETTINGS_COMPACT_CARD_H: f64 = 88.0;
+/// The connections card's height (the header + both sections' rows).
+const SETTINGS_CONNECTIONS_CARD_H: f64 = 448.0;
+/// The connections card's content start (the header's two text lines) and
+/// the row pitch (ConnectionRow min-h-9).
+const SETTINGS_CONNECTIONS_CONTENT_Y: f64 = 392.0;
+const SETTINGS_CONNECTIONS_ROW_PITCH: f64 = 36.0;
+/// The notifications page's card (h3 "Email" + the three rows, py-4
+/// separated).
+const SETTINGS_NOTIF_CARD_Y: f64 = 212.0;
+const SETTINGS_NOTIF_ROW_PITCH: f64 = 76.0;
+const SETTINGS_NOTIF_ROW_COUNT: usize = 3;
+/// The onboarding page's card and its inner progress box.
+const SETTINGS_ONBOARDING_CARD_H: f64 = 276.0;
+const SETTINGS_ONBOARDING_BOX: (f64, f64, f64, f64) = (574.0, 252.0, 1282.0, 100.0);
+/// The reset confirmation's dialog (the house dialog band, centered).
+const SETTINGS_CONFIRM_BOX: (f64, f64, f64, f64) = (750.0, 456.0, 420.0, 168.0);
+/// The usage page's summary tiles (lg:grid-cols-3 gap-3) and the two
+/// report cards below (lg:grid-cols-5: the chart 3 cols, the breakdown 2).
+const SETTINGS_TILE_W: f64 = 432.7;
+const SETTINGS_TILE_H: f64 = 132.0;
+const SETTINGS_USAGE_CHART_W: f64 = 786.0;
+const SETTINGS_USAGE_REPORT_H: f64 = 264.0;
+
+fn settings_usage_card_rect() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_OVERVIEW_GRID_Y,
+        SETTINGS_COL_W,
+        SETTINGS_USAGE_CARD_H,
+    )
+}
+
+fn settings_connections_card_rect() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_OVERVIEW_COL_X,
+        SETTINGS_OVERVIEW_GRID_Y,
+        SETTINGS_COL_W,
+        SETTINGS_CONNECTIONS_CARD_H,
+    )
+}
+
+fn settings_usage_details_rect() -> (f64, f64, f64, f64) {
+    let (x, y, w, _) = settings_usage_card_rect();
+    (x + w - 20.0 - 64.0, y + 22.0, 64.0, 20.0)
+}
+
+/// The compact cards ride the grid's left column, stacked after the usage
+/// card (the flex gap-4); the notifications card shifts down when the
+/// getting-started card renders (React's own conditional stack).
+fn settings_getting_started_card_rect(
+    getting_started_present: bool,
+) -> Option<(f64, f64, f64, f64)> {
+    if !getting_started_present {
+        return None;
+    }
+    let (_, gy, _, gh) = settings_usage_card_rect();
+    Some((
+        SETTINGS_CONTENT_X,
+        gy + gh + 16.0,
+        SETTINGS_COL_W,
+        SETTINGS_COMPACT_CARD_H,
+    ))
+}
+
+fn settings_notifications_card_rect(getting_started_present: bool) -> (f64, f64, f64, f64) {
+    let base = settings_getting_started_card_rect(getting_started_present)
+        .map(|(_, y, _, h)| y + h + 16.0)
+        .unwrap_or_else(|| {
+            let (_, gy, _, gh) = settings_usage_card_rect();
+            gy + gh + 16.0
+        });
+    (
+        SETTINGS_CONTENT_X,
+        base,
+        SETTINGS_COL_W,
+        SETTINGS_COMPACT_CARD_H,
+    )
+}
+
+fn settings_getting_started_link_rect() -> (f64, f64, f64, f64) {
+    let (_, y, w, _) = settings_getting_started_card_rect(true).expect("present when queried");
+    (SETTINGS_CONTENT_X + w - 20.0 - 84.0, y + 24.0, 84.0, 20.0)
+}
+
+fn settings_notifications_card_link_rect(getting_started_present: bool) -> (f64, f64, f64, f64) {
+    let (_, y, w, _) = settings_notifications_card_rect(getting_started_present);
+    (SETTINGS_CONTENT_X + w - 20.0 - 78.0, y + 24.0, 78.0, 20.0)
+}
+
+/// The connections card's sections (the label rows and the rows' starts)
+/// given the integrations section's presence and row count — the MCPs
+/// section follows the integrations rows (self-serve renders no
+/// integrations section at all).
+fn settings_connections_sections(
+    integrations_present: bool,
+    integration_rows: usize,
+) -> ((f64, f64), (f64, f64)) {
+    let content_y = SETTINGS_CONNECTIONS_CONTENT_Y;
+    let int_label_y = if integrations_present {
+        content_y
+    } else {
+        // No integrations section: the MCPs section starts at the content.
+        f64::NAN
+    };
+    let int_rows_y = content_y + 24.0;
+    let mcps_label_y = if integrations_present {
+        int_rows_y + integration_rows as f64 * SETTINGS_CONNECTIONS_ROW_PITCH + 20.0
+    } else {
+        content_y
+    };
+    (
+        (int_label_y, int_rows_y),
+        (mcps_label_y, mcps_label_y + 24.0),
+    )
+}
+
+fn settings_connections_manage_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_connections_card_rect();
+    let ((int_label_y, _), _) = settings_connections_sections(true, 0);
+    (cx + cw - 20.0 - 70.0, int_label_y - 2.0, 70.0, 20.0)
+}
+
+fn settings_connections_browse_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_connections_card_rect();
+    let (_, (mcps_label_y, _)) = settings_connections_sections(true, 0);
+    (cx + cw - 20.0 - 74.0, mcps_label_y - 2.0, 74.0, 20.0)
+}
+
+/// The notifications page's row rect (the card's py-4 rows; the first
+/// row's top pad rides inside the pitch).
+fn settings_notification_row_rect(index: usize) -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_NOTIF_CARD_Y + 8.0 + index as f64 * SETTINGS_NOTIF_ROW_PITCH,
+        1322.0,
+        SETTINGS_NOTIF_ROW_PITCH - 8.0,
+    )
+}
+
+fn settings_notification_switch_rect(index: usize) -> Option<(f64, f64, f64, f64)> {
+    if index >= SETTINGS_NOTIF_ROW_COUNT {
+        return None;
+    }
+    let (_, ry, _, _) = settings_notification_row_rect(index);
+    Some((
+        SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - SETTINGS_SWITCH_W,
+        ry + 28.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    ))
+}
+
+fn settings_onboarding_card_rect() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_PAGE_TOP,
+        1322.0,
+        SETTINGS_ONBOARDING_CARD_H,
+    )
+}
+
+/// The onboarding card's bottom row (React's card footer: the guide
+/// sidebar's switch on the left, the Reset progress ghost and the Open
+/// guide button on the right).
+fn settings_onboarding_row_y() -> f64 {
+    let (_, cy, _, ch) = settings_onboarding_card_rect();
+    cy + ch - SETTINGS_CARD_PAD - 32.0
+}
+
+/// The Reset progress button (the ghost; left of the Open guide button,
+/// the confirm dialog opens from it). React disables it at zero progress.
+fn settings_onboarding_reset_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_onboarding_card_rect();
+    (
+        cx + cw - SETTINGS_CARD_PAD - 96.0 - 8.0 - 120.0,
+        settings_onboarding_row_y(),
+        120.0,
+        32.0,
+    )
+}
+
+/// The Open guide button (the row's right end; React's size-sm default
+/// variant — the primary fill).
+fn settings_onboarding_open_guide_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_onboarding_card_rect();
+    (
+        cx + cw - SETTINGS_CARD_PAD - 96.0,
+        settings_onboarding_row_y(),
+        96.0,
+        32.0,
+    )
+}
+
+/// The guide sidebar's switch (the row's left end; the same state the
+/// General page's switch binds — one setting, two rows).
+fn settings_onboarding_guide_switch_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, _, _) = settings_onboarding_card_rect();
+    (
+        cx + SETTINGS_CARD_PAD,
+        settings_onboarding_row_y() + 6.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    )
+}
+
+/// The General page's cards (React's ProfileCard and AppearanceCard in
+/// the space-y-6 column: the account card's avatar row, the appearance
+/// card's theme row, divider, and guide-sidebar row).
+const SETTINGS_GENERAL_ACCOUNT_CARD: (f64, f64, f64, f64) = (554.0, 208.0, 1322.0, 96.0);
+const SETTINGS_GENERAL_APPEARANCE_CARD: (f64, f64, f64, f64) = (554.0, 356.0, 1322.0, 168.0);
+
+/// The theme select's trigger (React's SelectTrigger w-36 h-9) and its
+/// popup's rows (React's SelectContent: one h-9 row per option).
+const SETTINGS_THEME_TRIGGER_W: f64 = 144.0;
+const SETTINGS_THEME_TRIGGER_H: f64 = 36.0;
+const SETTINGS_THEME_MENU_ROW_H: f64 = 36.0;
+const SETTINGS_THEME_OPTIONS: [&str; 3] = ["light", "dark", "system"];
+const SETTINGS_THEME_LABELS: [&str; 3] = ["Light", "Dark", "System"];
+
+fn settings_general_theme_trigger_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+    (
+        cx + cw - SETTINGS_CARD_PAD - SETTINGS_THEME_TRIGGER_W,
+        cy + 24.0,
+        SETTINGS_THEME_TRIGGER_W,
+        SETTINGS_THEME_TRIGGER_H,
+    )
+}
+
+fn settings_general_theme_menu_rect() -> (f64, f64, f64, f64) {
+    let (tx, ty, tw, th) = settings_general_theme_trigger_rect();
+    (
+        tx,
+        ty + th + 6.0,
+        tw,
+        SETTINGS_THEME_OPTIONS.len() as f64 * SETTINGS_THEME_MENU_ROW_H + 8.0,
+    )
+}
+
+fn settings_general_theme_option_at(x: f64, y: f64) -> Option<&'static str> {
+    let (mx, my, mw, _) = settings_general_theme_menu_rect();
+    if x < mx || x > mx + mw {
+        return None;
+    }
+    SETTINGS_THEME_OPTIONS
+        .iter()
+        .enumerate()
+        .find(|(index, _)| {
+            let ry = my + 4.0 + *index as f64 * SETTINGS_THEME_MENU_ROW_H;
+            y >= ry && y <= ry + SETTINGS_THEME_MENU_ROW_H
+        })
+        .map(|(_, value)| *value)
+}
+
+/// The guide sidebar's switch (the appearance card's second row's right
+/// end; the onboarding card's row binds the same state).
+fn settings_general_guide_switch_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+    (
+        cx + cw - SETTINGS_CARD_PAD - SETTINGS_SWITCH_W,
+        cy + 108.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    )
+}
+
+/// The profile card's Log out ghost (the card row's right end; React's
+/// ghost variant paints the label only, the destructive red).
+fn settings_general_logout_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_ACCOUNT_CARD;
+    (cx + cw - SETTINGS_CARD_PAD - 96.0, cy + 32.0, 96.0, 32.0)
+}
+
+/// The overview account card's Preferences outline button (the stacked
+/// CardAction's second row under the badge pill).
+fn settings_overview_preferences_rect() -> (f64, f64, f64, f64) {
+    let (ax, ay, aw, _) = SETTINGS_ACCOUNT_CARD;
+    (ax + aw - SETTINGS_CARD_PAD - 104.0, ay + 46.0, 104.0, 28.0)
+}
+
+fn settings_confirm_button_rects() -> (Rect, Rect) {
+    let (dx, dy, dw, dh) = SETTINGS_CONFIRM_BOX;
+    (
+        (dx + dw - 20.0 - 184.0, dy + dh - 20.0 - 32.0, 92.0, 32.0),
+        (dx + dw - 20.0 - 84.0, dy + dh - 20.0 - 32.0, 84.0, 32.0),
+    )
+}
+
+/// The usage page's preset chips (the header row's right end; the
+/// calendar picker is the custom-range follow-up).
+const SETTINGS_USAGE_PRESET_CHIP_W: f64 = 56.0;
+const SETTINGS_USAGE_PRESET_CHIP_H: f64 = 32.0;
+
+fn settings_usage_preset_rects() -> Vec<(&'static str, Rect)> {
+    SETTINGS_USAGE_PRESETS
+        .iter()
+        .enumerate()
+        .map(|(index, preset)| {
+            (
+                *preset,
+                (
+                    SETTINGS_CONTENT_RIGHT - 348.0 + index as f64 * 60.0,
+                    SETTINGS_TITLE_Y - 4.0,
+                    SETTINGS_USAGE_PRESET_CHIP_W,
+                    SETTINGS_USAGE_PRESET_CHIP_H,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn settings_usage_preset_at(x: f64, y: f64) -> Option<&'static str> {
+    settings_usage_preset_rects()
+        .into_iter()
+        .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+        .map(|(preset, _)| preset)
+}
+
+/// The breakdown card's slice-family chips (the card header's
+/// QuickSelectButtonGroup).
+const SETTINGS_BREAKDOWN_KEYS: [&str; 4] = ["source", "workflow", "project", "model"];
+const SETTINGS_BREAKDOWN_LABELS: [&str; 4] = ["Source", "Workflows", "Projects", "Models"];
+
+fn settings_usage_breakdown_rects() -> Vec<(&'static str, Rect)> {
+    let (bx, by, bw, _) = settings_usage_breakdown_card();
+    let chip_w = (bw - 32.0 - 6.0) / 4.0;
+    SETTINGS_BREAKDOWN_KEYS
+        .iter()
+        .enumerate()
+        .map(|(index, key)| {
+            (
+                *key,
+                (
+                    bx + 16.0 + index as f64 * (chip_w + 2.0),
+                    by + 58.0,
+                    chip_w,
+                    28.0,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn settings_usage_breakdown_at(x: f64, y: f64) -> Option<&'static str> {
+    settings_usage_breakdown_rects()
+        .into_iter()
+        .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+        .map(|(key, _)| key)
+}
+
+fn settings_usage_breakdown_card() -> (f64, f64, f64, f64) {
+    let chart_w = SETTINGS_USAGE_CHART_W;
+    (
+        SETTINGS_CONTENT_X + chart_w + 16.0,
+        SETTINGS_PAGE_TOP + SETTINGS_TILE_H + 16.0,
+        1322.0 - chart_w - 16.0,
+        SETTINGS_USAGE_REPORT_H,
+    )
+}
+
+fn settings_usage_chart_card() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_PAGE_TOP + SETTINGS_TILE_H + 16.0,
+        SETTINGS_USAGE_CHART_W,
+        SETTINGS_USAGE_REPORT_H,
+    )
+}
+
+// ── Settings parity: the pages' paint (React-derived geometry; every
+// screen is "frame unverified" until Alec's Figma inventory lands) ────────
+impl AppInteractions {
+    /// The settings pages' main-column paint (the /search precedent: the
+    /// page's chrome paints over the covered chat surface, its own z-band
+    /// above the overlays).
+    fn settings_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SETTINGS_Z_BASE + offset;
+        // The surface: the React layout's own bg-background fills the main
+        // column (square, full-bleed — the page docks like the /search
+        // page's column).
+        nodes.push(SceneNode::Rect {
+            x: 276.0,
+            y: 52.0,
+            width: 1620.0,
+            height: 1028.0,
+            color_rgba: COLOR_WHITE,
+            z_index: z(0),
+        });
+        self.paint_settings_rail(&mut nodes, z(1));
+        match self.settings_page {
+            SettingsPage::Overview => self.paint_settings_overview(&mut nodes, z(1)),
+            SettingsPage::General => self.paint_settings_general(&mut nodes, z(1)),
+            SettingsPage::Notifications => self.paint_settings_notifications(&mut nodes, z(1)),
+            SettingsPage::Onboarding => self.paint_settings_onboarding(&mut nodes, z(1)),
+            SettingsPage::Integrations => self.paint_settings_integrations(&mut nodes, z(1)),
+            SettingsPage::Mcps => self.paint_settings_mcps(&mut nodes, z(1)),
+            SettingsPage::Usage => self.paint_settings_usage(&mut nodes, z(1)),
+        }
+        if self.settings_reset_confirm {
+            self.paint_settings_confirm(&mut nodes, z(60));
+        }
+        nodes
+    }
+
+    /// The secondary-nav rail (React's SettingsNav: the group labels
+    /// text-xs muted, the items h-7 rounded-sm — the active page's row
+    /// carries the bg-secondary fill).
+    fn paint_settings_rail(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        let (labels, items) = self.settings_nav_layout();
+        for (label, y) in labels {
+            nodes.push(text_node(
+                label,
+                SETTINGS_RAIL_X + 6.0,
+                y,
+                12.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+        }
+        for (page, x, y, w, h) in items {
+            if self.settings_page == page {
+                nodes.push(rounded(
+                    x,
+                    y,
+                    w,
+                    h,
+                    4.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z,
+                ));
+            }
+            nodes.push(text_node(
+                page.label(),
+                x + 16.0,
+                y + 6.0,
+                13.0,
+                COLOR_TEXT,
+                z,
+                Some(w - 24.0),
+            ));
+        }
+    }
+
+    /// A page title block (React's PageTitle: the title text-lg
+    /// font-semibold, the description text-sm muted).
+    fn paint_settings_page_title(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        title: &str,
+        description: &str,
+    ) {
+        nodes.push(text_node_weighted(
+            title,
+            SETTINGS_CONTENT_X,
+            SETTINGS_TITLE_Y,
+            18.0,
+            COLOR_TEXT,
+            z,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            description,
+            SETTINGS_CONTENT_X,
+            SETTINGS_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z,
+            Some(900.0),
+        ));
+    }
+
+    /// A card's chrome (rounded-xl border, white fill).
+    fn paint_settings_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        rect: (f64, f64, f64, f64),
+    ) {
+        let (x, y, w, h) = rect;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            SETTINGS_CARD_RADIUS,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+    }
+
+    /// The overview page (React's SettingsOverviewPage): the account
+    /// card, then the two-column grid (the usage/getting-started/
+    /// notifications stack left, the connections card right).
+    fn paint_settings_overview(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Overview",
+            "Your account, connections, and usage at a glance.",
+        );
+        let Some(overview) = self.settings_overview.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        // The account card: the avatar chip (the icon lane's interim), the
+        // name + the `email · label` line, the badge pill.
+        let (ax, ay, aw, ah) = SETTINGS_ACCOUNT_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_ACCOUNT_CARD);
+        nodes.push(SceneNode::Circle {
+            cx: ax + 20.0 + 24.0,
+            cy: ay + ah / 2.0,
+            radius: 24.0,
+            fill_rgba: COLOR_ROW_FILL,
+            stroke_rgba: COLOR_BORDER,
+            stroke_width: 1.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+        let initial = overview
+            .account
+            .name
+            .as_deref()
+            .and_then(|name| name.chars().next())
+            .or_else(|| {
+                overview
+                    .account
+                    .email
+                    .as_deref()
+                    .and_then(|email| email.chars().next())
+            })
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        nodes.push(centered_text(
+            &initial,
+            ax + 20.0,
+            ay + ah / 2.0 - 12.0,
+            48.0,
+            24.0,
+            16.0,
+            COLOR_TEXT,
+            z + 2,
+        ));
+        let shown_name = overview
+            .account
+            .name
+            .clone()
+            .or_else(|| overview.account.email.clone())
+            .unwrap_or_default();
+        nodes.push(text_node_weighted(
+            &shown_name,
+            ax + 84.0,
+            ay + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(aw - 400.0),
+            600,
+        ));
+        let secondary = [
+            overview
+                .account
+                .name
+                .as_ref()
+                .and_then(|_| overview.account.email.clone()),
+            overview.account.account_label.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        nodes.push(text_node(
+            &secondary,
+            ax + 84.0,
+            ay + 46.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(aw - 400.0),
+        ));
+        if let Some(badge) = &overview.account.badge {
+            let badge_w = 12.0 + badge.len() as f64 * 7.5;
+            let bx = ax + aw - SETTINGS_CARD_PAD - badge_w;
+            nodes.push(rounded(
+                bx,
+                ay + 14.0,
+                badge_w,
+                26.0,
+                6.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                badge,
+                bx + 12.0,
+                ay + 19.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+        }
+        // The stacked CardAction's Preferences outline button (React's
+        // /settings/general route; the dispatch routes the tap).
+        let (px, py, pw, ph) = settings_overview_preferences_rect();
+        nodes.push(rounded(
+            px,
+            py,
+            pw,
+            ph,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Preferences",
+            px,
+            py + 6.0,
+            pw,
+            16.0,
+            12.0,
+            COLOR_TEXT,
+            z + 2,
+        ));
+        // The grid.
+        self.paint_settings_usage_card(nodes, z + 1, overview.usage.as_ref());
+        let getting_started_present = overview.getting_started.is_some();
+        if let Some((completed, total)) = overview.getting_started {
+            self.paint_settings_compact_card(
+                nodes,
+                z + 1,
+                settings_getting_started_card_rect(true).expect("present when painted"),
+                "GS",
+                "Getting started",
+                &format!("{completed} of {total} steps done"),
+                "Continue",
+                settings_getting_started_link_rect(),
+                Some((completed, total)),
+            );
+        }
+        if let Some((enabled, total)) = overview.notifications_card {
+            let description = if enabled == 0 {
+                "Email is off for every notification type".to_string()
+            } else if enabled == total {
+                "Email is on for every notification type".to_string()
+            } else {
+                format!("Email is on for {enabled} of {total} notification types")
+            };
+            self.paint_settings_compact_card(
+                nodes,
+                z + 1,
+                settings_notifications_card_rect(getting_started_present),
+                "BL",
+                "Notifications",
+                &description,
+                "Manage",
+                settings_notifications_card_link_rect(getting_started_present),
+                None,
+            );
+        }
+        self.paint_settings_connections_card(nodes, z + 1, &overview);
+    }
+
+    /// The usage card (the header, the 30px total, the delta, the 48px
+    /// sparkline with the zero-bars at their 2px, the top sources, and
+    /// the allowance summary behind the border-t).
+    fn paint_settings_usage_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        usage: Option<&SettingsOverviewUsage>,
+    ) {
+        let (x, y, w, h) = settings_usage_card_rect();
+        self.paint_settings_card(nodes, z, (x, y, w, h));
+        nodes.push(text_node_weighted(
+            "Usage",
+            x + SETTINGS_CARD_PAD,
+            y + 20.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Last 30 days",
+            x + SETTINGS_CARD_PAD,
+            y + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let (lx, ly, lw, _lh) = settings_usage_details_rect();
+        nodes.push(text_node(
+            "Details →",
+            lx,
+            ly + 2.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(lw),
+        ));
+        let Some(usage) = usage else {
+            return;
+        };
+        nodes.push(text_node_weighted(
+            &settings_format_usd(usage.total_usd),
+            x + SETTINGS_CARD_PAD,
+            y + 76.0,
+            30.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            &settings_spend_delta(usage.total_usd, usage.previous_total_usd, usage.days),
+            x + SETTINGS_CARD_PAD,
+            y + 118.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        // The sparkline (React's SpendSparkline: the h-12 flex of flex-1
+        // bars, the zero-days' 2px bars at 35% opacity, the max-scaled
+        // rest with the 6% floor).
+        let spark_x = x + SETTINGS_CARD_PAD;
+        let spark_y = y + 144.0;
+        let spark_w = w - SETTINGS_CARD_PAD * 2.0;
+        let count = usage.daily.len().max(1);
+        let gap = 2.0;
+        let bar_w = ((spark_w - gap * (count.max(2) - 1) as f64) / count as f64).max(2.0);
+        let max = usage
+            .daily
+            .iter()
+            .map(|(_, count)| *count)
+            .fold(0.0_f64, f64::max);
+        for (index, (_, spend)) in usage.daily.iter().enumerate() {
+            let bar_h = if max > 0.0 && *spend > 0.0 {
+                ((spend / max) * 48.0).max(2.88)
+            } else {
+                2.0
+            };
+            nodes.push(rounded(
+                spark_x + index as f64 * (bar_w + gap),
+                spark_y + 48.0 - bar_h,
+                bar_w,
+                bar_h,
+                2.0,
+                if *spend > 0.0 {
+                    COLOR_RING
+                } else {
+                    Rgba(107, 158, 107, 92)
+                },
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+        }
+        // The top sources (up to three, React's slice(0, 3)).
+        let sources_y = spark_y + 64.0;
+        for (index, source) in usage.sources.iter().take(3).enumerate() {
+            let row_y = sources_y + index as f64 * 24.0;
+            nodes.push(text_node(
+                source.label.as_deref().unwrap_or("Other"),
+                spark_x,
+                row_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(220.0),
+            ));
+            nodes.push(text_node_weighted(
+                &settings_format_usd(source.cost_usd),
+                spark_x + 240.0,
+                row_y,
+                13.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(120.0),
+                600,
+            ));
+        }
+        // The allowance summary behind the border-t.
+        let allowance_y = y + h - SETTINGS_CARD_PAD - 64.0;
+        nodes.push(SceneNode::Rect {
+            x: x + SETTINGS_CARD_PAD,
+            y: allowance_y - 16.0,
+            width: w - SETTINGS_CARD_PAD * 2.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z + 1,
+        });
+        if let Some(allowance) = &usage.allowance {
+            let (label, meter, detail) = settings_describe_allowance(allowance);
+            nodes.push(text_node(
+                &label,
+                spark_x,
+                allowance_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(240.0),
+            ));
+            let amount = match meter {
+                Some((used, limit)) => {
+                    format!(
+                        "{} / {}",
+                        settings_format_cents(used),
+                        settings_format_cents(limit)
+                    )
+                }
+                None => "No limit".to_string(),
+            };
+            nodes.push(text_node_weighted(
+                &amount,
+                x + w - SETTINGS_CARD_PAD - 160.0,
+                allowance_y,
+                13.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(160.0),
+                600,
+            ));
+            if let Some((used, limit)) = meter {
+                let meter_y = allowance_y + 24.0;
+                nodes.push(rounded(
+                    spark_x,
+                    meter_y,
+                    w - SETTINGS_CARD_PAD * 2.0,
+                    6.0,
+                    3.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                let pct = ((used / limit) * 100.0).min(100.0);
+                nodes.push(rounded(
+                    spark_x,
+                    meter_y,
+                    ((w - SETTINGS_CARD_PAD * 2.0) * pct / 100.0).max(1.5),
+                    6.0,
+                    3.0,
+                    COLOR_RING,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 2,
+                ));
+            }
+            nodes.push(text_node(
+                &detail,
+                spark_x,
+                allowance_y + 40.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+        }
+    }
+
+    /// A compact card (the icon chip + the title/description + the right
+    /// link, and the optional progress bar).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_settings_compact_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        rect: (f64, f64, f64, f64),
+        icon_label: &str,
+        title: &str,
+        description: &str,
+        link_label: &str,
+        link_rect: (f64, f64, f64, f64),
+        progress: Option<(u32, u32)>,
+    ) {
+        let (x, y, w, h) = rect;
+        self.paint_settings_card(nodes, z, rect);
+        nodes.push(rounded(
+            x + SETTINGS_CARD_PAD,
+            y + (h - 32.0) / 2.0,
+            32.0,
+            32.0,
+            8.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            icon_label,
+            x + SETTINGS_CARD_PAD,
+            y + (h - 32.0) / 2.0 + 8.0,
+            32.0,
+            16.0,
+            11.0,
+            COLOR_MUTED,
+            z + 2,
+        ));
+        nodes.push(text_node_weighted(
+            title,
+            x + SETTINGS_CARD_PAD + 44.0,
+            y + 24.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 260.0),
+            500,
+        ));
+        nodes.push(text_node(
+            description,
+            x + SETTINGS_CARD_PAD + 44.0,
+            y + 46.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(w - 260.0),
+        ));
+        let (lx, ly, lw, _lh) = link_rect;
+        nodes.push(text_node(
+            &format!("{link_label} →"),
+            lx,
+            ly + 2.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(lw),
+        ));
+        if let Some((completed, total)) = progress {
+            let pct = if total > 0 {
+                (completed as f64 / total as f64) * 100.0
+            } else {
+                0.0
+            };
+            let bar_y = y + 68.0;
+            let bar_w = w - SETTINGS_CARD_PAD * 2.0 - 44.0;
+            let bar_x = x + SETTINGS_CARD_PAD + 44.0;
+            nodes.push(rounded(
+                bar_x,
+                bar_y,
+                bar_w,
+                6.0,
+                3.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(rounded(
+                bar_x,
+                bar_y,
+                (bar_w * pct / 100.0).max(1.5),
+                6.0,
+                3.0,
+                COLOR_RING,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 2,
+            ));
+        }
+    }
+
+    /// The connections card (the problems-first copy, the broken badge,
+    /// the integrations rows — Reconnect outline buttons or the Ready
+    /// label — and the MCPs rows sorted problems-first, capped at five
+    /// with the "{n} more" row).
+    fn paint_settings_connections_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        overview: &SettingsOverview,
+    ) {
+        let (x, y, w, h) = settings_connections_card_rect();
+        self.paint_settings_card(nodes, z, (x, y, w, h));
+        let mcps = settings_available_mcps(&overview.mcp_plugins);
+        let broken = overview
+            .integrations
+            .as_ref()
+            .map(|rows| rows.iter().filter(|(_, needs)| *needs).count())
+            .unwrap_or(0)
+            + mcps.iter().filter(|row| row.auth == "reconnect").count();
+        nodes.push(text_node_weighted(
+            "Connections",
+            x + SETTINGS_CARD_PAD,
+            y + 20.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let description = if broken > 0 {
+            if broken == 1 {
+                "1 connection stopped working. Sign in again to keep using it.".to_string()
+            } else {
+                format!("{broken} connections stopped working. Sign in again to keep using them.")
+            }
+        } else if !mcps.is_empty() {
+            let ready = mcps.iter().filter(|row| row.auth == "ready").count();
+            format!("{ready} of {} MCPs ready to use.", mcps.len())
+        } else {
+            "Connect your tools so the assistant can use them.".to_string()
+        };
+        nodes.push(text_node(
+            &description,
+            x + SETTINGS_CARD_PAD,
+            y + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(w - 160.0),
+        ));
+        if broken > 0 {
+            let badge_w = 76.0;
+            let bx = x + w - SETTINGS_CARD_PAD - badge_w;
+            nodes.push(rounded(
+                bx,
+                y + 24.0,
+                badge_w,
+                24.0,
+                6.0,
+                Rgba(255, 214, 130, 60),
+                Rgba(201, 151, 48, 102),
+                1.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &format!("{broken} to fix"),
+                bx + 10.0,
+                y + 29.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+        }
+        let ((int_label_y, int_rows_y), (mcps_label_y, mcp_rows_y)) =
+            settings_connections_sections(overview.integrations.is_some(), {
+                overview.integrations.as_ref().map_or(0, |rows| rows.len())
+            });
+        if let Some(integrations) = &overview.integrations {
+            nodes.push(text_node(
+                "Integrations",
+                x + SETTINGS_CARD_PAD,
+                int_label_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            let (mx, my, mw, _mh) = settings_connections_manage_rect();
+            nodes.push(text_node(
+                "Manage →",
+                mx,
+                my + 2.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(mw),
+            ));
+            // The rows sorted broken-first (React's sort).
+            let mut sorted = integrations.clone();
+            sorted.sort_by_key(|(_, needs_reauth)| !*needs_reauth);
+            for (index, (service, needs_reauth)) in sorted.iter().enumerate() {
+                let row_y = int_rows_y + index as f64 * SETTINGS_CONNECTIONS_ROW_PITCH;
+                nodes.push(rounded(
+                    x + SETTINGS_CARD_PAD,
+                    row_y + 4.0,
+                    24.0,
+                    24.0,
+                    6.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(text_node(
+                    service,
+                    x + SETTINGS_CARD_PAD + 36.0,
+                    row_y + 9.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(360.0),
+                ));
+                if *needs_reauth {
+                    nodes.push(rounded(
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 3.0,
+                        104.0,
+                        28.0,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        z + 1,
+                    ));
+                    nodes.push(centered_text(
+                        "Reconnect",
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 9.0,
+                        104.0,
+                        16.0,
+                        12.0,
+                        COLOR_TEXT,
+                        z + 2,
+                    ));
+                } else {
+                    nodes.push(text_node(
+                        "✓ Ready",
+                        x + w - SETTINGS_CARD_PAD - 70.0,
+                        row_y + 9.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        None,
+                    ));
+                }
+            }
+        } else {
+            nodes.push(text_node(
+                "No storage or project tools connected. Browse integrations",
+                x + SETTINGS_CARD_PAD,
+                int_rows_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+        }
+        nodes.push(text_node(
+            "MCPs",
+            x + SETTINGS_CARD_PAD,
+            mcps_label_y,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let (bx, by, bw, _bh) = settings_connections_browse_rect();
+        nodes.push(text_node(
+            "Browse →",
+            bx,
+            by + 2.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(bw),
+        ));
+        if mcps.is_empty() {
+            nodes.push(text_node(
+                "No MCPs on your list yet. Browse MCPs",
+                x + SETTINGS_CARD_PAD,
+                mcp_rows_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+        } else {
+            for (index, row) in mcps.iter().take(SETTINGS_MAX_MCP_ROWS).enumerate() {
+                let row_y = mcp_rows_y + index as f64 * SETTINGS_CONNECTIONS_ROW_PITCH;
+                nodes.push(rounded(
+                    x + SETTINGS_CARD_PAD,
+                    row_y + 5.0,
+                    24.0,
+                    24.0,
+                    6.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(text_node(
+                    &row.name,
+                    x + SETTINGS_CARD_PAD + 36.0,
+                    row_y + 9.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(360.0),
+                ));
+                if row.auth == "ready" {
+                    nodes.push(text_node(
+                        "✓ Ready",
+                        x + w - SETTINGS_CARD_PAD - 70.0,
+                        row_y + 9.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        None,
+                    ));
+                } else {
+                    let label = settings_mcp_authorize_label(row.auth);
+                    nodes.push(rounded(
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 3.0,
+                        104.0,
+                        28.0,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        z + 1,
+                    ));
+                    nodes.push(centered_text(
+                        label,
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 9.0,
+                        104.0,
+                        16.0,
+                        12.0,
+                        COLOR_TEXT,
+                        z + 2,
+                    ));
+                }
+            }
+            let hidden = mcps.len().saturating_sub(SETTINGS_MAX_MCP_ROWS);
+            if hidden > 0 {
+                nodes.push(text_node(
+                    &format!("{hidden} more"),
+                    x + SETTINGS_CARD_PAD,
+                    mcp_rows_y + SETTINGS_MAX_MCP_ROWS as f64 * SETTINGS_CONNECTIONS_ROW_PITCH,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+        }
+    }
+
+    /// The General page (React's ProfileCard and AppearanceCard): the
+    /// account card rides the /api/docs-session identity the bridge feeds
+    /// (React's own client auth context), the appearance card binds the
+    /// localStorage keys (the theme select and the guide sidebar's
+    /// switch). The Loading… state matches the other pages'.
+    fn paint_settings_general(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "General",
+            "Manage your account and appearance preferences.",
+        );
+        // The account section: the h3 sits above the card (React's
+        // space-y-3 inside the ProfileCard wrapper).
+        nodes.push(text_node_weighted(
+            "Account",
+            SETTINGS_CONTENT_X,
+            SETTINGS_PAGE_TOP,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (ax, ay, aw, ah) = SETTINGS_GENERAL_ACCOUNT_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_GENERAL_ACCOUNT_CARD);
+        nodes.push(SceneNode::Circle {
+            cx: ax + 20.0 + 24.0,
+            cy: ay + ah / 2.0,
+            radius: 24.0,
+            fill_rgba: COLOR_ROW_FILL,
+            stroke_rgba: COLOR_BORDER,
+            stroke_width: 1.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+        if let Some(profile) = self.settings_profile.clone() {
+            let initial = profile
+                .name
+                .as_deref()
+                .and_then(|name| name.chars().next())
+                .or_else(|| {
+                    profile
+                        .email
+                        .as_deref()
+                        .and_then(|email| email.chars().next())
+                })
+                .map(|ch| ch.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string());
+            nodes.push(centered_text(
+                &initial,
+                ax + 20.0,
+                ay + ah / 2.0 - 12.0,
+                48.0,
+                24.0,
+                16.0,
+                COLOR_TEXT,
+                z + 2,
+            ));
+            let tx = ax + 84.0;
+            if let Some(name) = &profile.name {
+                nodes.push(text_node_weighted(
+                    name,
+                    tx,
+                    ay + 24.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(aw - 260.0),
+                    600,
+                ));
+                if let Some(email) = &profile.email {
+                    nodes.push(text_node(
+                        email,
+                        tx,
+                        ay + 50.0,
+                        14.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        Some(aw - 260.0),
+                    ));
+                }
+            } else if let Some(email) = &profile.email {
+                nodes.push(text_node_weighted(
+                    email,
+                    tx,
+                    ay + 24.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(aw - 260.0),
+                    600,
+                ));
+            }
+        } else {
+            nodes.push(text_node(
+                "Loading…",
+                ax + SETTINGS_CARD_PAD,
+                ay + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let (lx, ly, lw, _) = settings_general_logout_rect();
+        nodes.push(centered_text(
+            "Log out",
+            lx,
+            ly + 8.0,
+            lw,
+            16.0,
+            13.0,
+            COLOR_DESTRUCTIVE,
+            z + 1,
+        ));
+        // The appearance section: the theme row, the divider, the
+        // guide-sidebar row (React's space-y-6 with the border-t pt-6).
+        nodes.push(text_node_weighted(
+            "Appearance",
+            SETTINGS_CONTENT_X,
+            ay + ah + 24.0,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (gx, gy, gw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_GENERAL_APPEARANCE_CARD);
+        nodes.push(text_node_weighted(
+            "Theme",
+            gx + SETTINGS_CARD_PAD,
+            gy + 36.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        let (tx, ty, tw, th) = settings_general_theme_trigger_rect();
+        let theme = self
+            .settings_theme
+            .clone()
+            .unwrap_or_else(|| "system".to_string());
+        let label = SETTINGS_THEME_LABELS[SETTINGS_THEME_OPTIONS
+            .iter()
+            .position(|option| *option == theme)
+            .unwrap_or(2)];
+        nodes.push(rounded(
+            tx,
+            ty,
+            tw,
+            th,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            label,
+            tx + 12.0,
+            ty + 10.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(tw - 40.0),
+        ));
+        nodes.push(text_node(
+            "▾",
+            tx + tw - 20.0,
+            ty + 10.0,
+            13.0,
+            COLOR_MUTED,
+            z + 2,
+            None,
+        ));
+        nodes.push(SceneNode::Rect {
+            x: gx + 1.0,
+            y: gy + 84.0,
+            width: gw - 2.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z + 1,
+        });
+        nodes.push(text_node_weighted(
+            "Show getting started guide in sidebar",
+            gx + SETTINGS_CARD_PAD,
+            gy + 116.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(900.0),
+            500,
+        ));
+        nodes.push(text_node(
+            "Display the onboarding checklist in the sidebar.",
+            gx + SETTINGS_CARD_PAD,
+            gy + 138.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(900.0),
+        ));
+        let (sx, sy, sw, sh) = settings_general_guide_switch_rect();
+        let on = self.settings_guide_sidebar.unwrap_or(true);
+        nodes.push(rounded(
+            sx,
+            sy,
+            sw,
+            sh,
+            sh / 2.0,
+            if on { COLOR_RING } else { COLOR_TRACK },
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: if on { sx + sw - 11.0 } else { sx + 11.0 },
+            cy: sy + sh / 2.0,
+            radius: 8.0,
+            fill_rgba: COLOR_WHITE,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 2,
+        });
+        // The theme select's open popup (React's SelectContent).
+        if self.settings_theme_menu {
+            let (mx, my, mw, mh) = settings_general_theme_menu_rect();
+            nodes.push(SceneNode::Shadow {
+                x: mx,
+                y: my,
+                width: mw,
+                height: mh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: z + 3,
+            });
+            nodes.push(rounded(
+                mx,
+                my,
+                mw,
+                mh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 4,
+            ));
+            for (index, (value, label)) in SETTINGS_THEME_OPTIONS
+                .iter()
+                .zip(SETTINGS_THEME_LABELS.iter())
+                .enumerate()
+            {
+                let ry = my + 4.0 + index as f64 * SETTINGS_THEME_MENU_ROW_H;
+                let active = self.settings_theme.as_deref().unwrap_or("system") == *value;
+                nodes.push(text_node_weighted(
+                    label,
+                    mx + 16.0,
+                    ry + 10.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 5,
+                    None,
+                    if active { 600 } else { 400 },
+                ));
+            }
+        }
+    }
+
+    /// The notifications page (the EmailPreferencesCard: the h3 "Email",
+    /// the card's divide-y rows with the schema's copy and the switches).
+    fn paint_settings_notifications(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Notifications",
+            "Choose which notifications also reach you by email.",
+        );
+        nodes.push(text_node_weighted(
+            "Email",
+            SETTINGS_CONTENT_X,
+            SETTINGS_PAGE_TOP,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let card_y = SETTINGS_NOTIF_CARD_Y;
+        let card_h = SETTINGS_NOTIF_ROW_PITCH * SETTINGS_NOTIF_ROW_COUNT as f64 + 8.0;
+        self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, card_y, 1322.0, card_h));
+        let Some(prefs) = self.settings_notifications.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                card_y + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            return;
+        };
+        for (index, (group, label, description)) in SETTINGS_EMAIL_GROUPS.iter().enumerate() {
+            let Some(row) = prefs.iter().find(|row| &row.group == group) else {
+                continue;
+            };
+            let (_, ry, _, _) = settings_notification_row_rect(index);
+            // The divide-y rule's separator above every row after the first.
+            if index > 0 {
+                nodes.push(SceneNode::Rect {
+                    x: SETTINGS_CONTENT_X,
+                    y: ry - 4.0,
+                    width: 1322.0,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z + 1,
+                });
+            }
+            nodes.push(text_node_weighted(
+                label,
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                ry + 6.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(900.0),
+                500,
+            ));
+            nodes.push(text_node(
+                description,
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                ry + 28.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(900.0),
+            ));
+            let (sx, sy, sw, sh) =
+                settings_notification_switch_rect(index).expect("row within the schema");
+            let on = row.enabled;
+            nodes.push(rounded(
+                sx,
+                sy,
+                sw,
+                sh,
+                sh / 2.0,
+                if on { COLOR_RING } else { COLOR_TRACK },
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(SceneNode::Circle {
+                cx: if on { sx + sw - 11.0 } else { sx + 11.0 },
+                cy: sy + sh / 2.0,
+                radius: 8.0,
+                fill_rgba: COLOR_WHITE,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z + 2,
+            });
+        }
+    }
+
+    /// The onboarding page (the GettingStartedSettingsCard: the progress
+    /// box, the labels, and the Reset progress affordance behind its own
+    /// confirmation).
+    fn paint_settings_onboarding(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Onboarding",
+            "Configure the getting started guide and onboarding experience.",
+        );
+        let (cx, cy, cw, ch) = settings_onboarding_card_rect();
+        self.paint_settings_card(nodes, z, (cx, cy, cw, ch));
+        nodes.push(text_node_weighted(
+            "Getting started",
+            cx + SETTINGS_CARD_PAD,
+            cy + 20.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Track your onboarding progress and open the getting started guide.",
+            cx + SETTINGS_CARD_PAD,
+            cy + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(900.0),
+        ));
+        let Some(onboarding) = self.settings_onboarding.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                cx + SETTINGS_CARD_PAD,
+                cy + 76.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            return;
+        };
+        let (bx, by, bw, bh) = SETTINGS_ONBOARDING_BOX;
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            8.0,
+            Rgba(238, 238, 233, 128),
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        let pct = if onboarding.total_tasks > 0 {
+            ((onboarding.completed_count as f64 / onboarding.total_tasks as f64) * 100.0).round()
+        } else {
+            0.0
+        };
+        nodes.push(text_node_weighted(
+            &format!("{pct}%"),
+            bx + 16.0,
+            by + 16.0,
+            24.0,
+            COLOR_TEXT,
+            z + 2,
+            None,
+            600,
+        ));
+        nodes.push(text_node_weighted(
+            "complete",
+            bx + 90.0,
+            by + 26.0,
+            13.0,
+            COLOR_MUTED,
+            z + 2,
+            None,
+            500,
+        ));
+        let progress_label = if onboarding.is_complete {
+            "All tasks complete".to_string()
+        } else if onboarding.completed_count == 0 {
+            "Not started".to_string()
+        } else {
+            format!(
+                "{} of {} tasks complete",
+                onboarding.completed_count, onboarding.total_tasks
+            )
+        };
+        nodes.push(text_node(
+            &progress_label,
+            bx + 16.0,
+            by + 52.0,
+            13.0,
+            COLOR_MUTED,
+            z + 2,
+            None,
+        ));
+        nodes.push(rounded(
+            bx + 16.0,
+            by + bh - 24.0,
+            bw - 32.0,
+            6.0,
+            3.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 2,
+        ));
+        nodes.push(rounded(
+            bx + 16.0,
+            by + bh - 24.0,
+            ((bw - 32.0) * pct / 100.0).max(if pct > 0.0 { 1.5 } else { 0.0 }),
+            6.0,
+            3.0,
+            COLOR_RING,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 3,
+        ));
+        // The bottom row: the guide sidebar's switch (the General page's
+        // same setting), the Reset progress ghost (disabled at zero
+        // progress — the disabled button paints muted and executes
+        // nothing), and the Open guide button (React's default variant —
+        // the primary fill).
+        let (sx, sy, sw, sh) = settings_onboarding_guide_switch_rect();
+        let guide_on = self.settings_guide_sidebar.unwrap_or(true);
+        nodes.push(rounded(
+            sx,
+            sy,
+            sw,
+            sh,
+            sh / 2.0,
+            if guide_on { COLOR_RING } else { COLOR_TRACK },
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: if guide_on { sx + sw - 11.0 } else { sx + 11.0 },
+            cy: sy + sh / 2.0,
+            radius: 8.0,
+            fill_rgba: COLOR_WHITE,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 2,
+        });
+        nodes.push(text_node(
+            "Show guide in sidebar",
+            sx + sw + 10.0,
+            sy + 2.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let enabled = onboarding.completed_count > 0;
+        let (rx, ry, rw, rh) = settings_onboarding_reset_rect();
+        nodes.push(rounded(
+            rx,
+            ry,
+            rw,
+            rh,
+            6.0,
+            COLOR_WHITE,
+            if enabled {
+                COLOR_BORDER
+            } else {
+                Rgba(220, 218, 210, 128)
+            },
+            1.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Reset progress",
+            rx,
+            ry + 8.0,
+            rw,
+            16.0,
+            13.0,
+            if enabled { COLOR_TEXT } else { COLOR_MUTED },
+            z + 2,
+        ));
+        let (ox, oy, ow, oh) = settings_onboarding_open_guide_rect();
+        nodes.push(rounded(
+            ox,
+            oy,
+            ow,
+            oh,
+            6.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Open guide",
+            ox,
+            oy + 8.0,
+            ow,
+            16.0,
+            13.0,
+            COLOR_WHITE,
+            z + 2,
+        ));
+    }
+
+    /// The reset confirmation (React's DialogContent: the title, the
+    /// description, and the outline Cancel beside the primary Reset).
+    fn paint_settings_confirm(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        let (dx, dy, dw, dh) = SETTINGS_CONFIRM_BOX;
+        nodes.push(SceneNode::Shadow {
+            x: dx,
+            y: dy,
+            width: dw,
+            height: dh,
+            radius: 16.0,
+            color_rgba: COLOR_SHADOW,
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur_radius: 32.0,
+            spread: 0.0,
+            z_index: Z_DIALOG_BAND,
+        });
+        nodes.push(rounded(
+            dx,
+            dy,
+            dw,
+            dh,
+            16.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Reset getting started progress?",
+            dx + 20.0,
+            dy + 24.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(dw - 40.0),
+            600,
+        ));
+        nodes.push(text_node(
+            "Your checklist will restart from the beginning.",
+            dx + 20.0,
+            dy + 50.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(dw - 40.0),
+        ));
+        let (cancel, reset) = settings_confirm_button_rects();
+        nodes.push(rounded(
+            cancel.0,
+            cancel.1,
+            cancel.2,
+            cancel.3,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Cancel",
+            cancel.0,
+            cancel.1 + 8.0,
+            cancel.2,
+            16.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+        ));
+        nodes.push(rounded(
+            reset.0,
+            reset.1,
+            reset.2,
+            reset.3,
+            6.0,
+            COLOR_RING,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Reset",
+            reset.0,
+            reset.1 + 8.0,
+            reset.2,
+            16.0,
+            13.0,
+            COLOR_WHITE,
+            z + 2,
+        ));
+    }
+
+    /// The integrations page (the org render's per-service cards, or the
+    /// sandbox upsell's banner and group cards; the connect/reconnect
+    /// actions ride the integration OAuth flows — a follow-up lane).
+    fn paint_settings_integrations(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Integrations",
+            "Connect your apps and services to Nomic.",
+        );
+        let Some(page) = self.settings_integrations.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        if page.sandbox {
+            // The upsell banner (border-primary/20 bg-primary/10): the
+            // headline, the Business & Enterprise badge, the copy, and
+            // the Implement Nomic CTA (the sales dialog is the platform
+            // upsell lane's — the banner paints, the CTA is a follow-up).
+            nodes.push(rounded(
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                1322.0,
+                120.0,
+                12.0,
+                Rgba(105, 154, 137, 26),
+                Rgba(105, 154, 137, 51),
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Integrations",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                SETTINGS_PAGE_TOP + 20.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                500,
+            ));
+            nodes.push(rounded(
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 118.0,
+                SETTINGS_PAGE_TOP + 18.0,
+                168.0,
+                24.0,
+                6.0,
+                Rgba(107, 158, 107, 36),
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                "Business & Enterprise",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 128.0,
+                SETTINGS_PAGE_TOP + 23.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+            nodes.push(text_node(
+                "Connect the systems your firm already runs — project delivery, file storage, and communications — so Nomic works on live data. Available on Business and Enterprise.",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                SETTINGS_PAGE_TOP + 56.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(1000.0),
+            ));
+            // The three group cards (Project delivery, Project
+            // communications, File systems) with their service rows.
+            let groups: [(&str, &str, &[&str]); 3] = [
+                (
+                    "Project delivery",
+                    "Nomic works against live drawings, specs, and project files in Autodesk, Fieldwire, and ProjectWise — so assistants and workflows run on the systems your teams already use.",
+                    &["Autodesk Construction Cloud", "Fieldwire", "ProjectWise"],
+                ),
+                (
+                    "Project communications",
+                    "Bring email into Nomic so assistants can work from project conversations — drafting replies, triaging threads, and starting workflows from the same places your firm coordinates.",
+                    &["Outlook", "Gmail"],
+                ),
+                (
+                    "File systems",
+                    "Keep documents in SharePoint and Egnyte. Nomic connects to the source of truth instead of asking you to re-upload project data.",
+                    &["SharePoint", "Egnyte"],
+                ),
+            ];
+            let mut gy = SETTINGS_PAGE_TOP + 120.0 + 24.0;
+            for (title, description, services) in groups {
+                let card_h = 64.0 + services.len() as f64 * 52.0 + 16.0;
+                self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, gy, 1322.0, card_h));
+                nodes.push(text_node_weighted(
+                    title,
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                    gy + 18.0,
+                    15.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                    600,
+                ));
+                nodes.push(text_node(
+                    description,
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                    gy + 42.0,
+                    13.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(1200.0),
+                ));
+                nodes.push(SceneNode::Rect {
+                    x: SETTINGS_CONTENT_X,
+                    y: gy + 66.0,
+                    width: 1322.0,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z + 1,
+                });
+                for (index, service) in services.iter().enumerate() {
+                    let row_y = gy + 74.0 + index as f64 * 52.0;
+                    nodes.push(rounded(
+                        SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                        row_y + 8.0,
+                        28.0,
+                        28.0,
+                        6.0,
+                        COLOR_TRACK,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 1,
+                    ));
+                    nodes.push(text_node_weighted(
+                        service,
+                        SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 44.0,
+                        row_y + 13.0,
+                        13.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        Some(1000.0),
+                        500,
+                    ));
+                }
+                gy += card_h + 16.0;
+            }
+        } else {
+            // The org render: one card per service with its account rows
+            // (the sign-in states the card carries).
+            let mut cy = SETTINGS_PAGE_TOP;
+            for (service, rows) in &page.rows {
+                let card_h = 88.0 + rows.len() as f64 * 44.0;
+                self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, cy, 1322.0, card_h));
+                nodes.push(text_node_weighted(
+                    service.as_deref().unwrap_or("Integration"),
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                    cy + 20.0,
+                    15.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                    600,
+                ));
+                for (index, row) in rows.iter().enumerate() {
+                    let row_y = cy + 56.0 + index as f64 * 44.0;
+                    let needs_reauth = row
+                        .get("metadata")
+                        .and_then(|metadata| metadata.get("needsReauth"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    nodes.push(text_node(
+                        row.get("id").and_then(Value::as_str).unwrap_or("Account"),
+                        SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                        row_y + 6.0,
+                        13.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        Some(700.0),
+                    ));
+                    if needs_reauth {
+                        nodes.push(rounded(
+                            SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                            row_y,
+                            104.0,
+                            28.0,
+                            6.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            z + 1,
+                        ));
+                        nodes.push(centered_text(
+                            "Reconnect",
+                            SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                            row_y + 6.0,
+                            104.0,
+                            16.0,
+                            12.0,
+                            COLOR_TEXT,
+                            z + 2,
+                        ));
+                    } else {
+                        nodes.push(text_node(
+                            "✓ Ready",
+                            SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 70.0,
+                            row_y + 6.0,
+                            12.0,
+                            COLOR_MUTED,
+                            z + 1,
+                            None,
+                        ));
+                    }
+                }
+                cy += card_h + 16.0;
+            }
+        }
+    }
+
+    /// The MCPs page (the catalog's rows: the installed/not-installed
+    /// plugins with the member auth's labels; the add/detail dialogs are
+    /// the MCP dialogs lane's follow-up).
+    fn paint_settings_mcps(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "MCPs",
+            "Connect MCPs, then choose which ones the assistant may use.",
+        );
+        let Some(plugins) = self.settings_mcp_plugins.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        let mut cy = SETTINGS_PAGE_TOP;
+        for plugin in &plugins {
+            let installed = settings_mcp_installed(plugin);
+            let auth = settings_mcp_auth(plugin);
+            let name = plugin.get("name").and_then(Value::as_str).unwrap_or("MCP");
+            let subtitle = plugin
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let card_h = 84.0;
+            self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, cy, 1322.0, card_h));
+            nodes.push(rounded(
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                cy + 20.0,
+                32.0,
+                32.0,
+                8.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node_weighted(
+                name,
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 44.0,
+                cy + 20.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(900.0),
+                500,
+            ));
+            if !subtitle.is_empty() {
+                nodes.push(text_node(
+                    subtitle,
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 44.0,
+                    cy + 42.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(1000.0),
+                ));
+            }
+            if installed && auth == "ready" {
+                nodes.push(text_node(
+                    "✓ Ready",
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 70.0,
+                    cy + 32.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            } else if installed {
+                let label = settings_mcp_authorize_label(auth);
+                nodes.push(rounded(
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 26.0,
+                    104.0,
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z + 1,
+                ));
+                nodes.push(centered_text(
+                    label,
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 32.0,
+                    104.0,
+                    16.0,
+                    12.0,
+                    COLOR_TEXT,
+                    z + 2,
+                ));
+            } else {
+                nodes.push(rounded(
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 26.0,
+                    104.0,
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z + 1,
+                ));
+                nodes.push(centered_text(
+                    "Add",
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 32.0,
+                    104.0,
+                    16.0,
+                    12.0,
+                    COLOR_TEXT,
+                    z + 2,
+                ));
+            }
+            cy += card_h + 12.0;
+        }
+    }
+
+    /// The usage page (the range shell's header + the preset chips, the
+    /// three summary tiles, the daily-spend chart, and the breakdown
+    /// card; the activity card waits on the sessions lane).
+    fn paint_settings_usage(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Usage",
+            "Your AI spend across sessions and workflows.",
+        );
+        // The preset chips (React's QuickSelectButtonGroup at the header's
+        // right; the active preset carries the filled treatment).
+        let active = self
+            .settings_usage
+            .as_ref()
+            .and_then(|usage| usage.preset.clone())
+            .unwrap_or_else(|| "30d".to_string());
+        for (preset, (px, py, pw, ph)) in settings_usage_preset_rects() {
+            let is_active = preset == active;
+            nodes.push(rounded(
+                px,
+                py,
+                pw,
+                ph,
+                6.0,
+                if is_active { COLOR_TRACK } else { COLOR_WHITE },
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(centered_text(
+                preset,
+                px,
+                py + 8.0,
+                pw,
+                16.0,
+                12.0,
+                COLOR_TEXT,
+                z + 1,
+            ));
+        }
+        let Some(usage) = self.settings_usage.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        // The three tiles (the allowance tile's label/amount/detail, the
+        // Spend tile, the Sessions tile).
+        let tile_specs: [(f64, f64); 3] = [
+            (SETTINGS_CONTENT_X, SETTINGS_PAGE_TOP),
+            (
+                SETTINGS_CONTENT_X + SETTINGS_TILE_W + 12.0,
+                SETTINGS_PAGE_TOP,
+            ),
+            (
+                SETTINGS_CONTENT_X + 2.0 * (SETTINGS_TILE_W + 12.0),
+                SETTINGS_PAGE_TOP,
+            ),
+        ];
+        let (allowance_label, allowance_meter, allowance_detail) = usage
+            .allowance
+            .as_ref()
+            .map(settings_describe_allowance)
+            .unwrap_or_else(|| ("Spending limit".to_string(), None, String::new()));
+        let tile_texts: [(String, String, String); 3] = [
+            (
+                allowance_label,
+                match allowance_meter {
+                    Some((used, limit)) => format!(
+                        "{} / {}",
+                        settings_format_cents(used),
+                        settings_format_cents(limit)
+                    ),
+                    None => "No limit".to_string(),
+                },
+                allowance_detail,
+            ),
+            (
+                "Spend".to_string(),
+                settings_format_usd(usage.total_usd),
+                settings_spend_delta(usage.total_usd, usage.previous_total_usd, usage.days),
+            ),
+            (
+                "Sessions".to_string(),
+                usage.session_count.to_string(),
+                if usage.session_count > 0 {
+                    format!(
+                        "{} average per session",
+                        settings_format_usd(usage.session_usd / usage.session_count as f64)
+                    )
+                } else {
+                    "Sessions and workflow runs".to_string()
+                },
+            ),
+        ];
+        for ((tx, ty), (label, value, detail)) in tile_specs.iter().zip(tile_texts.iter()) {
+            self.paint_settings_card(nodes, z, (*tx, *ty, SETTINGS_TILE_W, SETTINGS_TILE_H));
+            nodes.push(text_node(
+                label,
+                tx + 16.0,
+                ty + 16.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(SETTINGS_TILE_W - 32.0),
+            ));
+            nodes.push(text_node_weighted(
+                value,
+                tx + 16.0,
+                ty + 40.0,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(SETTINGS_TILE_W - 32.0),
+                600,
+            ));
+            nodes.push(text_node(
+                detail,
+                tx + 16.0,
+                ty + 76.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(SETTINGS_TILE_W - 32.0),
+            ));
+        }
+        if let Some((used, limit)) = allowance_meter {
+            let meter_y = tile_specs[0].1 + 100.0;
+            nodes.push(rounded(
+                tile_specs[0].0 + 16.0,
+                meter_y,
+                SETTINGS_TILE_W - 32.0,
+                6.0,
+                3.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            let pct = ((used / limit) * 100.0).min(100.0);
+            nodes.push(rounded(
+                tile_specs[0].0 + 16.0,
+                meter_y,
+                ((SETTINGS_TILE_W - 32.0) * pct / 100.0).max(1.5),
+                6.0,
+                3.0,
+                COLOR_RING,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 2,
+            ));
+        }
+        // The daily-spend chart (the bar variant; the empty copy when the
+        // window carries no spend).
+        let (chx, chy, chw, chh) = settings_usage_chart_card();
+        self.paint_settings_card(nodes, z, (chx, chy, chw, chh));
+        nodes.push(text_node_weighted(
+            "Daily spend",
+            chx + 16.0,
+            chy + 18.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "By UTC day",
+            chx + 16.0,
+            chy + 40.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        if usage.daily.is_empty() {
+            nodes.push(text_node(
+                "No spend in this period",
+                chx + 16.0,
+                chy + 120.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(chw - 32.0),
+            ));
+        } else {
+            let count = usage.daily.len();
+            let spark_y = chy + 72.0;
+            let spark_h = chh - 96.0;
+            let spark_w = chw - 32.0;
+            let gap = 3.0;
+            let bar_w = ((spark_w - gap * (count.max(2) - 1) as f64) / count as f64).max(2.0);
+            let max = usage
+                .daily
+                .iter()
+                .map(|(_, spend)| *spend)
+                .fold(0.0_f64, f64::max);
+            for (index, (_, spend)) in usage.daily.iter().enumerate() {
+                let bar_h = if max > 0.0 && *spend > 0.0 {
+                    ((spend / max) * spark_h).max(3.0)
+                } else {
+                    2.0
+                };
+                nodes.push(rounded(
+                    chx + 16.0 + index as f64 * (bar_w + gap),
+                    spark_y + spark_h - bar_h,
+                    bar_w,
+                    bar_h,
+                    2.0,
+                    if *spend > 0.0 {
+                        COLOR_RING
+                    } else {
+                        Rgba(107, 158, 107, 92)
+                    },
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+            }
+        }
+        // The breakdown card (the family chips + the slice rows' share
+        // bars; the selected family rides the published state).
+        let (bx, by, bw, bh) = settings_usage_breakdown_card();
+        self.paint_settings_card(nodes, z, (bx, by, bw, bh));
+        nodes.push(text_node_weighted(
+            "Where it went",
+            bx + 16.0,
+            by + 16.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Share of spend in this period",
+            bx + 16.0,
+            by + 36.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let selected = self
+            .settings_usage_breakdown
+            .clone()
+            .unwrap_or_else(|| "source".to_string());
+        for (key, (rx, ry, rw, rh)) in settings_usage_breakdown_rects() {
+            let index = SETTINGS_BREAKDOWN_KEYS
+                .iter()
+                .position(|known| *known == key)
+                .unwrap_or(0);
+            let is_active = key == selected;
+            nodes.push(rounded(
+                rx,
+                ry,
+                rw,
+                rh,
+                6.0,
+                if is_active { COLOR_TRACK } else { COLOR_WHITE },
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            nodes.push(centered_text(
+                SETTINGS_BREAKDOWN_LABELS[index],
+                rx,
+                ry + 6.0,
+                rw,
+                16.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+            ));
+        }
+        let slices = usage
+            .breakdowns
+            .iter()
+            .find(|(key, _)| *key == selected)
+            .map(|(_, slices)| slices.clone())
+            .unwrap_or_default();
+        if slices.is_empty() {
+            let empty = match selected.as_str() {
+                "workflow" => "No workflow runs in this period",
+                "project" => "No project spend in this period",
+                "model" => "No model usage in this period",
+                _ => "No spend in this period",
+            };
+            nodes.push(text_node(
+                empty,
+                bx + 16.0,
+                by + 110.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(bw - 32.0),
+            ));
+        } else {
+            let total = slices.iter().map(|slice| slice.cost_usd).sum::<f64>();
+            let max = slices
+                .iter()
+                .map(|slice| slice.cost_usd)
+                .fold(0.0_f64, f64::max);
+            for (index, slice) in slices.iter().take(6).enumerate() {
+                let row_y = by + 104.0 + index as f64 * 40.0;
+                nodes.push(text_node(
+                    slice.label.as_deref().unwrap_or("Other"),
+                    bx + 16.0,
+                    row_y,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(bw - 160.0),
+                ));
+                nodes.push(text_node_weighted(
+                    &settings_format_usd(slice.cost_usd),
+                    bx + bw - 120.0,
+                    row_y,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(70.0),
+                    600,
+                ));
+                let share = if total > 0.0 {
+                    slice.cost_usd / total
+                } else {
+                    0.0
+                };
+                nodes.push(text_node(
+                    &if share > 0.0 && share < 0.005 {
+                        "<1%".to_string()
+                    } else {
+                        format!("{:.0}%", share * 100.0)
+                    },
+                    bx + bw - 52.0,
+                    row_y,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(36.0),
+                ));
+                nodes.push(rounded(
+                    bx + 16.0,
+                    row_y + 20.0,
+                    bw - 32.0,
+                    6.0,
+                    3.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    bx + 16.0,
+                    row_y + 20.0,
+                    ((bw - 32.0) * (if max > 0.0 { slice.cost_usd / max } else { 0.0 })).max(1.5),
+                    6.0,
+                    3.0,
+                    Rgba(105, 154, 137, 204),
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 2,
+                ));
+            }
+        }
+    }
 }
 
 /// The ⌘K palette's overlay paint (React's GlobalFileSearchDialog) — app

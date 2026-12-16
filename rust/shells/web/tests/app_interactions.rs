@@ -478,11 +478,17 @@ fn sidebar_items_and_past_rows_select_with_visible_highlights() {
         .expect("v0 envelope parses");
     assert_eq!(tap(&mut d, "drive"), "select:drive");
     assert_eq!(tap(&mut d, "workflows"), "select:workflows");
-    assert_eq!(tap(&mut d, "profile"), "select:profile");
+    // Settings parity: the profile strip is React's sidebar user menu's
+    // trigger now — tapping it opens the menu (Personal Settings / Log
+    // out), it no longer reports a bare selection.
+    assert_eq!(tap(&mut d, "profile"), "menu-open:profile");
     let s = state(&mut d);
     assert_eq!(s["selection"]["drive"], true);
     assert_eq!(s["selection"]["workflows"], true);
-    assert_eq!(s["selection"]["profile"], true);
+    assert_eq!(
+        s["menu"], "profile",
+        "the profile strip's menu opens (the user-menu mapping)"
+    );
 
     let (rx, ry, rw, _) = rect(&d, "past-rows");
     // Drive slice 1: the sidebar's Drive item now OPENS the drive area
@@ -15457,6 +15463,1060 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
     );
 }
 
+// ── Settings parity: the /settings pages (LPM-14; React is the spec) ────────
+
+/// The overview page's scanned six cards (the bridge's
+/// getNomicSettingsOverview output shape).
+fn settings_overview_json() -> String {
+    r#"{
+        "account": {"name": "Alec Candidato", "email": "alec@nomic.ai",
+                    "accountLabel": "Nomic", "badge": "Admin"},
+        "usageCard": {
+            "totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2, "days": 30,
+            "daily": [{"date": "2026-12-01", "count": 0.4}, {"date": "2026-12-02", "count": 0.0}],
+            "sources": [{"key": "assistant", "label": "Assistant", "costUsd": 24.2}],
+            "allowance": {"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}
+        },
+        "gettingStarted": {"completedCount": 3, "totalTasks": 7},
+        "notificationsCard": {"enabledCount": 2, "totalCount": 3},
+        "connections": {
+            "integrations": [{"service": "sharepoint", "needsReauth": false},
+                             {"service": "google-drive", "needsReauth": true}],
+            "mcpPlugins": [
+                {"slug": "github", "name": "GitHub", "authKind": "oauth", "connected": true,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {"installMode": "default_on"}},
+                {"slug": "linear", "name": "Linear", "authKind": "oauth", "connected": false,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {"installMode": "default_on"}},
+                {"slug": "draft", "name": "Draft MCP", "authKind": "none", "connected": false,
+                 "needsReauth": false, "added": false, "optedOut": false,
+                 "offering": {"installMode": "default_off"}}
+            ]
+        }
+    }"#
+    .to_string()
+}
+
+/// The desktop entry: React's sidebar user menu's Personal Settings, whose
+/// trigger is the shell's profile strip. The mobile drawer maps the same
+/// entry onto its hamburger's Settings row.
+fn open_settings(ix: &mut AppInteractions) {
+    tap_menu_option(ix, "profile", "Personal Settings");
+}
+
+#[test]
+fn the_settings_destination_opens_the_settings_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert_eq!(
+        tap_menu_option(&mut d, "profile", "Personal Settings"),
+        "menu-select:profile:Personal Settings"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "settings",
+        "the Settings destination opens the settings screen"
+    );
+    assert_eq!(
+        s["settings"]["page"], "overview",
+        "the overview page mounts first (React's /settings)"
+    );
+    // React's drawer maps the sidebar user menu's Personal Settings; the
+    // same entry exists on mobile (state-only there, like every slice).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_menu_option(&mut m, "hamburger", "Settings");
+    assert_eq!(state(&mut m)["screen"], "settings");
+}
+
+#[test]
+fn home_and_a_new_session_return_from_settings_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    open_settings(&mut d);
+    // The desktop's new-session control (the sidebar's New chat) navigates
+    // back the same way (the mobile hamburger's New chat rides its menu).
+    tap(&mut d, "new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn the_settings_screen_is_destinations_exclusive_in_both_directions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Opening Settings leaves the other screens (React navigates away).
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags");
+    open_settings(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "settings",
+        "entering settings leaves the tags screen"
+    );
+    // And the other destinations leave Settings (the home-pill's Tags and
+    // the sidebar's Drive destination).
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "tags",
+        "entering tags leaves the settings screen"
+    );
+    open_settings(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "entering drive leaves the settings screen"
+    );
+}
+
+#[test]
+fn the_settings_rail_lists_the_carried_pages_and_switches_them() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let s = state(&mut d);
+    let nav = s["settings"]["nav"].as_array().expect("the rail publishes");
+    let slugs: Vec<&str> = nav
+        .iter()
+        .filter_map(|item| item["slug"].as_str())
+        .collect();
+    assert_eq!(
+        slugs,
+        vec![
+            "overview",
+            "general",
+            "notifications",
+            "onboarding",
+            "integrations",
+            "mcps",
+            "usage"
+        ],
+        "the rail lists the carried pages in React's group order"
+    );
+    // Switching pages rides the painted rail's own rects.
+    let notifications = nav
+        .iter()
+        .find(|item| item["slug"] == "notifications")
+        .expect("the notifications item publishes")
+        .clone();
+    d.tap(
+        notifications["x"].as_f64().unwrap() + 10.0,
+        notifications["y"].as_f64().unwrap() + 14.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["page"], "notifications");
+    assert_eq!(
+        s["lastAction"], "settings-page:notifications",
+        "the page switch publishes the switch"
+    );
+}
+
+#[test]
+fn the_overview_adopts_the_scanned_six_cards() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_overview_native(&settings_overview_json())
+        .expect("the overview adopts");
+    let s = state(&mut d)["settings"].clone();
+    let account = &s["overview"]["account"];
+    assert_eq!(account["name"], "Alec Candidato");
+    assert_eq!(account["email"], "alec@nomic.ai");
+    assert_eq!(account["accountLabel"], "Nomic");
+    assert_eq!(account["badge"], "Admin");
+    let usage = &s["overview"]["usageCard"];
+    assert_eq!(usage["totalUsd"], 42.5);
+    assert_eq!(usage["previousTotalUsd"], 30.0);
+    assert_eq!(usage["days"], 30);
+    assert_eq!(
+        usage["allowance"]["kind"], "memberCap",
+        "the allowance passes through raw (describeAllowance rides the paint)"
+    );
+    assert_eq!(
+        s["overview"]["gettingStarted"]["completedCount"], 3,
+        "the getting-started card's counts adopt"
+    );
+    assert_eq!(s["overview"]["notificationsCard"]["totalCount"], 3);
+    let mcps = s["overview"]["connections"]["mcps"]
+        .as_array()
+        .expect("the derived mcp rows publish");
+    let auths: Vec<&str> = mcps.iter().filter_map(|row| row["auth"].as_str()).collect();
+    assert_eq!(
+        auths,
+        vec!["signIn", "ready"],
+        "the connections card derives the member auth, drops the uninstalled plugin, and sorts problems-first (authRank)"
+    );
+    let integrations = s["overview"]["connections"]["integrations"]
+        .as_array()
+        .expect("the org integrations ride");
+    assert_eq!(integrations.len(), 2);
+}
+
+#[test]
+fn the_overview_scan_rejects_a_malformed_envelope() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    assert!(d.apply_settings_overview_native("not json").is_err());
+    assert!(d.apply_settings_overview_native("{}").is_err());
+    assert!(
+        state(&mut d)["settings"]["overview"].is_null(),
+        "a failed scan adopts nothing (the loading state stays)"
+    );
+}
+
+#[test]
+fn the_notifications_rows_adopt_and_the_switch_flips_with_the_observable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let notifications = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "notifications")
+        .unwrap()
+        .clone();
+    d.tap(
+        notifications["x"].as_f64().unwrap() + 10.0,
+        notifications["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_notifications_native(
+        r#"[{"group": "requestsToReview", "enabled": true},
+            {"group": "projects", "enabled": false},
+            {"group": "legacyKind", "enabled": true}]"#,
+    )
+    .expect("the rows adopt");
+    let s = state(&mut d);
+    let rows = s["settings"]["notifications"].as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        3,
+        "the scan's raw rows publish (the paint drops the foreign one)"
+    );
+    // The switch's painted rect flips the row and publishes the one-shot.
+    // The first row's switch rect (the paint's own geometry).
+    let (sx, sy) = (1876.0 - 20.0 - 36.0 + 18.0, 212.0 + 8.0 + 28.0 + 10.0);
+    d.tap(sx, sy);
+    let s = state(&mut d);
+    let rows = s["settings"]["notifications"].as_array().unwrap();
+    let requests = rows
+        .iter()
+        .find(|row| row["group"] == "requestsToReview")
+        .unwrap();
+    assert_eq!(
+        requests["enabled"], false,
+        "the flip is optimistic (React's useOptimistic)"
+    );
+    assert_eq!(
+        s["settings"]["emailCommitted"],
+        serde_json::json!({"group": "requestsToReview", "enabled": false}),
+        "the one-shot observable carries the write"
+    );
+    // The second row's switch flips projects too (each row's own rect).
+    d.tap(
+        1876.0 - 20.0 - 36.0 + 18.0,
+        212.0 + 8.0 + 76.0 + 28.0 + 10.0,
+    );
+    let s = state(&mut d);
+    let projects = s["settings"]["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["group"] == "projects")
+        .unwrap();
+    assert_eq!(
+        projects["enabled"],
+        serde_json::json!(true),
+        "the second row's switch flips its own row"
+    );
+}
+
+#[test]
+fn the_onboarding_reset_flows_through_its_confirmation() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the settings adopt");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    assert_eq!(state(&mut d)["settings"]["page"], "onboarding");
+    // Reset progress opens the confirmation (React's DialogTrigger). The
+    // bottom row's Reset ghost sits left of the Open guide button.
+    let (rx, ry) = (1632.0 + 60.0, 404.0 + 16.0);
+    d.tap(rx, ry);
+    assert_eq!(
+        state(&mut d)["settings"]["resetConfirm"],
+        serde_json::json!(true),
+        "the confirmation opens from the Reset progress button"
+    );
+    // Cancel closes it without committing.
+    d.tap(
+        750.0 + 420.0 - 20.0 - 184.0 + 46.0,
+        456.0 + 168.0 - 52.0 + 16.0,
+    );
+    assert_eq!(
+        state(&mut d)["settings"]["resetConfirm"],
+        serde_json::json!(false)
+    );
+    // Reopen and Reset: the one-shot publishes and the optimistic zero
+    // paints (the refetch's truth lands after).
+    d.tap(rx, ry);
+    d.tap(
+        750.0 + 420.0 - 20.0 - 84.0 + 42.0,
+        456.0 + 168.0 - 52.0 + 16.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["onboardingResetCommitted"]["seq"].as_u64(),
+        Some(1),
+        "the reset's one-shot observable publishes"
+    );
+    assert_eq!(
+        s["settings"]["onboarding"]["completedCount"], 0,
+        "the optimistic zero paints (React's dialog closes; the truth lands after)"
+    );
+    assert_eq!(s["settings"]["resetConfirm"], serde_json::json!(false));
+}
+
+#[test]
+fn the_reset_progress_button_is_inert_at_zero_progress() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 0, "totalTasks": 7}"#,
+    )
+    .expect("the settings adopt");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.tap(1632.0 + 60.0, 404.0 + 16.0);
+    assert_eq!(
+        state(&mut d)["settings"]["resetConfirm"],
+        serde_json::json!(false),
+        "React's disabled button executes nothing"
+    );
+}
+
+#[test]
+fn the_usage_preset_and_breakdown_switches_publish() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_usage_native(
+        r#"{"range": {"preset": "30d", "from": "2026-11-16", "to": "2026-12-15", "days": 30},
+            "allowance": {"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"},
+            "insights": {"totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2,
+                         "daily": [{"date": "2026-12-01", "count": 0.4}],
+                         "breakdowns": {"source": [{"key": "assistant", "label": "Assistant", "costUsd": 24.2}],
+                                        "workflow": [], "project": [], "model": []}},
+            "sessionCount": 13}"#,
+    )
+    .expect("the window adopts");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let usage = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "usage")
+        .unwrap()
+        .clone();
+    d.tap(
+        usage["x"].as_f64().unwrap() + 10.0,
+        usage["y"].as_f64().unwrap() + 14.0,
+    );
+    assert_eq!(state(&mut d)["settings"]["page"], "usage");
+    // The 7d chip (the chips row's right end, React's header).
+    d.tap(1876.0 - 348.0 + 28.0, 116.0 - 4.0 + 16.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["usage"]["preset"], "7d",
+        "the chip publishes the preset (the bridge refetches with ?range=7d)"
+    );
+    // The breakdown card's Workflows family chip.
+    d.tap(
+        554.0 + 786.0 + 16.0 + 16.0 + 180.0,
+        180.0 + 132.0 + 16.0 + 58.0 + 14.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], "settings-usage-breakdown:workflow",
+        "the family chip selects the breakdown view"
+    );
+}
+
+#[test]
+fn the_settings_paint_covers_the_main_column_and_the_data_stays_at_rest() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The data-layer invariant (the drive/tags precedent): the settings
+    // scans' data adopting while the screen is CLOSED must leave the
+    // at-rest frame byte-identical — no overlays, no surgery.
+    let before: Vec<Value> = serde_json::from_str::<Value>(&representative_desktop_base()).unwrap()
+        ["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_settings_overview_native(&settings_overview_json())
+        .expect("the overview adopts");
+    d.apply_settings_notifications_native(
+        r#"[{"group": "projects", "enabled": true}, {"group": "workflows", "enabled": false}]"#,
+    )
+    .expect("the rows adopt");
+    d.apply_settings_usage_native(
+        r#"{"range": {"preset": "30d", "days": 30}, "insights": {"totalUsd": 1.0}, "sessionCount": 1}"#,
+    )
+    .expect("the window adopts");
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let nodes = scene["frame"]["nodes"].as_array().unwrap();
+    assert_eq!(
+        nodes.len(),
+        before.len(),
+        "no overlays and no surgery at rest with settings data present"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    // The screen open: the pages' chrome paints the main column.
+    open_settings(&mut d);
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Overview"),
+        "the overview page's title paints"
+    );
+    assert!(
+        texts.contains(&"Getting started"),
+        "the getting-started card paints"
+    );
+    assert!(
+        texts.contains(&"Connections"),
+        "the connections card paints"
+    );
+    assert!(
+        texts.contains(&"Integrations"),
+        "the connections card's integrations section paints"
+    );
+    assert!(
+        texts.contains(&"Alec Candidato"),
+        "the account card paints the scanned name"
+    );
+}
+
+#[test]
+fn the_overview_preferences_button_routes_to_the_general_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_overview_native(&settings_overview_json())
+        .expect("the overview adopts");
+    // The account card's stacked CardAction: the badge pill rides above,
+    // the Preferences outline button routes to /settings/general.
+    let (ax, ay, aw, _) = (554.0, 180.0, 1322.0, 88.0);
+    d.tap(ax + aw - 20.0 - 52.0, ay + 58.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["page"], "general",
+        "the Preferences button opens the General page (React's /settings/general)"
+    );
+}
+
+#[test]
+fn the_general_page_paints_the_account_and_appearance_cards() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(texts.contains(&"General"), "the page's title paints");
+    assert!(
+        texts.contains(&"Manage your account and appearance preferences."),
+        "the page's description paints"
+    );
+    assert!(
+        texts.contains(&"Account"),
+        "the account section's h3 paints"
+    );
+    assert!(
+        texts.contains(&"Appearance"),
+        "the appearance section's h3 paints"
+    );
+    assert!(texts.contains(&"Theme"), "the theme row's label paints");
+    assert!(
+        texts.contains(&"System"),
+        "the theme trigger paints next-themes' default (system) before a scan lands"
+    );
+    assert!(
+        texts.contains(&"Show getting started guide in sidebar"),
+        "the guide sidebar row's label paints"
+    );
+    assert!(
+        texts.contains(&"Display the onboarding checklist in the sidebar."),
+        "the guide sidebar row's description paints"
+    );
+    assert!(
+        texts.contains(&"Log out"),
+        "the profile card's button paints"
+    );
+}
+
+#[test]
+fn the_general_page_adopts_the_docs_session_identity() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    d.set_profile_identity("Alec Candidato".to_string(), "alec@nomic.ai".to_string());
+    let s = state(&mut d);
+    let profile = &s["settings"]["profile"];
+    assert_eq!(profile["name"], "Alec Candidato");
+    assert_eq!(profile["email"], "alec@nomic.ai");
+    // The composed paint carries the identity (the ProfileCard's rows).
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Alec Candidato"),
+        "the account card paints the adopted name"
+    );
+    assert!(
+        texts.contains(&"alec@nomic.ai"),
+        "the account card paints the adopted email"
+    );
+    // Empty strings stay absent (React's fullName trim; a missing name
+    // promotes the email to the title line).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    open_settings(&mut d2);
+    d2.set_profile_identity(String::new(), "only@nomic.ai".to_string());
+    let s2 = state(&mut d2);
+    assert!(
+        s2["settings"]["profile"]["name"].is_null(),
+        "an empty name stays absent"
+    );
+    assert_eq!(s2["settings"]["profile"]["email"], "only@nomic.ai");
+}
+
+#[test]
+fn the_general_log_out_button_publishes_the_signout_action() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The bridge's signOut watcher consumes any action ending "Log out"
+    // (the hamburger menu's mapping) — the button's action ends with it.
+    let action = d.tap(1760.0 + 48.0, 240.0 + 16.0).last_action();
+    assert!(
+        action.ends_with("Log out"),
+        "the Log out action ends with the watcher's contract: {action}"
+    );
+}
+
+#[test]
+fn the_general_theme_select_opens_switches_and_publishes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The trigger opens the select's menu (React's SelectContent).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], true,
+        "the trigger opens the theme menu"
+    );
+    // Picking Dark sets the theme and publishes the observable the
+    // bridge's localStorage writer consumes; the menu closes.
+    let action = d.tap(1712.0 + 72.0, 462.0 + 18.0).last_action();
+    assert_eq!(action, "settings-theme:dark");
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["theme"], "dark");
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "the pick closes the menu (React's Select)"
+    );
+    // Reopening and picking the current theme closes the menu without a
+    // republish (React's Select only fires onValueChange on a change).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let action = d.tap(1712.0 + 72.0, 462.0 + 18.0).last_action();
+    assert_eq!(
+        action, "settings-theme-menu-open",
+        "the same pick publishes nothing (React's Select only fires on a change)"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "the same pick still closes the menu"
+    );
+    assert_eq!(s["settings"]["theme"], "dark");
+    // An outside tap closes the open menu (the house dialogs' dismissal).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["themeMenu"], true);
+    d.tap(800.0, 700.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "an outside tap closes the menu"
+    );
+}
+
+#[test]
+fn the_general_theme_dial_rejects_unknown_values() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    assert!(d.set_settings_theme_native("sepia").is_err());
+    assert!(d.set_settings_theme_native("dark").is_ok());
+    assert_eq!(state(&mut d)["settings"]["theme"], "dark");
+}
+
+#[test]
+fn the_general_guide_sidebar_switch_toggles_and_publishes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The default rides readShowGuideInSidebar: absent storage is ON.
+    assert_eq!(
+        state(&mut d)["settings"]["guideSidebar"],
+        true,
+        "the switch paints ON before a boot feed lands (the default)"
+    );
+    let action = d.tap(1820.0 + 18.0, 464.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:false");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], false);
+    let action = d.tap(1820.0 + 18.0, 464.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:true");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], true);
+}
+
+#[test]
+fn the_onboarding_bottom_row_binds_the_guide_switch_and_the_open_guide() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": false, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    // The bottom row's switch binds the SAME state the General page's
+    // switch does (React: one localStorage key, two rows).
+    assert_eq!(
+        state(&mut d)["settings"]["guideSidebar"],
+        true,
+        "the switch paints ON before a boot feed lands (the default)"
+    );
+    let action = d.tap(574.0 + 18.0, 410.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:false");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], false);
+    // The Open guide button (React's handleOpenGuide: it ensures the
+    // guide is enabled, then opens the guide) publishes its one-shot.
+    let before = state(&mut d)["settings"]["guideOpenCommitted"].clone();
+    assert!(before.is_null(), "no guide-open one-shot before the tap");
+    let action = d.tap(1760.0 + 48.0, 404.0 + 16.0).last_action();
+    assert_eq!(action, "settings-open-guide-commit");
+    let committed = state(&mut d)["settings"]["guideOpenCommitted"].clone();
+    assert!(
+        committed["seq"].is_u64(),
+        "the one-shot carries its sequence"
+    );
+}
+
+#[test]
+fn the_onboarding_bottom_row_paints_the_new_affordances() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Show guide in sidebar"),
+        "the bottom row's switch label paints"
+    );
+    assert!(
+        texts.contains(&"Open guide"),
+        "the Open guide button paints"
+    );
+    assert!(
+        texts.contains(&"Reset progress"),
+        "the Reset progress ghost keeps its row"
+    );
+}
+
+#[test]
+fn the_onboarding_reset_and_open_guide_keep_their_row_after_the_layout() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    // The Reset progress ghost sits left of the Open guide button; the
+    // confirm dialog still opens from it and commits through it.
+    let action = d.tap(1632.0 + 60.0, 404.0 + 16.0).last_action();
+    assert_eq!(action, "settings-reset-open");
+    // The dialog's Reset button commits (the modal routes first): the
+    // footer's right button (Cancel sits left of it).
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["resetConfirm"], true);
+    let action = d.tap(1086.0 + 42.0, 572.0 + 16.0).last_action();
+    assert_eq!(action, "settings-reset-commit");
+}
+
+/// The proof driver's overview scan: the shared fixture's org shape with a
+/// full 30-day spend series (the sparkline's real shape) and the three
+/// top sources — the proof renders the surface a real account paints.
+fn proof_overview_json() -> String {
+    let mut daily = String::from("[");
+    let series = [
+        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8, 0.9, 0.0, 0.5, 1.6, 2.8,
+        2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9, 0.8, 1.2, 2.6, 3.1,
+    ];
+    for (index, spend) in series.iter().enumerate() {
+        if index > 0 {
+            daily.push(',');
+        }
+        // The 30-day window 2026-11-16..2026-12-15 (the usage scan's own
+        // range): November carries the first 15 points.
+        let (month, day) = if index < 15 {
+            (11, index + 16)
+        } else {
+            (12, index - 14)
+        };
+        daily.push_str(&format!(
+            "{{\"date\": \"2026-{month:02}-{day:02}\", \"count\": {spend}}}"
+        ));
+    }
+    daily.push(']');
+    format!(
+        r#"{{
+        "account": {{"name": "Alec Candidato", "email": "alec@nomic.ai",
+                    "accountLabel": "Nomic", "badge": "Admin"}},
+        "usageCard": {{
+            "totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2, "days": 30,
+            "daily": {daily},
+            "sources": [
+                {{"key": "assistant", "label": "Assistant", "costUsd": 24.2}},
+                {{"key": "workflows", "label": "Workflows", "costUsd": 11.3}},
+                {{"key": "parse", "label": "Parse", "costUsd": 7.0}}],
+            "allowance": {{"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}}
+        }},
+        "gettingStarted": {{"completedCount": 3, "totalTasks": 7}},
+        "notificationsCard": {{"enabledCount": 2, "totalCount": 3}},
+        "connections": {{
+            "integrations": [{{"service": "sharepoint", "needsReauth": false}},
+                             {{"service": "google-drive", "needsReauth": true}}],
+            "mcpPlugins": [
+                {{"slug": "github", "name": "GitHub", "authKind": "oauth", "connected": true,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {{"installMode": "default_on"}}}},
+                {{"slug": "linear", "name": "Linear", "authKind": "oauth", "connected": false,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {{"installMode": "default_on"}}}},
+                {{"slug": "draft", "name": "Draft MCP", "authKind": "none", "connected": false,
+                 "needsReauth": false, "added": false, "optedOut": false,
+                 "offering": {{"installMode": "default_off"}}}}
+            ]
+        }}
+    }}"#
+    )
+}
+
+/// The proof driver (the parse/misc lanes' recipe, env-gated so CI stays
+/// a no-op): every settings page's own data-bearing state composes into
+/// its scene JSON under SETTINGS_PROOF_DIR — the PR's side-by-sides'
+/// render half.
+#[test]
+fn dump_settings_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("SETTINGS_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    let open_rail_page = |d: &mut AppInteractions, slug: &str| {
+        let rail = state(d)["settings"]["nav"].clone();
+        let item = rail
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["slug"].as_str() == Some(slug))
+            .unwrap()
+            .clone();
+        d.tap(
+            item["x"].as_f64().unwrap() + 10.0,
+            item["y"].as_f64().unwrap() + 14.0,
+        );
+    };
+    // Overview: the org account's scanned six cards (the usage sparkline,
+    // the getting-started card, the notifications card, the connections).
+    d.apply_settings_overview_native(&proof_overview_json())
+        .expect("the overview adopts");
+    write_scene(&mut d, "settings-overview");
+    // Notifications: the three scanned rows (one off, like a real account).
+    open_rail_page(&mut d, "notifications");
+    d.apply_settings_notifications_native(
+        r#"[{"group": "requestsToReview", "enabled": true},
+            {"group": "projects", "enabled": false},
+            {"group": "workflows", "enabled": true}]"#,
+    )
+    .expect("the rows adopt");
+    write_scene(&mut d, "settings-notifications");
+    // Onboarding: the enabled guide mid-progress, then the reset
+    // confirmation (React's dialog).
+    open_rail_page(&mut d, "onboarding");
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the settings adopt");
+    write_scene(&mut d, "settings-onboarding");
+    d.tap(1632.0 + 60.0, 404.0 + 16.0);
+    write_scene(&mut d, "settings-onboarding-confirm");
+    // The dialog's Cancel closes it (the modal routes first — a rail tap
+    // would only be swallowed); the next page switch navigates clean.
+    d.tap(
+        750.0 + 420.0 - 20.0 - 184.0 + 46.0,
+        456.0 + 168.0 - 52.0 + 16.0,
+    );
+    // General: the docs-session identity + the appearance card (the
+    // theme's default system, the guide sidebar on).
+    open_rail_page(&mut d, "general");
+    d.set_profile_identity("Alec Candidato".to_string(), "alec@nomic.ai".to_string());
+    write_scene(&mut d, "settings-general");
+    // Integrations: the org render (per-service cards with their account
+    // rows), then the sandbox upsell.
+    open_rail_page(&mut d, "integrations");
+    d.apply_settings_integrations_native(
+        r#"{"mode": "org", "integrations": [
+            {"service": "sharepoint", "userIntegrations": [
+                {"id": "Nomic Architecture", "metadata": {"needsReauth": false}}]},
+            {"service": "google-drive", "userIntegrations": [
+                {"id": "alec@nomic.ai", "metadata": {"needsReauth": true}}]},
+            {"service": "outlook", "userIntegrations": [
+                {"id": "alec@nomic.ai", "metadata": {"needsReauth": false}}]}
+        ]}"#,
+    )
+    .expect("the org rows adopt");
+    write_scene(&mut d, "settings-integrations");
+    d.apply_settings_integrations_native(r#"{"mode": "sandbox", "integrations": []}"#)
+        .expect("the sandbox mode adopts");
+    write_scene(&mut d, "settings-integrations-sandbox");
+    // MCPs: the catalog (installed ready + oauth sign-in + the add row).
+    open_rail_page(&mut d, "mcps");
+    d.apply_settings_mcp_catalog_native(
+        r#"[
+            {"slug": "github", "name": "GitHub", "description": "Issues, pull requests, and repositories.",
+             "authKind": "oauth", "connected": true, "needsReauth": false, "added": true,
+             "optedOut": false, "offering": {"installMode": "default_on"}},
+            {"slug": "linear", "name": "Linear", "description": "Issues, cycles, and projects.",
+             "authKind": "oauth", "connected": false, "needsReauth": false, "added": true,
+             "optedOut": false, "offering": {"installMode": "default_on"}},
+            {"slug": "draft", "name": "Draft MCP", "description": "The drafting assistant.",
+             "authKind": "none", "connected": false, "needsReauth": false, "added": false,
+             "optedOut": false, "offering": {"installMode": "default_off"}}
+        ]"#,
+    )
+    .expect("the catalog adopts");
+    write_scene(&mut d, "settings-mcps");
+    // Usage: the 30d default window's summary tiles + the breakdown (the
+    // chart carries the same 30-day series the overview card renders).
+    open_rail_page(&mut d, "usage");
+    d.apply_settings_usage_native(&proof_usage_json())
+        .expect("the window adopts");
+    write_scene(&mut d, "settings-usage");
+}
+
+/// The proof driver's usage scan: the shared fixture's 30d window with
+/// the full daily series (the chart's real shape).
+fn proof_usage_json() -> String {
+    let mut daily = String::from("[");
+    let series = [
+        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8, 0.9, 0.0, 0.5, 1.6, 2.8,
+        2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9, 0.8, 1.2, 2.6, 3.1,
+    ];
+    for (index, spend) in series.iter().enumerate() {
+        if index > 0 {
+            daily.push(',');
+        }
+        let (month, day) = if index < 15 {
+            (11, index + 16)
+        } else {
+            (12, index - 14)
+        };
+        daily.push_str(&format!(
+            "{{\"date\": \"2026-{month:02}-{day:02}\", \"count\": {spend}}}"
+        ));
+    }
+    daily.push(']');
+    format!(
+        r#"{{"range": {{"preset": "30d", "from": "2026-11-16", "to": "2026-12-15", "days": 30}},
+            "allowance": {{"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}},
+            "insights": {{"totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2,
+                         "daily": {daily},
+                         "breakdowns": {{"source": [{{"key": "assistant", "label": "Assistant", "costUsd": 24.2}},
+                                                    {{"key": "workflows", "label": "Workflows", "costUsd": 11.3}},
+                                                    {{"key": "parse", "label": "Parse", "costUsd": 7.0}}],
+                                        "workflow": [], "project": [], "model": []}}}},
+            "sessionCount": 13}}"#
+    )
+}
+
 // ── Developer parity: the /dev tools screen navigation ──────────────────────
 // React's Developer area (apps/drive-next/src/app/dev/**) is the sysadmin
 // tools surface: its own full-bleed layout (container mx-auto p-6) with NO
@@ -15480,7 +16540,6 @@ fn the_home_pill_reaches_the_dev_surface() {
         "the Developer destination opens the dev screen"
     );
 }
-
 // ── Round 23 (the shell drag-gestures PR): the pointer model's drag ─────────
 // React's queue rows (and every later draggable surface) reorder by
 // DRAG: press on a source, move over a drop target, release to drop.

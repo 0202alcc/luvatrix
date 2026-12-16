@@ -650,6 +650,16 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     workflowDelete: null,
     workflowsArchivedView: null,
     workflowUnarchive: null,
+// Settings parity's keys (LPM-14):
+    settingsScreen: null,
+    settingsPage: null,
+    settingsUsagePreset: null,
+    settingsEmailCommit: null,
+    settingsResetCommit: null,
+    settingsTheme: null,
+    settingsGuideSidebar: null,
+    settingsLogOut: null,
+    settingsGuideOpen: null,
     workflowsGalleryTab: null,
     driveNav: null,
     driveMenu: null,
@@ -2494,6 +2504,180 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       })();
     }
 
+    // Settings parity: entering the settings area fetches the open page's
+    // scan (the fresh truth on every entry, like the projects list); the
+    // page switches fetch their pages (React's per-route data). Leaving
+    // resets the watches so a return refetches too.
+    if (state.screen === "settings" && seen.settingsScreen !== "settings") {
+      seen.settingsScreen = "settings";
+      seen.settingsPage = null;
+      seen.settingsUsagePreset = null;
+      void fetchSettingsPage(
+        String(state.settings?.page ?? "overview"),
+        interactions,
+        presentComposed,
+      );
+      void feedSettingsIdentity(interactions);
+      feedSettingsAppearance(interactions);
+      presentComposed();
+    } else if (
+      state.screen !== "settings" &&
+      seen.settingsScreen !== null
+    ) {
+      seen.settingsScreen = null;
+      seen.settingsPage = null;
+      seen.settingsUsagePreset = null;
+    }
+    // The rail's page switch (and the overview cards' route links) refetch
+    // the destination page's scan.
+    if (
+      state.screen === "settings" &&
+      lastAction.startsWith("settings-page:") &&
+      lastAction !== seen.settingsPage
+    ) {
+      seen.settingsPage = lastAction;
+      void fetchSettingsPage(
+        lastAction.slice("settings-page:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // The usage preset chip republishes the preset first (the wasm state's
+    // optimistic ?range=) and the refetch rides it.
+    if (
+      state.screen === "settings" &&
+      lastAction.startsWith("settings-usage-preset:") &&
+      lastAction !== seen.settingsUsagePreset
+    ) {
+      seen.settingsUsagePreset = lastAction;
+      void fetchSettingsPage("usage", interactions, presentComposed);
+    }
+    // The email preference's optimistic flip commits: the one-shot invokes
+    // setEmailPreference and the refetch's truth lands after (React's
+    // optimistic + revert shape — a failed write still refetches).
+    const emailCommit = state.settings?.emailCommitted;
+    if (emailCommit && emailCommit !== seen.settingsEmailCommit) {
+      seen.settingsEmailCommit = JSON.stringify(emailCommit);
+      stats().settingsEmailWrites = (stats().settingsEmailWrites ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().settingsEmailSkipped = (stats().settingsEmailSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("setEmailPreference", {
+            group: emailCommit.group,
+            enabled: emailCommit.enabled,
+          });
+          stats().settingsEmailOk = (stats().settingsEmailOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`set email preference via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+        void fetchSettingsPage("notifications", interactions, presentComposed);
+      })();
+    }
+    // The confirmed reset commits: the one-shot invokes
+    // resetGettingStartedProgress and the returned shape is the truth the
+    // page adopts (React's handleReset sets settings from the action).
+    const resetCommit = state.settings?.onboardingResetCommitted;
+    if (resetCommit && resetCommit !== seen.settingsResetCommit) {
+      seen.settingsResetCommit = JSON.stringify(resetCommit);
+      stats().settingsResets = (stats().settingsResets ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().settingsResetSkipped = (stats().settingsResetSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          const next = await actions.invoke("resetGettingStartedProgress", {});
+          interactions.apply_settings_onboarding(JSON.stringify(next));
+          stats().settingsResetOk = (stats().settingsResetOk ?? 0) + 1;
+          await presentComposed();
+        } catch (error) {
+          console.warn(`reset getting started via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+      })();
+    }
+
+    // The General page's appearance writes: the theme pick and the guide
+    // sidebar's switch publish their observables and the bridge binds
+    // them to the same localStorage keys React does (next-themes' theme,
+    // readShowGuideInSidebar's key + the visibility event).
+    if (
+      lastAction.startsWith("settings-theme:") &&
+      lastAction !== seen.settingsTheme
+    ) {
+      seen.settingsTheme = lastAction;
+      const theme = lastAction.slice("settings-theme:".length);
+      if (theme === "light" || theme === "dark" || theme === "system") {
+        try {
+          globalThis.localStorage.setItem("theme", theme);
+        } catch {
+          stats().errors += 1;
+        }
+      }
+    }
+    if (
+      lastAction.startsWith("settings-guide-sidebar:") &&
+      lastAction !== seen.settingsGuideSidebar
+    ) {
+      seen.settingsGuideSidebar = lastAction;
+      const shown = lastAction.endsWith(":true");
+      try {
+        globalThis.localStorage.setItem(
+          "getting-started-sidebar-visible",
+          String(shown),
+        );
+        globalThis.dispatchEvent(
+          new Event("getting-started-sidebar-visible-change"),
+        );
+      } catch {
+        stats().errors += 1;
+      }
+    }
+    // The General page's Log out ghost: the same sign-out POST the
+    // hamburger's menu item rides (the reload ends the wasm session).
+    if (lastAction.startsWith("settings-log-out:") && lastAction !== seen.settingsLogOut) {
+      seen.settingsLogOut = lastAction;
+      void signOut();
+    }
+
+    // The onboarding page's Open guide: the one-shot ensures the guide is
+    // enabled (React's handleOpenGuide invokes setGettingStartedEnabled
+    // when the scanned settings say disabled, adopting the returned
+    // shape), then opens the guide. The shell does not rebuild the
+    // onboarding checklist screen (the parity-onboarding lane's surface):
+    // the guide opens in a new tab, the pdf-open-full precedent — the
+    // shell's session keeps running behind it.
+    const guideOpen = state.settings?.guideOpenCommitted;
+    if (guideOpen && guideOpen !== seen.settingsGuideOpen) {
+      seen.settingsGuideOpen = JSON.stringify(guideOpen);
+      stats().settingsGuideOpens = (stats().settingsGuideOpens ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        const enabled = readState()?.settings?.onboarding?.enabled;
+        if (!enabled && actions) {
+          try {
+            const next = await actions.invoke("setGettingStartedEnabled", {
+              enabled: true,
+            });
+            interactions.apply_settings_onboarding(JSON.stringify(next));
+            stats().settingsGuideEnables =
+              (stats().settingsGuideEnables ?? 0) + 1;
+            await presentComposed();
+          } catch (error) {
+            console.warn(`enable getting started via invoker failed: ${error}`);
+            stats().errors += 1;
+          }
+        }
+        globalThis.open("/onboarding", "_blank", "noopener");
+      })();
+    }
+
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -2592,6 +2776,142 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       }
     }
   }, 200);
+}
+
+// ── Settings parity: the /settings pages' wiring (LPM-14) ───────────────────
+// The settings area reads its drive-next page scans through the invoker
+// (getNomicSettingsOverview / getNomicNotificationPreferences /
+// getNomicOnboardingSettings / getNomicMcpCatalog / getNomicIntegrationsPage
+// / getNomicUsagePage) and feeds the wasm state's apply_settings_* dials;
+// the write lanes invoke setEmailPreference / resetGettingStartedProgress
+// (the one-shot observables' consumers). Soft-degrading like every lane: a
+// missing invoker or a failed scan leaves the painted surface alive.
+const SETTINGS_PAGE_ACTIONS = {
+  overview: "getNomicSettingsOverview",
+  notifications: "getNomicNotificationPreferences",
+  onboarding: "getNomicOnboardingSettings",
+  mcps: "getNomicMcpCatalog",
+  integrations: "getNomicIntegrationsPage",
+  usage: "getNomicUsagePage",
+};
+
+export async function fetchSettingsPage(page, interactions, presentComposed) {  presentComposed = makePresentComposed(interactions, presentComposed);
+  const action = SETTINGS_PAGE_ACTIONS[page];
+  if (!action) return;
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.[action]) {
+      stats().settingsSkipped = (stats().settingsSkipped ?? 0) + 1;
+      return;
+    }
+    let data;
+    if (page === "usage") {
+      // The preset rides the scan's URL (?range=) exactly as React's own
+      // links do — the wasm state's optimistic preset is the source.
+      let preset = "30d";
+      try {
+        preset =
+          JSON.parse(interactions.ui_state_json()).settings?.usage?.preset ||
+          "30d";
+      } catch {
+        // The state read never blocks the scan (the default answers).
+      }
+      data = await actions.getNomicUsagePage(preset);
+    } else if (page === "overview") {
+      data = await actions.getNomicSettingsOverview();
+    } else if (page === "notifications") {
+      data = await actions.getNomicNotificationPreferences();
+    } else if (page === "onboarding") {
+      data = await actions.getNomicOnboardingSettings();
+    } else if (page === "mcps") {
+      data = await actions.getNomicMcpCatalog();
+    } else {
+      data = await actions.getNomicIntegrationsPage();
+    }
+    if (data == null) {
+      stats().settingsSkipped = (stats().settingsSkipped ?? 0) + 1;
+      return;
+    }
+    stats().settingsFetches = (stats().settingsFetches ?? 0) + 1;
+    // The dials name themselves literally (the seam gate reads the call
+    // sites) — each page's scan adopts through its own dial.
+    let adopted = 0;
+    if (page === "overview") {
+      adopted = interactions.apply_settings_overview(JSON.stringify(data));
+    } else if (page === "notifications") {
+      adopted = interactions.apply_settings_notifications(JSON.stringify(data));
+    } else if (page === "onboarding") {
+      adopted = interactions.apply_settings_onboarding(JSON.stringify(data));
+    } else if (page === "mcps") {
+      adopted = interactions.apply_settings_mcp_catalog(JSON.stringify(data));
+    } else if (page === "integrations") {
+      adopted = interactions.apply_settings_integrations(JSON.stringify(data));
+    } else {
+      adopted = interactions.apply_settings_usage(JSON.stringify(data));
+    }
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`settings scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The General page's identity lane: the /api/docs-session read (the
+// greeting lane's own endpoint — React's ProfileCard rides the client
+// auth context, whose shell equivalent this is) feeds the wasm state's
+// set_profile_identity. Soft-degrading: a failed read leaves the card's
+// Loading… state alive.
+export async function feedSettingsIdentity(interactions) {
+  try {
+    const response = await fetch("/api/docs-session", {
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      stats().settingsIdentitySkipped =
+        (stats().settingsIdentitySkipped ?? 0) + 1;
+      return;
+    }
+    const docs = await response.json();
+    interactions.set_profile_identity(
+      String(docs?.name ?? ""),
+      String(docs?.email ?? ""),
+    );
+    stats().settingsIdentityFeeds = (stats().settingsIdentityFeeds ?? 0) + 1;
+  } catch (error) {
+    console.warn(`settings identity feed failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The appearance boot feed: the localStorage keys React binds adopt into
+// the wasm state before the page's first paint — the theme (next-themes'
+// `theme` key; anything unpersisted answers system) and the getting
+// started guide's sidebar visibility (readShowGuideInSidebar's exact
+// semantics: the absent key defaults ON and writes 'true' back).
+export function feedSettingsAppearance(interactions) {
+  try {
+    const stored = globalThis.localStorage.getItem("theme");
+    interactions.set_settings_theme(
+      stored === "light" || stored === "dark" || stored === "system"
+        ? stored
+        : "system",
+    );
+    let shown = globalThis.localStorage.getItem(
+      "getting-started-sidebar-visible",
+    );
+    if (shown === null) {
+      globalThis.localStorage.setItem("getting-started-sidebar-visible", "true");
+      shown = "true";
+    }
+    interactions.set_settings_guide_sidebar(shown !== "false");
+  } catch (error) {
+    console.warn(`settings appearance feed failed: ${error}`);
+    stats().errors += 1;
+  }
 }
 
 // ── Global-search parity: the /search page's reads ──────────────────────────

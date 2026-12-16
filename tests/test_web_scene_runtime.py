@@ -3046,6 +3046,192 @@ def test_every_bridge_dial_is_a_wasm_export():
         f"(they sit outside every #[wasm_bindgen] impl): {missing}"
     )
 
+
+def test_data_bridge_carries_the_settings_identity_and_appearance_lanes():
+    """Settings (LPM-14, slice 2): the General page's lanes — the identity
+    rides /api/docs-session (React's ProfileCard's client auth context,
+    whose shell equivalent is the greeting lane's own endpoint), the
+    appearance state rides the localStorage keys React binds (next-themes'
+    ``theme`` and readShowGuideInSidebar's ``getting-started-sidebar-visible``,
+    the absent key writing ``true`` back), and the user picks publish the
+    observables the bridge's writers consume (grep gate over the shipped
+    source; the behavioral contracts live in the wasm state's rust
+    tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The identity lane: the docs-session read feeds the wasm state's
+    # profile dial.
+    assert re.search(
+        r'fetch\("/api/docs-session"[\s\S]{0,400}set_profile_identity', bridge
+    ), "the docs-session read feeds the identity dial"
+    assert "set_profile_identity" in bridge, "the identity dial is dialed"
+    # The appearance boot feed: the theme and the guide sidebar's stored
+    # values adopt before the first paint of the page.
+    assert "set_settings_theme" in bridge, "the theme dial is dialed"
+    assert "set_settings_guide_sidebar" in bridge, "the guide dial is dialed"
+    assert (
+        "getting-started-sidebar-visible" in bridge
+    ), "the guide switch binds React's storage key"
+    assert re.search(
+        r'getItem\("theme"\)[\s\S]{0,200}set_settings_theme', bridge
+    ), "the theme boot feed reads next-themes' key"
+    # The absent-key default (readShowGuideInSidebar writes 'true' back).
+    assert re.search(
+        r'getting-started-sidebar-visible[\s\S]{0,400}setItem\(\s*"getting-started-sidebar-visible",\s*"true"',
+        bridge,
+    ), "the absent guide key defaults ON and writes 'true' back"
+    # The user picks' observables drive the writes (the same keys back).
+    assert re.search(
+        r"settings-theme:[\s\S]{0,200}localStorage\.setItem\(\s*[\"']theme",
+        bridge,
+    ), "the theme pick writes next-themes' key"
+    assert re.search(
+        r"settings-guide-sidebar:[\s\S]{0,320}setItem",
+        bridge,
+    ), "the guide pick writes the storage key"
+    # The entry wiring: entering the settings area feeds both lanes.
+    assert re.search(
+        r'seen\.settingsScreen = "settings";[\s\S]{0,600}feedSettingsAppearance',
+        bridge,
+    ), "entering the settings area feeds the identity and appearance state"
+
+
+def test_data_bridge_carries_the_settings_guide_open_lane():
+    """Settings (LPM-14, slice 3): the Open guide button's lane — the
+    one-shot invokes setGettingStartedEnabled when the scanned settings
+    say the guide is disabled (React's handleOpenGuide ensures enabled
+    first, adopting the returned shape), then opens the guide. The shell
+    does not rebuild the onboarding checklist screen (the
+    parity-onboarding lane's surface): the guide opens in a new tab, the
+    pdf-open-full precedent — the shell's session keeps running (grep
+    gate over the shipped source; the behavioral contracts live in the
+    wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"guideOpenCommitted[\s\S]{0,900}setGettingStartedEnabled", bridge
+    ), "the one-shot drives the enable-when-disabled invocation"
+    assert re.search(
+        r"setGettingStartedEnabled[\s\S]{0,200}apply_settings_onboarding", bridge
+    ), "the returned shape re-adopts (the truth lands)"
+    assert re.search(
+        r'globalThis\.open\(\s*"/onboarding"', bridge
+    ), "the guide opens the onboarding route in a new tab"
+
+
+def _settings_dial_name(name: str) -> bool:
+    """The settings lane's dial names (the seam gate's scope)."""
+    return (
+        name.startswith("apply_settings_")
+        or name.startswith("set_settings_")
+        or name == "set_profile_identity"
+    )
+
+
+def test_settings_bridge_dials_live_in_the_wasm_bindgen_impl():
+    """The settings lane's seam gate (the 17-dial wound class): every
+    ``interactions.`` dial the shipped bridge and glue point at a
+    settings method must be exported by the generated wasm glue — the
+    glue exports only the ``#[wasm_bindgen]`` impl's methods, so a
+    settings dial whose implementation sits in a plain impl block throws
+    (swallowed) at runtime and the lane silently never adopts, with
+    every local gate green. Scoped to the settings lane's dials: the
+    sibling lanes' dials are their lanes' repairs (Drive's gate covers
+    the whole surface on its branch). The gate binds the source's
+    structure with the string/comment-aware brace walk: each
+    settings-dialed name appears as a ``pub fn`` inside the
+    ``#[wasm_bindgen]`` impl's span."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    dialed: set[str] = set()
+    for js_name in ("luvatrix-nomic-data.js", "luvatrix-app-interactions.js"):
+        js = (
+            ROOT / "rust" / "shells" / "web" / "js" / js_name
+        ).read_text(encoding="utf-8")
+        dialed.update(
+            name
+            for name in re.findall(r"interactions\.(\w+)\(", js)
+            if _settings_dial_name(name)
+        )
+    dialed = sorted(dialed)
+    assert dialed, "the shipped JS dials the settings surface"
+
+    def skip_atom(src: str, i: int, n: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``i`` — None when ``src[i]`` is none of them (structure)."""
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", i)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = i - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : i]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', i + 1)
+                    return n if end < 0 else end + 2
+                j = i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    start = src.index(marker) + len(marker)
+    i = start
+    depth = 1
+    n = len(src)
+    while i < n and depth > 0:
+        atom = skip_atom(src, i, n)
+        if atom is not None:
+            i = atom
+            continue
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    span = src[start : i - 1]
+    missing = [name for name in dialed if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, (
+        "the bridge dials settings methods the generated glue never "
+        f"exports (they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
 @pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
 @pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
