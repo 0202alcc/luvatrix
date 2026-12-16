@@ -2935,6 +2935,9 @@ pub struct AppInteractions {
     /// Misc parity: the full-frame screen owner (the React routes served
     /// outside the dashboard layout). None = the dashboard owns the frame.
     misc_screen: Option<MiscScreen>,
+    /// The welcome stepper's one-shot invite commit (React's
+    /// `inviteMembers` call, published once for the bridge's observer).
+    welcome_step_invite_committed: Option<(Vec<String>, String)>,
     // ── Admin parity (LPM-15): the admin route group's surfaces ─────────────
     /// The screen flag: the admin route group owns the main column
     /// topmost of the screen chain (React's (admin) group replaces the
@@ -4447,7 +4450,14 @@ impl AppInteractions {
     /// search field when the search box is open, to the composer
     /// otherwise.
     pub fn insert_text(&mut self, text: String) -> TapOutcome {
-        if let Some(rename) = self.rename.as_mut() {
+        if let Some(invite) = self.welcome_invite_mut() {
+            // The stepper's Invite modal owns the keyboard while it is open
+            // (React's autoFocus textarea): the composer draft stays
+            // untouched.
+            invite.emails.push_str(&text);
+            invite.invalid.clear();
+            self.last_action = "welcome-step-invite-type".to_string();
+        } else if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
         } else if let Some(edit) = self.queue_edit.as_mut() {
@@ -4545,7 +4555,13 @@ impl AppInteractions {
 
     /// Replace the active field's text (the hidden input's full value).
     pub fn set_text(&mut self, text: String) -> TapOutcome {
-        if let Some(rename) = self.rename.as_mut() {
+        if let Some(invite) = self.welcome_invite_mut() {
+            // The Invite modal's textarea takes the hidden input's full value
+            // (React's controlled `value={emails}`).
+            invite.emails = text;
+            invite.invalid.clear();
+            self.last_action = "welcome-step-invite-type".to_string();
+        } else if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
         } else if let Some(edit) = self.queue_edit.as_mut() {
@@ -4686,6 +4702,14 @@ impl AppInteractions {
     /// glue sends the returned draft (launch on the first turn, followup
     /// after).
     pub fn submit(&mut self) -> TapOutcome {
+        // The stepper's Invite modal owns Enter while it is open (React's
+        // Send Invites), never the composer. The previous commit is consumed
+        // by the next submit (the one-shot rule).
+        self.welcome_step_invite_committed.take();
+        if self.welcome_invite_mut().is_some() {
+            self.commit_welcome_invite();
+            return self.outcome(1);
+        }
         // Round 7: an open rename owns Enter — the commit, never a send.
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
@@ -6229,6 +6253,7 @@ impl AppInteractions {
             "chat"
         };
         let misc_page_state = self.misc_state_json();
+        let welcome_step_state_json = self.welcome_step_state_json();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
             selection.insert(key.clone(), value.clone());
@@ -7118,6 +7143,15 @@ impl AppInteractions {
             // object carries every screen's adopted fields beside its
             // key (null while no screen is open).
             "misc": misc_page_state,
+            // The /welcome/[step] stepper's own block (null while another
+            // full-frame page or the dashboard owns the frame).
+            "welcomeStep": welcome_step_state_json,
+            // The invite step's one-shot commit (React's inviteMembers
+            // call: the split addresses and the role).
+            "welcomeStepInviteCommitted": match &self.welcome_step_invite_committed {
+                Some((emails, role)) => json!({ "emails": emails, "role": role }),
+                None => Value::Null,
+            },
             "onboarding": onboarding_block,
             // The destinations-exclusive rule's own observable: the chain
             // above resolves the admin slot first, so `screen` alone can
@@ -9046,6 +9080,20 @@ impl AppInteractions {
         self.ack_welcome_continue_native()
     }
 
+    /// Open React's `/welcome/[step]` stepper at one step (the welcome
+    /// card's Continue hand-off — React's `getStepUrl` pushes
+    /// `/welcome/<stepId>`, never the /onboarding hub). False when the step
+    /// sits outside the set the page's own props serve (React 404s there).
+    pub fn open_welcome_step(&mut self, step: String) -> bool {
+        self.open_welcome_step_native(&step)
+    }
+
+    /// The stepper's complete ack (React's `isCompleting` settle). True
+    /// when the open stepper took it.
+    pub fn ack_welcome_step_complete(&mut self) -> bool {
+        self.ack_welcome_step_complete_native()
+    }
+
     /// Adopt the overview page's scanned six cards (the bridge's
     /// getNomicSettingsOverview output). Returns 1 when the page's data
     /// adopted (the bridge re-presents); a malformed envelope adopts
@@ -10387,6 +10435,7 @@ impl AppInteractions {
             pdf_menu_open: false,
             pdf_edit: None,
             misc_screen: None,
+            welcome_step_invite_committed: None,
             admin_screen: false,
             admin_nav: None,
             admin_settings_tab: None,
@@ -25513,6 +25562,64 @@ struct ErrorPageData {
     details_open: bool,
 }
 
+/// One /welcome/[step] login-rules domain badge (React's DomainBadge row:
+/// the domain and whether WorkOS reports it verified).
+#[derive(Clone, Debug)]
+struct WelcomeStepDomain {
+    domain: String,
+    verified: bool,
+}
+
+/// React's InviteMembersModal local state (the modal is the invite step's
+/// only child state; the shell keeps it beside the screen it belongs to).
+#[derive(Clone, Debug)]
+struct WelcomeInvite {
+    /// The controlled textarea's value (React's `emails`).
+    emails: String,
+    /// React's `role` (a membership role slug; 'member' is the default).
+    role: String,
+    /// The addresses the last Send rejected (React toasts and keeps the
+    /// modal open; the shell paints the same names).
+    invalid: Vec<String>,
+    /// React's Select open state (the role menu).
+    role_menu_open: bool,
+}
+
+impl WelcomeInvite {
+    fn new() -> WelcomeInvite {
+        WelcomeInvite {
+            emails: String::new(),
+            role: "member".to_string(),
+            invalid: Vec::new(),
+            role_menu_open: false,
+        }
+    }
+}
+
+/// The /welcome/[step] stepper's adopted page (the invoker's
+/// getWelcomeStepPageData shape: React's `currentStepId` plus the flags and
+/// step contents the page resolves before it renders the stepper).
+#[derive(Clone, Debug)]
+struct WelcomeStepData {
+    /// React's `currentStepId` (one of the four step ids).
+    step: String,
+    is_admin: bool,
+    setup_completed: bool,
+    /// The Business plan launches without SSO (React's `ssoIncluded`).
+    sso_included: bool,
+    /// The login-rules step's verified/pending domain badges.
+    domains: Vec<WelcomeStepDomain>,
+    /// The login-rules step's connected provider (type + whether active).
+    sso_provider: Option<(String, bool)>,
+    /// The connect step's per-user sign-in rows (integration slugs, in
+    /// React's map order).
+    integrations: Vec<String>,
+    /// The invite modal, while it is open.
+    invite: Option<WelcomeInvite>,
+    /// React's `<Stepper>` useTransition (`isCompleting`).
+    completing: bool,
+}
+
 /// The full-frame screen owner. The variants mirror React's routes;
 /// the data variants carry exactly what the invoker's page scans adopt.
 #[derive(Clone, Debug)]
@@ -25535,6 +25642,8 @@ enum MiscScreen {
         copy_index: usize,
     },
     Error(ErrorPageData),
+    /// React's `(welcome)/welcome/[step]` — the OnboardingStepper.
+    WelcomeStep(WelcomeStepData),
 }
 
 impl MiscScreen {
@@ -25551,6 +25660,7 @@ impl MiscScreen {
             MiscScreen::Setup => "setup",
             MiscScreen::NotFound { .. } => "not-found",
             MiscScreen::Error(_) => "error",
+            MiscScreen::WelcomeStep(_) => "welcome-step",
         }
     }
 }
@@ -25636,7 +25746,215 @@ const NOT_FOUND_COPY: [(&str, &str); 28] = [
 const WELCOME_TERMS_URL: &str = "https://www.nomic.ai/terms-of-service";
 const WELCOME_PRIVACY_URL: &str = "https://www.nomic.ai/privacy-policy";
 
+/// The welcome stepper's step ids (React's own arrays: the admin initial
+/// setup walks three steps, everyone else one).
+const WELCOME_STEP_ADMIN: [&str; 3] = ["login-rules", "invite-members", "integrations"];
+const WELCOME_STEP_CONNECT: [&str; 1] = ["connect-integrations"];
+
+/// The connect step's sign-in intro when a lone row carries no config
+/// override (React's `signInIntro` singular fallback, verbatim).
+const WELCOME_SIGN_IN_INTRO: &str = "Your admin has already connected this service to Nomic. Sign in with your own account so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account.";
+/// The plural variant (React's, verbatim — always this text for 2+ rows).
+const WELCOME_SIGN_IN_INTRO_PLURAL: &str = "Your admin has already connected these services to Nomic. Sign in with your own account for each one so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account.";
+/// The skip note under the rows (React's, verbatim).
+const WELCOME_SIGN_IN_SKIP: &str =
+    "You can skip this and sign in later from Settings → Integrations.";
+
+/// One integration config's sign-in copy (React's `IntegrationConfigs`
+/// `title` per slug). SharePoint is the only config carrying a
+/// `userSignIn.welcomeIntro` override, so it is the only row whose lone-list
+/// intro differs from the generic sentence; it is also the only config with
+/// an `accountName` (Microsoft).
+const WELCOME_INTEGRATION_TITLES: [(&str, &str); 14] = [
+    ("upload", "Direct Upload"),
+    ("google-drive", "Google Drive"),
+    ("sharepoint", "SharePoint"),
+    ("egnyte", "Egnyte"),
+    ("autodesk-construction-cloud", "Autodesk"),
+    ("fieldwire", "Fieldwire"),
+    ("bentley-projectwise", "Bentley ProjectWise"),
+    ("trimble-projectsight", "Trimble ProjectSight"),
+    ("procore", "Procore"),
+    ("aconex", "Oracle Aconex"),
+    ("microsoft-teams", "Microsoft Teams"),
+    ("outlook", "Outlook"),
+    ("gmail", "Gmail"),
+    ("dropbox", "Dropbox"),
+];
+
+/// SharePoint's `userSignIn` pair (the account's connect label + its
+/// lone-list intro).
+const WELCOME_SHAREPOINT_CONNECT_LABEL: &str = "Sign in with Microsoft";
+const WELCOME_SHAREPOINT_INTRO: &str = "Your admin has already connected SharePoint to Nomic. Sign in with your Microsoft account so Nomic shows you only what you already have access to. This doesn't add, move, or share any of your files.";
+const WELCOME_SHAREPOINT_DESCRIPTION: &str =
+    "Sign in with your Microsoft account so Nomic can match your SharePoint access.";
+
+/// One sign-in row's resolved copy (React's IntegrationCard in the
+/// `sign-in` presentation).
+struct WelcomeSignInRow<'a> {
+    /// React's `config.title` (the row's CardTitle).
+    title: &'a str,
+    /// React's `config.userSignIn?.description ?? "Sign in with your
+    /// <title> account."`.
+    description: String,
+    /// React's `config.userSignIn ? "Sign in with <accountName>" : "Sign in"`.
+    connect_label: &'static str,
+    /// The config's own `welcomeIntro`, when it declares one.
+    intro: Option<&'static str>,
+}
+
+/// Resolve one slug's row copy. A slug outside React's own config table
+/// renders the raw slug as its title (React's `asIntegrationSlug` falls back
+/// to the string itself, and the config lookup is then undefined).
+fn welcome_sign_in_row(slug: &str) -> WelcomeSignInRow<'_> {
+    let known = WELCOME_INTEGRATION_TITLES
+        .iter()
+        .find(|(row_slug, _)| *row_slug == slug);
+    let title = match known {
+        Some((_, title)) => *title,
+        None => slug,
+    };
+    if slug == "sharepoint" {
+        WelcomeSignInRow {
+            title,
+            description: WELCOME_SHAREPOINT_DESCRIPTION.to_string(),
+            connect_label: WELCOME_SHAREPOINT_CONNECT_LABEL,
+            intro: Some(WELCOME_SHAREPOINT_INTRO),
+        }
+    } else {
+        WelcomeSignInRow {
+            title,
+            description: format!("Sign in with your {title} account."),
+            connect_label: "Sign in",
+            intro: None,
+        }
+    }
+}
+
+/// Parses the bridge's welcome-step page payload into a stepper, or `None`
+/// when the served step belongs to a set React would 404 on.
+fn welcome_step_from_page(parsed: &Value) -> Option<WelcomeStepData> {
+    // React's page resolves its valid set from the same props and 404s an id
+    // outside it — the adopt refuses the same way, so an unserved step never
+    // opens a blank card.
+    let candidate = WelcomeStepData {
+        step: parsed["step"].as_str().unwrap_or_default().to_string(),
+        is_admin: parsed["isAdmin"].as_bool().unwrap_or(false),
+        setup_completed: parsed["setupCompleted"].as_bool().unwrap_or(false),
+        sso_included: parsed["ssoIncluded"].as_bool().unwrap_or(false),
+        domains: parsed["domains"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let domain = row["domain"].as_str().filter(|d| !d.is_empty())?;
+                        Some(WelcomeStepDomain {
+                            domain: domain.to_string(),
+                            verified: row["verified"].as_bool().unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        sso_provider: parsed["ssoProvider"].as_object().and_then(|provider| {
+            let kind = provider["type"].as_str().filter(|k| !k.is_empty())?;
+            Some((
+                kind.to_string(),
+                provider["active"].as_bool().unwrap_or(false),
+            ))
+        }),
+        integrations: parsed["integrations"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| row.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        invite: None,
+        completing: false,
+    };
+    candidate.index()?;
+    Some(candidate)
+}
+
+impl WelcomeStepData {
+    /// React's step set from the page's own props: a first-time admin
+    /// walks the three admin steps, everyone else the single connect step.
+    fn steps(&self) -> &'static [&'static str] {
+        if self.is_admin && !self.setup_completed {
+            &WELCOME_STEP_ADMIN
+        } else {
+            &WELCOME_STEP_CONNECT
+        }
+    }
+
+    /// React's `completeLabel`: Complete only for the initial admin setup
+    /// (the else-branch is the stepper's own 'Complete' default, but the
+    /// connect step passes 'Continue').
+    fn is_initial_setup(&self) -> bool {
+        self.is_admin && !self.setup_completed
+    }
+
+    /// The 0-based index of the current step inside the resolved set;
+    /// None when the page's step id is not in the set (React's validSteps
+    /// 404s, so the adopt never produces one — the -1 paint is the shell's
+    /// belt).
+    fn index(&self) -> Option<usize> {
+        self.steps().iter().position(|id| *id == self.step)
+    }
+
+    /// The current step's title (React's OnboardingStepper titles, with the
+    /// login-rules `ssoIncluded` ternary).
+    fn title(&self) -> &'static str {
+        match self.step.as_str() {
+            "login-rules" => {
+                if self.sso_included {
+                    "Set up login and SSO rules"
+                } else {
+                    "Set up login rules"
+                }
+            }
+            "invite-members" => "Invite users to your Nomic instance",
+            "integrations" => "Connect your data sources and applications to Nomic",
+            _ => "Sign in to your work accounts",
+        }
+    }
+}
+
 impl AppInteractions {
+    /// The welcome stepper's published state (React's OnboardingStepper +
+    /// Stepper locals): the current step with its 1-based counter, the
+    /// completing transition, and the invite modal's own fields. Null while
+    /// no stepper owns the frame.
+    fn welcome_step_state_json(&self) -> Value {
+        let Some(MiscScreen::WelcomeStep(data)) = &self.misc_screen else {
+            return Value::Null;
+        };
+        let invite = match &data.invite {
+            Some(invite) => json!({
+                "open": true,
+                "emails": invite.emails.clone(),
+                "role": invite.role.clone(),
+                "invalid": invite.invalid.clone(),
+                "roleMenuOpen": invite.role_menu_open,
+            }),
+            None => Value::Null,
+        };
+        json!({
+            "step": data.step.clone(),
+            // React's counter is 1-based; a step outside the resolved set
+            // publishes 0 (the shell never opens one — the adopt refuses).
+            "index": data.index().map(|index| index + 1).unwrap_or(0),
+            "total": data.steps().len(),
+            "completing": data.completing,
+            "initialSetup": data.is_initial_setup(),
+            "ssoIncluded": data.sso_included,
+            "title": data.title(),
+            "invite": invite,
+        })
+    }
+
     /// The full-frame page's own state object (the flat per-screen shape
     /// the bridge and the harnesses read).
     fn misc_state_json(&self) -> Value {
@@ -25715,6 +26033,13 @@ impl AppInteractions {
                 json["detailsOpen"] = Value::from(data.details_open);
                 json["timestamp"] = Value::from(data.timestamp.clone());
             }
+            MiscScreen::WelcomeStep(data) => {
+                json["step"] = Value::from(data.step.clone());
+                json["isAdmin"] = Value::from(data.is_admin);
+                json["setupCompleted"] = Value::from(data.setup_completed);
+                json["ssoIncluded"] = Value::from(data.sso_included);
+                json["completing"] = Value::from(data.completing);
+            }
         }
         json
     }
@@ -25765,6 +26090,17 @@ impl AppInteractions {
                 details: None,
                 timestamp: self.misc_iso_timestamp(),
                 details_open: true,
+            })),
+            "welcome-step" => Some(MiscScreen::WelcomeStep(WelcomeStepData {
+                step: WELCOME_STEP_ADMIN[0].to_string(),
+                is_admin: true,
+                setup_completed: false,
+                sso_included: false,
+                domains: Vec::new(),
+                sso_provider: None,
+                integrations: Vec::new(),
+                invite: None,
+                completing: false,
             })),
             _ => None,
         };
@@ -25933,6 +26269,10 @@ impl AppInteractions {
                 })
             }
             "setup" => MiscScreen::Setup,
+            "welcome-step" => match welcome_step_from_page(&parsed) {
+                Some(data) => MiscScreen::WelcomeStep(data),
+                None => return Ok(0),
+            },
             _ => return Ok(0),
         };
         self.misc_screen = Some(opened);
@@ -25966,6 +26306,58 @@ impl AppInteractions {
         }) = &mut self.misc_screen
         {
             *continue_loading = false;
+            return true;
+        }
+        false
+    }
+
+    /// Open React's `/welcome/[step]` stepper at one step (the welcome
+    /// card's hand-off — React's `getStepUrl` pushes `/welcome/<stepId>`,
+    /// so the card's Continue lands on the stepper and NOT on the
+    /// /onboarding hub). The step must sit in the set the page's own props
+    /// resolve (React's `validSteps` 404s otherwise), so an id the current
+    /// flags do not serve fails closed and no screen changes. True when the
+    /// stepper opened.
+    pub fn open_welcome_step_native(&mut self, step: &str) -> bool {
+        let mut candidate = WelcomeStepData {
+            step: step.trim().to_string(),
+            is_admin: false,
+            setup_completed: false,
+            sso_included: false,
+            domains: Vec::new(),
+            sso_provider: None,
+            integrations: Vec::new(),
+            invite: None,
+            completing: false,
+        };
+        // An existing stepper keeps its adopted props (the hand-off from a
+        // welcome card carries none), so the step set is resolved against
+        // them; a fresh open starts from the connect set, which is the
+        // only set every viewer is served.
+        if let Some(MiscScreen::WelcomeStep(current)) = &self.misc_screen {
+            candidate.is_admin = current.is_admin;
+            candidate.setup_completed = current.setup_completed;
+            candidate.sso_included = current.sso_included;
+            candidate.domains = current.domains.clone();
+            candidate.sso_provider = current.sso_provider.clone();
+            candidate.integrations = current.integrations.clone();
+        } else {
+            candidate.is_admin = true;
+            candidate.setup_completed = false;
+        }
+        if candidate.index().is_none() {
+            return false;
+        }
+        self.misc_screen = Some(MiscScreen::WelcomeStep(candidate));
+        self.clear_other_screens_for_misc();
+        true
+    }
+
+    /// The stepper's complete ack (React's `isCompleting` settles when the
+    /// onComplete transition ends). True when the open stepper took it.
+    pub fn ack_welcome_step_complete_native(&mut self) -> bool {
+        if let Some(MiscScreen::WelcomeStep(data)) = &mut self.misc_screen {
+            data.completing = false;
             return true;
         }
         false
@@ -26058,6 +26450,7 @@ impl AppInteractions {
             Some(MiscScreen::Setup) => self.setup_overlay_nodes(),
             Some(MiscScreen::NotFound { .. }) => self.not_found_overlay_nodes(),
             Some(MiscScreen::Error(_)) => self.error_overlay_nodes(),
+            Some(MiscScreen::WelcomeStep(_)) => self.welcome_step_paint().0,
             None => Vec::new(),
         }
     }
@@ -26075,6 +26468,7 @@ impl AppInteractions {
             Some(MiscScreen::Setup) => None,
             Some(MiscScreen::NotFound { .. }) => self.not_found_tap(x, y),
             Some(MiscScreen::Error(_)) => self.error_tap(x, y),
+            Some(MiscScreen::WelcomeStep(_)) => self.welcome_step_tap(x, y),
             None => None,
         }
     }
@@ -28071,6 +28465,1130 @@ impl AppInteractions {
         }
         None
     }
+}
+
+// ── Misc parity: the /welcome/[step] stepper ────────────────────────────────
+
+/// React's `Stepper` chrome (packages/components/src/ui/stepper.tsx): the
+/// `max-w-4xl` column and its Card, the `Step {n} of {m}` counter, the
+/// progress track, the `text-2xl` title, and the footer's Back/Continue pair.
+/// The content column's own geometry is the step body's (each step paints
+/// inside it).
+struct WelcomeStepLayout {
+    card: (f64, f64, f64, f64),
+    /// The content column's left edge and width (CardContent's p-6 inset).
+    inner_x: f64,
+    inner_w: f64,
+    /// The content's top and available height (between the header and the
+    /// footer).
+    content_y: f64,
+    content_h: f64,
+    /// The footer's Back and next rects.
+    back: (f64, f64, f64, f64),
+    next: (f64, f64, f64, f64),
+    /// The header's counter/progress/title rows.
+    counter_y: f64,
+    progress: (f64, f64, f64, f64),
+    title_y: f64,
+}
+
+/// The stepper's geometry from the frame (React's `max-w-4xl` = 896px and
+/// `h-[95vh]`, the CardHeader/Content/Footer stack, and the footer's
+/// `justify-between` pair).
+fn welcome_step_layout(frame: &FrameSpec) -> WelcomeStepLayout {
+    let card_w = 896.0_f64.min(frame.width - 112.0);
+    let card_h = (frame.height * 0.95).min(frame.height - 48.0);
+    let card_x = (frame.width - card_w) / 2.0;
+    let card_y = (frame.height - card_h) / 2.0;
+    let body_pad = 24.0;
+    let inner_x = card_x + body_pad;
+    let inner_w = card_w - body_pad * 2.0;
+    // The footer's row: the 32px buttons seated on the card's bottom inset.
+    let footer_h = 24.0 + MISC_BUTTON_H + 24.0;
+    let footer_y = card_y + card_h - footer_h;
+    let back = (inner_x, footer_y + 24.0, 88.0, MISC_BUTTON_H);
+    let next_w = 120.0;
+    let next = (
+        card_x + card_w - body_pad - next_w,
+        footer_y + 24.0,
+        next_w,
+        MISC_BUTTON_H,
+    );
+    let counter_y = card_y + 24.0;
+    let progress = (inner_x, counter_y + 24.0, inner_w, 8.0);
+    let title_y = counter_y + 24.0 + 8.0 + 24.0;
+    let content_y = title_y + 40.0 + 16.0;
+    let content_h = (footer_y - content_y).max(0.0);
+    WelcomeStepLayout {
+        card: (card_x, card_y, card_w, card_h),
+        inner_x,
+        inner_w,
+        content_y,
+        content_h,
+        back,
+        next,
+        counter_y,
+        progress,
+        title_y,
+    }
+}
+
+impl AppInteractions {
+    /// The open stepper's data, borrowed for the paint passes (the taps take
+    /// a clone first so the paint can run on a shared borrow).
+    fn welcome_step_data(&self) -> Option<WelcomeStepData> {
+        match &self.misc_screen {
+            Some(MiscScreen::WelcomeStep(data)) => Some(data.clone()),
+            _ => None,
+        }
+    }
+
+    /// React's `signInIntro`: the plural sentence for 2+ rows; for a lone
+    /// row, that row's own `userSignIn.welcomeIntro` when its config carries
+    /// one (SharePoint is the only config that does), else the generic
+    /// singular sentence.
+    fn welcome_sign_in_intro(integrations: &[String]) -> String {
+        if integrations.len() == 1 {
+            if let Some(intro) = welcome_sign_in_row(&integrations[0]).intro {
+                return intro.to_string();
+            }
+            return WELCOME_SIGN_IN_INTRO.to_string();
+        }
+        WELCOME_SIGN_IN_INTRO_PLURAL.to_string()
+    }
+
+    /// The stepper's whole-frame paint: React's Stepper chrome plus the
+    /// current step's body. Each body reports the taps it laid out.
+    #[allow(clippy::too_many_lines)]
+    fn welcome_step_paint(&mut self) -> (Vec<SceneNode>, MiscTapRects) {
+        let Some(data) = self.welcome_step_data() else {
+            return (Vec::new(), Vec::new());
+        };
+        let layout = welcome_step_layout(self.spec);
+        let (card_x, card_y, card_w, card_h) = layout.card;
+        let mut nodes = vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: self.spec.width,
+                height: self.spec.height,
+                color_rgba: COLOR_PAGE_BG,
+                z_index: MISC_Z,
+            },
+            // React's Card is `border-none shadow-none` on the page's own
+            // background, so the column reads as a bare stack.
+            rounded(
+                card_x,
+                card_y,
+                card_w,
+                card_h,
+                MISC_CARD_RADIUS,
+                COLOR_PAGE_BG,
+                Rgba(0, 0, 0, 0),
+                0.0,
+                MISC_Z + 1,
+            ),
+        ];
+        let mut taps: MiscTapRects = Vec::new();
+
+        // The header: the counter, the progress track, the title.
+        let index = data.index().unwrap_or(0);
+        let total = data.steps().len();
+        nodes.push(text_node(
+            &format!("Step {} of {}", index + 1, total),
+            layout.inner_x,
+            layout.counter_y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            None,
+        ));
+        let (px, py, pw, ph) = layout.progress;
+        nodes.push(rounded(
+            px,
+            py,
+            pw,
+            ph,
+            ph / 2.0,
+            COLOR_DISABLED_FILL,
+            Rgba(0, 0, 0, 0),
+            0.0,
+            MISC_Z + 2,
+        ));
+        // React's Progress value = ((index + 1) / length) * 100.
+        let filled = pw * ((index + 1) as f64 / total as f64);
+        if filled > 0.0 {
+            nodes.push(rounded(
+                px,
+                py,
+                filled,
+                ph,
+                ph / 2.0,
+                COLOR_PRIMARY,
+                Rgba(0, 0, 0, 0),
+                0.0,
+                MISC_Z + 3,
+            ));
+        }
+        nodes.push(text_node_weighted(
+            data.title(),
+            layout.inner_x,
+            layout.title_y,
+            24.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+            Some(layout.inner_w),
+            500,
+        ));
+
+        // The step's body.
+        match data.step.as_str() {
+            "login-rules" => {
+                self.login_rules_body(&data, &layout, &mut nodes, &mut taps);
+            }
+            "invite-members" => {
+                self.invite_members_body(&layout, &mut nodes, &mut taps);
+            }
+            "integrations" => {
+                self.integrations_body(&layout, &mut nodes, &mut taps);
+            }
+            _ => {
+                self.connect_integrations_body(&data, &layout, &mut nodes, &mut taps);
+            }
+        }
+
+        // The footer: Back (disabled on the first step and while
+        // completing) and the next action (a spinner while completing, the
+        // complete label on the last step, else Continue).
+        let back_variant = if index == 0 || data.completing {
+            MiscButtonVariant::Disabled
+        } else {
+            MiscButtonVariant::Outline
+        };
+        nodes.extend(misc_button_nodes(
+            "Back",
+            layout.back,
+            back_variant,
+            MISC_Z + 4,
+        ));
+        taps.push(("back".to_string(), layout.back));
+        let next_label = if data.completing {
+            "…"
+        } else if index + 1 == total {
+            if data.is_initial_setup() {
+                "Complete"
+            } else {
+                "Continue"
+            }
+        } else {
+            "Continue"
+        };
+        let next_variant = if data.completing {
+            MiscButtonVariant::Disabled
+        } else {
+            MiscButtonVariant::Default
+        };
+        nodes.extend(misc_button_nodes(
+            next_label,
+            layout.next,
+            next_variant,
+            MISC_Z + 4,
+        ));
+        taps.push(("next".to_string(), layout.next));
+
+        // The invite modal rides above the body (React's Dialog is a portal
+        // over the card; the chrome stays painted underneath).
+        if let Some(invite) = &data.invite {
+            self.invite_modal_paint(invite, &layout, &mut nodes, &mut taps);
+        }
+        (nodes, taps)
+    }
+
+    /// The verify-domain card: heading, the length-driven button label, and
+    /// each domain's badge (React's DomainBadge = the domain span plus the
+    /// CheckCircle/Info icon as separate children).
+    fn login_rules_domain_card(
+        &mut self,
+        data: &WelcomeStepData,
+        card: (f64, f64, f64, f64),
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        nodes.push(rounded(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            8.0,
+            COLOR_MUTED_WELL,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 3,
+        ));
+        nodes.push(text_node_weighted(
+            "Verify your domain",
+            card.0 + 16.0,
+            card.1 + 16.0,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 4,
+            None,
+            500,
+        ));
+        // The domain button's label follows verifiedDomains.length.
+        let domain_label = if data.domains.is_empty() {
+            "Verify domain"
+        } else {
+            "Add domain"
+        };
+        let domain_btn = (
+            card.0 + card.2 - 16.0 - 120.0,
+            card.1 + 12.0,
+            120.0,
+            MISC_BUTTON_H,
+        );
+        nodes.push(rounded(
+            domain_btn.0,
+            domain_btn.1,
+            domain_btn.2,
+            domain_btn.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 4,
+        ));
+        nodes.push(centered_text(
+            domain_label,
+            domain_btn.0,
+            domain_btn.1,
+            domain_btn.2,
+            domain_btn.3,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 5,
+        ));
+        taps.push(("verify-domain".to_string(), domain_btn));
+        let mut by = card.1 + 16.0 + MISC_BUTTON_H + 16.0;
+        for badge in &data.domains {
+            let badge_w = (badge.domain.len() as f64 * 8.0 + 44.0).min(card.2 - 32.0);
+            nodes.push(rounded(
+                card.0 + 16.0,
+                by,
+                badge_w,
+                24.0,
+                12.0,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 4,
+            ));
+            let domain_w = self.measure_width_at(&badge.domain, 14.0);
+            nodes.push(text_node(
+                &badge.domain,
+                card.0 + 24.0,
+                by + 4.0,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 5,
+                None,
+            ));
+            nodes.push(text_node(
+                if badge.verified { "✓" } else { "!" },
+                card.0 + 24.0 + domain_w + 8.0,
+                by + 4.0,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 5,
+                None,
+            ));
+            by += 30.0;
+        }
+    }
+
+    /// The SSO card beside the domain card: the provider button label follows
+    /// whether a provider exists, and the badge shows its type plus an
+    /// active/inactive glyph (React's Badge = the type paragraph + the icon).
+    fn login_rules_sso_card(
+        &mut self,
+        data: &WelcomeStepData,
+        card: (f64, f64, f64, f64),
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        nodes.push(rounded(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            8.0,
+            COLOR_MUTED_WELL,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 3,
+        ));
+        nodes.push(text_node_weighted(
+            "Connect SSO provider",
+            card.0 + 16.0,
+            card.1 + 16.0,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 4,
+            None,
+            500,
+        ));
+        let provider = data.sso_provider.as_ref();
+        let sso_label = if provider.is_some() {
+            "Edit provider settings"
+        } else {
+            "Connect provider"
+        };
+        let sso_btn = (
+            card.0 + card.2 - 16.0 - 150.0,
+            card.1 + 12.0,
+            150.0,
+            MISC_BUTTON_H,
+        );
+        nodes.push(rounded(
+            sso_btn.0,
+            sso_btn.1,
+            sso_btn.2,
+            sso_btn.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 4,
+        ));
+        nodes.push(centered_text(
+            sso_label,
+            sso_btn.0,
+            sso_btn.1,
+            sso_btn.2,
+            sso_btn.3,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 5,
+        ));
+        taps.push(("sso-portal".to_string(), sso_btn));
+        let Some((kind, active)) = provider else {
+            return;
+        };
+        let badge_y = card.1 + 16.0 + MISC_BUTTON_H + 16.0;
+        let badge_w = (kind.len() as f64 * 8.0 + 44.0).min(card.2 - 32.0);
+        nodes.push(rounded(
+            card.0 + 16.0,
+            badge_y,
+            badge_w,
+            24.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 4,
+        ));
+        let kind_w = self.measure_width_at(kind, 14.0);
+        nodes.push(text_node(
+            kind,
+            card.0 + 24.0,
+            badge_y + 4.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 5,
+            None,
+        ));
+        nodes.push(text_node(
+            if *active { "✓" } else { "!" },
+            card.0 + 24.0 + kind_w + 8.0,
+            badge_y + 4.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 5,
+            None,
+        ));
+    }
+
+    /// The login-rules body: React's OnboardSso (the heading and copy by
+    /// `ssoIncluded`, the verify-domain card with its badges, and the
+    /// conditional SSO-provider card).
+    fn login_rules_body(
+        &mut self,
+        data: &WelcomeStepData,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w;
+        let y = layout.content_y;
+        // The OnboardSso card's own border + p-4.
+        let card_h = (layout.content_h - 8.0).max(120.0);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            card_h,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 2,
+        ));
+        let pad = 16.0;
+        let sx = x + pad;
+        let sw = w - pad * 2.0;
+        let mut sy = y + pad;
+        nodes.push(text_node_weighted(
+            if data.sso_included {
+                "Enable single sign-on (SSO) for your team"
+            } else {
+                "Verify your company domain"
+            },
+            sx,
+            sy,
+            18.0,
+            COLOR_TEXT,
+            MISC_Z + 3,
+            Some(sw),
+            600,
+        ));
+        sy += 26.0;
+        let copy = if data.sso_included {
+            "To setup SSO, please verify your domain and connect your SSO provider. Once your SSO connection is active, your users will be required to sign in with SSO."
+        } else {
+            "Colleagues who sign up with your domain join this organization."
+        };
+        let copy_h = self.misc_wrapped_lines(copy, sw, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            copy,
+            sx,
+            sy,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 3,
+            Some(sw),
+        ));
+        sy += copy_h + 16.0;
+
+        // The two cards share the row (React's flex-1 pair).
+        let gap = 16.0;
+        let card_w = if data.sso_included {
+            (sw - gap) / 2.0
+        } else {
+            sw
+        };
+        let box_h = (card_h - (sy - y) - pad).max(96.0);
+        self.login_rules_domain_card(data, (sx, sy, card_w, box_h), nodes, taps);
+        if data.sso_included {
+            self.login_rules_sso_card(data, (sx + card_w + gap, sy, card_w, box_h), nodes, taps);
+        }
+    }
+
+    /// The invite-members body: React's trigger card (the paragraph and the
+    /// Invite teammates button) that opens the modal.
+    fn invite_members_body(
+        &mut self,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w.min(560.0);
+        let mut y = layout.content_y;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            112.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 2,
+        ));
+        nodes.push(text_node(
+            "Invite teammates to this instance organization.",
+            x + 16.0,
+            y + 16.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 3,
+            Some(w - 32.0),
+        ));
+        y += 16.0 + 20.0 + 12.0;
+        let button = (x + 16.0, y, 136.0, MISC_BUTTON_H);
+        nodes.extend(misc_button_nodes(
+            "Invite teammates",
+            button,
+            MiscButtonVariant::Default,
+            MISC_Z + 3,
+        ));
+        taps.push(("invite-open".to_string(), button));
+    }
+
+    /// The integrations body: React's `<GroupedIntegrations/>` is the admin
+    /// area's own component, so the shell paints the step's title (already in
+    /// the chrome) and a row that hands off to the shell's Admin →
+    /// Integrations surface rather than forking the grid.
+    fn integrations_body(
+        &mut self,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w.min(560.0);
+        let y = layout.content_y;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            96.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 2,
+        ));
+        nodes.push(text_node(
+            "Open Admin → Integrations to review and connect each data source.",
+            x + 16.0,
+            y + 16.0,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 3,
+            Some(w - 32.0),
+        ));
+        let button = (x + 16.0, y + 48.0, 168.0, MISC_BUTTON_H);
+        nodes.extend(misc_button_nodes(
+            "Open Integrations",
+            button,
+            MiscButtonVariant::Outline,
+            MISC_Z + 3,
+        ));
+        taps.push(("integrations-handoff".to_string(), button));
+    }
+
+    /// The connect-integrations body: React's signInIntro, one sign-in card
+    /// per integration, and the skip note.
+    fn connect_integrations_body(
+        &mut self,
+        data: &WelcomeStepData,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let x = layout.inner_x;
+        let w = layout.inner_w;
+        let mut y = layout.content_y;
+        let intro = Self::welcome_sign_in_intro(&data.integrations);
+        let intro_h = self.misc_wrapped_lines(&intro, w, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            &intro,
+            x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            Some(w),
+        ));
+        y += intro_h + 16.0;
+        for slug in &data.integrations {
+            let row = welcome_sign_in_row(slug);
+            let row_h = 72.0;
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                row_h,
+                12.0,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 2,
+            ));
+            nodes.push(text_node_weighted(
+                row.title,
+                x + 16.0,
+                y + 12.0,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                Some(w - 200.0),
+                500,
+            ));
+            nodes.push(text_node(
+                &row.description,
+                x + 16.0,
+                y + 34.0,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 3,
+                Some(w - 200.0),
+            ));
+            let button = (x + w - 16.0 - 168.0, y + 20.0, 168.0, MISC_BUTTON_H);
+            nodes.push(rounded(
+                button.0,
+                button.1,
+                button.2,
+                button.3,
+                8.0,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 3,
+            ));
+            nodes.push(centered_text(
+                row.connect_label,
+                button.0,
+                button.1,
+                button.2,
+                button.3,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 4,
+            ));
+            // The whole card is the row's target (React's card carries the
+            // sign-in link).
+            taps.push((format!("integration:{slug}"), (x, y, w, row_h)));
+            y += row_h + 16.0;
+        }
+        nodes.push(text_node(
+            WELCOME_SIGN_IN_SKIP,
+            x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            Some(w),
+        ));
+    }
+
+    /// The modal's Role select: the current value on its trigger, and the two
+    /// options painted only while the menu is open (React mounts
+    /// SelectContent on open).
+    fn invite_modal_role_select(
+        invite: &WelcomeInvite,
+        x: f64,
+        y: f64,
+        width: f64,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        nodes.push(text_node(
+            "Role",
+            x,
+            y,
+            14.0,
+            COLOR_TEXT,
+            Z_DIALOG_BAND + 1,
+            None,
+        ));
+        let role_label = if invite.role == "admin" {
+            "Admin"
+        } else {
+            "Member"
+        };
+        let trigger = (x, y + 20.0, width.min(200.0), MISC_BUTTON_H);
+        nodes.push(rounded(
+            trigger.0,
+            trigger.1,
+            trigger.2,
+            trigger.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            Z_DIALOG_BAND + 1,
+        ));
+        nodes.push(text_node(
+            role_label,
+            trigger.0 + 10.0,
+            trigger.1 + 8.0,
+            14.0,
+            COLOR_TEXT,
+            Z_DIALOG_BAND + 2,
+            None,
+        ));
+        taps.push(("invite-role-trigger".to_string(), trigger));
+        if !invite.role_menu_open {
+            return;
+        }
+        let mut option_y = y + 20.0 + MISC_BUTTON_H + 8.0;
+        for option in ["member", "admin"] {
+            let label = if option == "admin" { "Admin" } else { "Member" };
+            let rect = (x, option_y, trigger.2, 28.0);
+            let active = invite.role == option;
+            nodes.push(rounded(
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                6.0,
+                if active {
+                    COLOR_MUTED_WELL
+                } else {
+                    COLOR_WHITE
+                },
+                COLOR_PAGE_BORDER,
+                0.5,
+                Z_DIALOG_BAND + 1,
+            ));
+            nodes.push(text_node(
+                label,
+                rect.0 + 10.0,
+                rect.1 + 6.0,
+                14.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                None,
+            ));
+            taps.push((format!("invite-role:{option}"), rect));
+            option_y += 28.0;
+        }
+    }
+
+    /// The modal's email field and, when Send rejected some addresses, the
+    /// invalid-address copy below it (React toasts and keeps the modal open).
+    /// Returns the y below the field or the error copy.
+    fn invite_modal_field(
+        &mut self,
+        invite: &WelcomeInvite,
+        x: f64,
+        y: f64,
+        width: f64,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) -> f64 {
+        // The textarea (React's rows={3}); the typed value is the draft the
+        // shell's insert_text owns while the modal is open.
+        let field = (x, y, width, 72.0);
+        nodes.push(rounded(
+            field.0,
+            field.1,
+            field.2,
+            field.3,
+            8.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            Z_DIALOG_BAND + 1,
+        ));
+        let shown = if invite.emails.is_empty() {
+            "email1@example.com, email2@example.com"
+        } else {
+            invite.emails.as_str()
+        };
+        let color = if invite.emails.is_empty() {
+            COLOR_DISABLED_TEXT
+        } else {
+            COLOR_TEXT
+        };
+        nodes.push(text_node(
+            shown,
+            field.0 + 12.0,
+            field.1 + 12.0,
+            14.0,
+            color,
+            Z_DIALOG_BAND + 2,
+            Some(field.2 - 24.0),
+        ));
+        taps.push(("invite-field".to_string(), field));
+        let mut y = y + 72.0 + 12.0;
+        if invite.invalid.is_empty() {
+            return y;
+        }
+        let copy = format!(
+            "Please fix {} invalid email address{}: {}",
+            if invite.invalid.len() > 1 {
+                "these"
+            } else {
+                "this"
+            },
+            if invite.invalid.len() > 1 { "es" } else { "" },
+            invite.invalid.join(", ")
+        );
+        let invalid_h = self.misc_wrapped_lines(&copy, width, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            &copy,
+            x,
+            y,
+            14.0,
+            Rgba(180, 60, 40, 255),
+            Z_DIALOG_BAND + 2,
+            Some(width),
+        ));
+        y += invalid_h + 8.0;
+        y
+    }
+
+    /// React's InviteMembersModal (the Dialog over the stepper): the title,
+    /// the description, the textarea, the role select, and Cancel/Send.
+    fn invite_modal_paint(
+        &mut self,
+        invite: &WelcomeInvite,
+        layout: &WelcomeStepLayout,
+        nodes: &mut Vec<SceneNode>,
+        taps: &mut MiscTapRects,
+    ) {
+        let (_, card_y, card_w, card_h) = layout.card;
+        let modal_w = 448.0_f64.min(card_w - 48.0);
+        let modal_h = 360.0_f64.min(card_h - 48.0);
+        let modal_x = layout.card.0 + (card_w - modal_w) / 2.0;
+        let modal_y = card_y + (card_h - modal_h) / 2.0;
+        let z = Z_DIALOG_BAND;
+        nodes.push(rounded(
+            modal_x,
+            modal_y,
+            modal_w,
+            modal_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            z,
+        ));
+        let x = modal_x + 24.0;
+        let w = modal_w - 48.0;
+        let mut y = modal_y + 24.0;
+        nodes.push(text_node_weighted(
+            "Invite New Members",
+            x,
+            y,
+            18.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w),
+            600,
+        ));
+        y += 26.0;
+        let desc = "Enter email addresses separated by commas or newlines to invite multiple members at once.";
+        let desc_h = self.misc_wrapped_lines(desc, w, 14.0) as f64 * 20.0;
+        nodes.push(text_node(
+            desc,
+            x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            z + 1,
+            Some(w),
+        ));
+        y += desc_h + 16.0;
+        nodes.push(text_node(
+            "Email addresses",
+            x,
+            y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+        ));
+        y += 20.0;
+        let y = self.invite_modal_field(invite, x, y, w, nodes, taps);
+        Self::invite_modal_role_select(invite, x, y, w, nodes, taps);
+        // Cancel / Send Invites (React's footer pair).
+        let footer_y = modal_y + modal_h - 24.0 - MISC_BUTTON_H;
+        let send = (
+            modal_x + modal_w - 24.0 - 120.0,
+            footer_y,
+            120.0,
+            MISC_BUTTON_H,
+        );
+        let cancel = (send.0 - 12.0 - 88.0, footer_y, 88.0, MISC_BUTTON_H);
+        nodes.extend(misc_button_nodes(
+            "Cancel",
+            cancel,
+            MiscButtonVariant::Outline,
+            z + 1,
+        ));
+        taps.push(("invite-cancel".to_string(), cancel));
+        nodes.extend(misc_button_nodes(
+            "Send Invites",
+            send,
+            MiscButtonVariant::Default,
+            z + 1,
+        ));
+        taps.push(("invite-send".to_string(), send));
+    }
+
+    /// The open stepper's invite modal, when one is showing (the keyboard's
+    /// owner while React's Dialog is open).
+    fn welcome_invite_mut(&mut self) -> Option<&mut WelcomeInvite> {
+        match &mut self.misc_screen {
+            Some(MiscScreen::WelcomeStep(data)) => data.invite.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// React's `handleInvite` (the modal's Send): split on `/[\s,]+/`, then
+    /// the empty and invalid-address gates that keep the modal open. A clean
+    /// commit closes the modal and publishes the one-shot observable the
+    /// bridge's `inviteMembers` observer reads.
+    fn commit_welcome_invite(&mut self) {
+        let Some(MiscScreen::WelcomeStep(mut data)) = self.misc_screen.take() else {
+            return;
+        };
+        let Some(mut invite) = data.invite.take() else {
+            return;
+        };
+        let emails: Vec<String> = invite
+            .emails
+            .split([' ', '\t', '\n', '\r', ','])
+            .filter(|address| !address.is_empty())
+            .map(str::to_string)
+            .collect();
+        if emails.is_empty() {
+            // React toasts and keeps the modal open.
+            data.invite = Some(invite);
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-empty".to_string();
+            return;
+        }
+        let invalid: Vec<String> = emails
+            .iter()
+            .filter(|address| !email_is_plausible(address))
+            .cloned()
+            .collect();
+        if !invalid.is_empty() {
+            invite.invalid = invalid;
+            data.invite = Some(invite);
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-invalid".to_string();
+            return;
+        }
+        let role = invite.role.clone();
+        // React clears the form and closes only when nothing failed.
+        data.invite = None;
+        self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+        self.welcome_step_invite_committed = Some((emails, role));
+        self.last_action = "welcome-step-invite-commit".to_string();
+    }
+
+    /// The stepper's tap routing (the modal's regions rank above the body's
+    /// while it is open — React's Dialog takes the pointer).
+    #[allow(clippy::too_many_lines)]
+    fn welcome_step_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (_, taps) = self.welcome_step_paint();
+        let mut hit = None;
+        // The LAST matching region wins: the modal's regions are pushed after
+        // the body's, so an overlap resolves to the top layer.
+        for (id, rect) in &taps {
+            if Self::rect_contains(*rect, x, y) {
+                hit = Some(id.clone());
+            }
+        }
+        let id = hit?;
+        let mut data = self.welcome_step_data()?;
+        if id == "back" {
+            let index = data.index()?;
+            if index == 0 || data.completing {
+                self.last_action = "welcome-step-back-disabled".to_string();
+                return Some(self.outcome(0));
+            }
+            let prev = data.steps()[index - 1].to_string();
+            data.step = prev.clone();
+            data.invite = None;
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = format!("welcome-step-back:{prev}");
+            return Some(self.outcome(1));
+        }
+        if id == "next" {
+            if data.completing {
+                self.last_action = "welcome-step-next-disabled".to_string();
+                return Some(self.outcome(0));
+            }
+            let index = data.index()?;
+            if index + 1 == data.steps().len() {
+                // React's handleNext on the last step: the onComplete
+                // transition (the spinner until the bridge's ack).
+                data.completing = true;
+                data.invite = None;
+                self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+                self.last_action = "welcome-step-complete".to_string();
+                return Some(self.outcome(1));
+            }
+            let next = data.steps()[index + 1].to_string();
+            data.step = next.clone();
+            data.invite = None;
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = format!("welcome-step-next:{next}");
+            return Some(self.outcome(1));
+        }
+        if id == "verify-domain" {
+            self.last_action = "welcome-step-verify-domain".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "sso-portal" {
+            self.last_action = "welcome-step-sso-portal".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "integrations-handoff" {
+            self.last_action = "welcome-step-integrations-handoff".to_string();
+            return Some(self.outcome(1));
+        }
+        if let Some(slug) = id.strip_prefix("integration:") {
+            self.last_action = format!("welcome-step-integration:{slug}");
+            return Some(self.outcome(1));
+        }
+        if id == "invite-open" {
+            data.invite = Some(WelcomeInvite::new());
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-open".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "invite-role-trigger" {
+            if let Some(invite) = data.invite.as_mut() {
+                invite.role_menu_open = !invite.role_menu_open;
+            }
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-role-menu".to_string();
+            return Some(self.outcome(1));
+        }
+        if let Some(role) = id.strip_prefix("invite-role:") {
+            if let Some(invite) = data.invite.as_mut() {
+                invite.role = role.to_string();
+                invite.role_menu_open = false;
+            }
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = format!("welcome-step-invite-role:{role}");
+            return Some(self.outcome(1));
+        }
+        if id == "invite-cancel" {
+            data.invite = None;
+            self.misc_screen = Some(MiscScreen::WelcomeStep(data));
+            self.last_action = "welcome-step-invite-cancel".to_string();
+            return Some(self.outcome(1));
+        }
+        if id == "invite-send" {
+            self.commit_welcome_invite();
+            return Some(self.outcome(1));
+        }
+        if id == "invite-field" {
+            // React's autoFocus textarea: the field takes the keyboard (the
+            // shell's insert_text routes here while the modal is open).
+            self.last_action = "welcome-step-invite-focus".to_string();
+            return Some(self.outcome(1));
+        }
+        None
+    }
+}
+
+/// A plausible email for React's `z.email()` gate: one `@`, a non-empty local
+/// part, and a dotted domain with non-empty labels. Zod's parser accepts more
+/// than this, but the shell only needs the same decision on the addresses an
+/// invite list carries — a stricter shell gate would reject addresses React
+/// accepts, so the extra rules stay off.
+fn email_is_plausible(address: &str) -> bool {
+    let mut parts = address.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if local.is_empty() || domain.is_empty() || address.contains(char::is_whitespace) {
+        return false;
+    }
+    let mut labels = domain.split('.');
+    let count = labels.clone().count();
+    count >= 2 && labels.all(|label| !label.is_empty())
 }
 
 /// The org chooser's body kind (React's three content states).
