@@ -27398,8 +27398,15 @@ fn the_detail_publishes_its_painted_row_targets() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let rows = tag_detail_rows(&mut d);
     let files: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "file").collect();
-    assert_eq!(files.len(), 2, "both file rows publish their targets: {rows:?}");
-    assert_eq!(files[0]["id"], "f-1", "React's name-ordered files keep their order");
+    assert_eq!(
+        files.len(),
+        2,
+        "both file rows publish their targets: {rows:?}"
+    );
+    assert_eq!(
+        files[0]["id"], "f-1",
+        "React's name-ordered files keep their order"
+    );
     assert_eq!(files[1]["id"], "fo-1");
     // Each target is the row's painted band: the name's text sits inside
     // it (the taps follow the paint, never the control's slot grid).
@@ -27418,7 +27425,9 @@ fn the_detail_publishes_its_painted_row_targets() {
     composed(&mut d, &mapped_desktop_base());
     let s = state(&mut d);
     assert!(
-        s["tagDetailRows"].as_array().is_some_and(|rows| rows.is_empty()),
+        s["tagDetailRows"]
+            .as_array()
+            .is_some_and(|rows| rows.is_empty()),
         "no detail, no targets: {}",
         s["tagDetailRows"]
     );
@@ -27445,7 +27454,10 @@ fn a_detail_file_row_opens_its_drive_file_page() {
     assert_eq!(file["mimeType"], "application/pdf");
     // Destinations-exclusive: React navigates away from the tag's page.
     assert_eq!(s["tagsScreen"], false, "the tags area leaves with the link");
-    assert!(s["tagDetail"].is_null(), "the detail unmounts with the link");
+    assert!(
+        s["tagDetail"].is_null(),
+        "the detail unmounts with the link"
+    );
     // React's explorer page for a document mounts no viewer.
     assert!(
         s["pdfRequest"].is_null(),
@@ -27469,7 +27481,10 @@ fn a_detail_folder_row_navigates_the_drive_into_the_folder() {
         s["screen"], "drive",
         "a folder's explorer page is the drive list at that folder"
     );
-    assert_eq!(s["driveNav"]["id"], "fo-1", "the nav carries the folder's id");
+    assert_eq!(
+        s["driveNav"]["id"], "fo-1",
+        "the nav carries the folder's id"
+    );
     assert!(
         s["driveNav"].get("path").is_none(),
         "the bridge resolves the id's location (no path is invented): {}",
@@ -27496,16 +27511,15 @@ fn the_detail_rows_that_are_not_links_stay_inert() {
     open_tag_detail(&mut d, &tag_detail_with_links());
     // The slot below the last painted row (read off the paint itself).
     let nodes = composed(&mut d, &mapped_desktop_base());
-    let last_painted = styled_text_nodes(&nodes, "Plans")[0]["y"]
-        .as_f64()
-        .unwrap();
+    let last_painted = styled_text_nodes(&nodes, "Plans")[0]["y"].as_f64().unwrap();
     let below = last_painted + 29.0 + 10.0;
     let control = d.control_rect("past-rows".to_string()).unwrap();
     for y in [control[1] + 10.0, below] {
         let outcome = d.tap(control[0] + 40.0, y);
         let s = state(&mut d);
         assert_eq!(
-            s["screen"], "tag-detail",
+            s["screen"],
+            "tag-detail",
             "a dead tap at y={y} never navigates ({})",
             outcome.last_action()
         );
@@ -27640,7 +27654,11 @@ fn the_index_requests_card_paints_reacts_rows() {
     // The card's title paints as a section label in the compiled label's
     // own style (the region's "Pinned"/"Past sessions" precedent).
     let title = styled_text_nodes(&nodes, "Index File Requests");
-    assert_eq!(title.len(), 1, "React's CardTitle copy paints once: {texts:?}");
+    assert_eq!(
+        title.len(),
+        1,
+        "React's CardTitle copy paints once: {texts:?}"
+    );
     assert_eq!(title[0]["font_size_px"], 12.0, "the compiled label style");
     assert_eq!(title[0]["font_weight"], 500, "the compiled label style");
     // The row: React's `user.name || user.email`, then the request's
@@ -27677,7 +27695,10 @@ fn the_index_requests_card_paints_reacts_rows() {
         texts.iter().any(|t| t == "12/3/2026, 3:30:09 PM"),
         "the afternoon timestamp in React's 12-hour shape: {texts:?}"
     );
-    assert!(!texts.iter().any(|t| t == "Alec Chen"), "the refetch is the new truth");
+    assert!(
+        !texts.iter().any(|t| t == "Alec Chen"),
+        "the refetch is the new truth"
+    );
 }
 
 #[test]
@@ -27745,7 +27766,9 @@ fn painted_switch(nodes: &[Value], rect: &Value) -> (Value, Value) {
         .find(|n| {
             n["type"] == "rounded_rect"
                 && n["width"] == 25.0
-                && n["y"].as_f64().is_some_and(|ty| (ty - (y + 2.5)).abs() < 0.01)
+                && n["y"]
+                    .as_f64()
+                    .is_some_and(|ty| (ty - (y + 2.5)).abs() < 0.01)
         })
         .unwrap_or_else(|| panic!("the 25px thumb paints inside {rect}"))
         .clone();
@@ -27763,7 +27786,9 @@ fn the_detail_paints_reacts_indexed_status_row_and_switch() {
     assert_eq!(label.len(), 1, "React's label copy paints: {texts:?}");
     assert_eq!(label[0]["font_weight"], 500, "React's font-medium label");
     assert!(
-        texts.iter().any(|t| t == "Files in this tag will be auto-indexed"),
+        texts
+            .iter()
+            .any(|t| t == "Files in this tag will be auto-indexed"),
         "the indexed caption paints: {texts:?}"
     );
     let kinds: Vec<String> = tag_detail_rows(&mut d)
@@ -27781,9 +27806,17 @@ fn the_detail_paints_reacts_indexed_status_row_and_switch() {
     assert_eq!(rect["width"], 55.0, "w-11 x 1.25: {rect}");
     assert_eq!(rect["height"], 30.0, "h-6 x 1.25: {rect}");
     let (track, thumb) = painted_switch(&nodes, &rect);
-    assert_eq!(track["color_rgba"], json!(SWITCH_PRIMARY), "checked: bg-primary");
+    assert_eq!(
+        track["color_rgba"],
+        json!(SWITCH_PRIMARY),
+        "checked: bg-primary"
+    );
     assert_eq!(track["radius"], 15.0, "rounded-full");
-    assert_eq!(thumb["color_rgba"], json!([255, 255, 255, 255]), "bg-background thumb");
+    assert_eq!(
+        thumb["color_rgba"],
+        json!([255, 255, 255, 255]),
+        "bg-background thumb"
+    );
     assert_eq!(
         thumb["x"].as_f64().unwrap(),
         rect["x"].as_f64().unwrap() + 27.5,
@@ -27800,7 +27833,9 @@ fn the_detail_paints_reacts_indexed_status_row_and_switch() {
     let nodes = composed(&mut u, &mapped_desktop_base());
     let texts = node_texts(&nodes);
     assert!(
-        texts.iter().any(|t| t == "Files in this tag are not auto-indexed"),
+        texts
+            .iter()
+            .any(|t| t == "Files in this tag are not auto-indexed"),
         "the unindexed caption paints: {texts:?}"
     );
     let rect = tag_index_switch(&mut u);
@@ -27831,7 +27866,10 @@ fn the_index_switch_flips_optimistically_and_publishes_one_commit() {
     assert_eq!(tap_tag_index_switch(&mut d), "tag-index-toggle:t-1:false");
     let s = state(&mut d);
     assert_eq!(s["tagDetail"]["indexed"], false, "the flip paints first");
-    assert_eq!(s["tagDetail"]["indexPending"], true, "the write is in flight");
+    assert_eq!(
+        s["tagDetail"]["indexPending"], true,
+        "the write is in flight"
+    );
     assert_eq!(
         s["tagIndexCommitted"],
         json!({"tagId": "t-1", "indexed": false, "seq": 1}),
@@ -27841,8 +27879,16 @@ fn the_index_switch_flips_optimistically_and_publishes_one_commit() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let rect = tag_index_switch(&mut d);
     let (track, thumb) = painted_switch(&nodes, &rect);
-    assert_eq!(track["color_rgba"], json!([209, 213, 220, 128]), "disabled: half ink");
-    assert_eq!(thumb["color_rgba"], json!([255, 255, 255, 128]), "disabled: half ink");
+    assert_eq!(
+        track["color_rgba"],
+        json!([209, 213, 220, 128]),
+        "disabled: half ink"
+    );
+    assert_eq!(
+        thumb["color_rgba"],
+        json!([255, 255, 255, 128]),
+        "disabled: half ink"
+    );
     assert!(
         node_texts(&nodes)
             .iter()
@@ -27851,7 +27897,10 @@ fn the_index_switch_flips_optimistically_and_publishes_one_commit() {
     );
     tap_tag_index_switch(&mut d);
     let s = state(&mut d);
-    assert_eq!(s["tagIndexCommitted"]["seq"], 1, "a disabled switch commits nothing");
+    assert_eq!(
+        s["tagIndexCommitted"]["seq"], 1,
+        "a disabled switch commits nothing"
+    );
     assert_eq!(s["tagDetail"]["indexed"], false);
 }
 
@@ -27867,7 +27916,10 @@ fn settling_the_toggle_confirms_or_reverts_the_flip() {
     // Success keeps the flip (React's setIndexed(checked)).
     assert!(d.settle_tag_indexed("t-1".to_string(), true));
     let s = state(&mut d);
-    assert_eq!(s["tagDetail"]["indexPending"], false, "the switch re-enables");
+    assert_eq!(
+        s["tagDetail"]["indexPending"], false,
+        "the switch re-enables"
+    );
     assert_eq!(s["tagDetail"]["indexed"], false, "success keeps the flip");
     // Nothing in flight: a settle is a no-op.
     assert!(!d.settle_tag_indexed("t-1".to_string(), true));
@@ -27885,7 +27937,10 @@ fn settling_the_toggle_confirms_or_reverts_the_flip() {
 fn the_authoritative_refetch_replaces_the_optimistic_state() {
     let mut d = desktop();
     register_test_font(&mut d);
-    open_tag_detail(&mut d, &tag_detail_with_requests(&format!("[{ALEC_REQUEST}]")));
+    open_tag_detail(
+        &mut d,
+        &tag_detail_with_requests(&format!("[{ALEC_REQUEST}]")),
+    );
     tap_tag_index_switch(&mut d);
     assert!(d.settle_tag_indexed("t-1".to_string(), true));
     assert_eq!(state(&mut d)["tagDetail"]["indexed"], false);
@@ -27904,8 +27959,14 @@ fn the_authoritative_refetch_replaces_the_optimistic_state() {
         .expect("another tag adopts");
     let s = state(&mut d);
     assert_eq!(s["tagDetail"]["id"], "t-2");
-    assert_eq!(s["tagDetail"]["indexPending"], false, "no write is in flight for t-2");
-    assert!(!d.settle_tag_indexed("t-1".to_string(), false), "the stale settle is dropped");
+    assert_eq!(
+        s["tagDetail"]["indexPending"], false,
+        "no write is in flight for t-2"
+    );
+    assert!(
+        !d.settle_tag_indexed("t-1".to_string(), false),
+        "the stale settle is dropped"
+    );
     assert_eq!(state(&mut d)["tagDetail"]["indexed"], true);
 }
 
@@ -27963,7 +28024,10 @@ fn the_index_switch_lives_only_on_the_open_detail() {
     let rect = tag_index_switch(&mut d);
     tap_menu_option(&mut d, "home-pill", "Home");
     composed(&mut d, &mapped_desktop_base());
-    assert!(tag_index_switch(&mut d).is_null(), "the rect leaves with the detail");
+    assert!(
+        tag_index_switch(&mut d).is_null(),
+        "the rect leaves with the detail"
+    );
     d.tap(
         rect["x"].as_f64().unwrap() + 20.0,
         rect["y"].as_f64().unwrap() + 15.0,
@@ -28058,7 +28122,11 @@ fn the_detail_index_surfaces_stay_state_only_on_mobile() {
     let base = mapped_mobile_base();
     let before = composed_nodes(&base).len();
     let after = composed(&mut m, &base);
-    assert_eq!(after.len(), before + 1, "exactly the selection ring is added");
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "exactly the selection ring is added"
+    );
     let texts = node_texts(&after);
     for copy in [
         "Indexed Status:",
@@ -28066,7 +28134,10 @@ fn the_detail_index_surfaces_stay_state_only_on_mobile() {
         "Files in this tag will be auto-indexed",
         "alpha.pdf",
     ] {
-        assert!(!texts.iter().any(|t| t == copy), "{copy} stays state-only: {texts:?}");
+        assert!(
+            !texts.iter().any(|t| t == copy),
+            "{copy} stays state-only: {texts:?}"
+        );
     }
     let s = state(&mut m);
     assert!(s["tagDetailSwitch"].is_null());
@@ -28148,20 +28219,32 @@ fn the_tags_area_keeps_the_base_frame_under_its_rows() {
         if !nodes.iter().any(|n| n["type"] == "clear") {
             missing.push("the clear".to_string());
         }
-        for copy in ["Pinned", "Chestnut Hill Reservoir", "Andriy Mulyar", "Home", "Ask Nomic anything..."] {
+        for copy in [
+            "Pinned",
+            "Chestnut Hill Reservoir",
+            "Andriy Mulyar",
+            "Home",
+            "Ask Nomic anything...",
+        ] {
             if !texts.iter().any(|t| t == copy) {
                 missing.push(copy.to_string());
             }
         }
         missing
     };
-    assert!(survivors(&base_nodes).is_empty(), "the fixture carries every probe");
+    assert!(
+        survivors(&base_nodes).is_empty(),
+        "the fixture carries every probe"
+    );
 
     let mut d = desktop();
     register_test_font(&mut d);
     open_tag_detail(&mut d, &tag_detail_with_links());
     let missing = survivors(&composed(&mut d, &base));
-    assert!(missing.is_empty(), "the detail wiped base nodes: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "the detail wiped base nodes: {missing:?}"
+    );
 
     tap_menu_option(&mut d, "home-pill", "Tags");
     assert_eq!(state(&mut d)["screen"], "tags");
@@ -28224,7 +28307,10 @@ fn the_painted_create_affordance_answers_where_it_paints() {
     );
     let s = state(&mut d);
     assert_eq!(s["tagCreate"]["draft"], "");
-    assert!(s["selectedTagId"].is_null(), "the affordance selects no tag");
+    assert!(
+        s["selectedTagId"].is_null(),
+        "the affordance selects no tag"
+    );
 }
 
 #[test]
@@ -28241,11 +28327,15 @@ fn the_tags_list_dead_bands_stay_dead() {
     // The woven label band, the slot past the affordance, and a slot past
     // the compiled capacity (five rows in the mapped frame).
     for y in [label_y + 9.0, create_y + 29.0, create_y + 3.0 * 29.0] {
-        assert!(y <= control[1] + control[3], "the probe stays inside the rows control");
+        assert!(
+            y <= control[1] + control[3],
+            "the probe stays inside the rows control"
+        );
         let outcome = d.tap(40.0, y);
         let s = state(&mut d);
         assert_eq!(
-            s["lastAction"], before,
+            s["lastAction"],
+            before,
             "a dead band at y={y} answers nothing ({})",
             outcome.last_action()
         );

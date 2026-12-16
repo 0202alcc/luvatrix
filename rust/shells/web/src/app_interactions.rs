@@ -12432,7 +12432,11 @@ impl AppInteractions {
                 seq: self.drive_seq,
             });
         } else {
-            let listed = self.drive_rows.iter().find(|row| row.id == entry.id).cloned();
+            let listed = self
+                .drive_rows
+                .iter()
+                .find(|row| row.id == entry.id)
+                .cloned();
             self.drive_file = Some(listed.unwrap_or(entry));
         }
         self.last_action = format!("tag-file-open:{}", file.id);
@@ -21696,7 +21700,11 @@ impl AppInteractions {
                             sw,
                             sh,
                             sh / 2.0,
-                            ink(if indexed { COLOR_PRIMARY } else { COLOR_GRAY_300 }),
+                            ink(if indexed {
+                                COLOR_PRIMARY
+                            } else {
+                                COLOR_GRAY_300
+                            }),
                             Rgba::TRANSPARENT,
                             0.0,
                             Z_OVERLAY + 42,
