@@ -27835,3 +27835,38 @@ fn a_long_press_on_a_drive_search_hit_opens_no_drive_row_menu() {
     assert_eq!(d.drive_row_menu(x, y).executed(), 0);
     assert!(state(&mut d)["driveRowMenu"].is_null());
 }
+#[test]
+fn a_tap_on_an_open_drive_row_menu_executes_the_option_or_closes_the_card() {
+    // The glue's tap dispatch only dials tap: once the long-press opened
+    // the drive row menu, a tap on an option must execute it (the sessions
+    // row menu's own routing), and a tap off the card closes it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .expect("the drive row menu is open")
+        .clone();
+    let download = options
+        .iter()
+        .find(|o| o["label"] == "Download")
+        .expect("the Download option")
+        .clone();
+    let outcome = d.tap(
+        download["x"].as_f64().unwrap() + download["width"].as_f64().unwrap() / 2.0,
+        download["y"].as_f64().unwrap() + download["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.last_action(), "drive-menu:f-up:Download");
+    assert!(state(&mut d)["driveRowMenu"].is_null());
+
+    d.drive_row_menu(x, y);
+    d.tap(1500.0, 900.0);
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "a tap off the card closes it"
+    );
+}
