@@ -645,11 +645,29 @@ def _onboarding_dial_name(name: str) -> bool:
 
 
 def _wasm_bindgen_impl_span(src: str) -> str:
-    """The ``#[wasm_bindgen] impl AppInteractions {`` span — the
-    generated glue exports only the methods inside it, so a JS-dialed
-    name implemented outside the span never reaches the browser."""
+    """Every ``#[wasm_bindgen] impl AppInteractions {`` span, concatenated
+    — the generated glue exports the methods inside *all* of them, so a
+    JS-dialed name in any one block reaches the browser and only a name
+    in none of them is the 12-dial wound. Walking just the first block
+    would flag a lane's dial living in a later block as unexported."""
     marker = "#[wasm_bindgen]\nimpl AppInteractions {"
-    start = src.index(marker) + len(marker)
+    return "\n".join(_brace_span(src, at + len(marker)) for at in _all_markers(src, marker))
+
+
+def _all_markers(src: str, marker: str) -> list[int]:
+    """Every index where ``marker`` starts (``src.index`` finds only the
+    first, which would model one of the five impl blocks)."""
+    found: list[int] = []
+    at = src.find(marker)
+    while at >= 0:
+        found.append(at)
+        at = src.find(marker, at + 1)
+    return found
+
+
+def _brace_span(src: str, start: int) -> str:
+    """The brace-balanced body from ``start`` (just past an impl's opening
+    brace), skipping comments and string/char literals."""
     i = start
     depth = 1
     n = len(src)
@@ -717,6 +735,28 @@ def _wasm_bindgen_impl_span(src: str) -> str:
             depth -= 1
         i += 1
     return src[start : i - 1]
+
+
+def test_wasm_bindgen_span_model_covers_every_impl_block():
+    """The seam gates' span model must cover every ``#[wasm_bindgen] impl
+    AppInteractions`` block, not just the first: the crate carries five,
+    bindgen exports the methods of all of them, and a lane whose dial
+    lives in a later block is exported and healthy. Modelling only the
+    first block makes those gates fail on an exported dial — the
+    false-positive this test pins."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    blocks = _all_markers(src, marker)
+    assert len(blocks) > 1, "the crate's impl blocks span several #[wasm_bindgen] blocks"
+    span = _wasm_bindgen_impl_span(src)
+    # A method defined only in the last block must land in the model.
+    last = _brace_span(src, blocks[-1] + len(marker))
+    names = re.findall(r"    pub fn (\w+)\(", last)
+    assert names, "the last block defines exported methods"
+    missing = [name for name in names if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, f"the span model drops the last block's exports: {missing}"
 
 
 def test_bridge_dials_live_in_the_wasm_bindgen_impl_onboarding_lane():
@@ -3169,6 +3209,8 @@ def test_data_bridge_carries_the_parse_lanes():
         r"catch \(error\) \{\s*\n\s*if \(", bridge
     ) or "console.warn(`parse failed" in bridge, "the parse lane fails soft"
 
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_interaction_glue_focus_branches_own_their_bodies():
     """The seam gate (the Codes worker's wound class): every focus
     branch in the interaction glue owns its own body — a branch's lines
@@ -4370,3 +4412,84 @@ def test_data_bridge_codes_routes_match_reacts_url_flow():
     assert 'params.set("jurisdiction", request.jurisdiction)' in body
     assert 'String(request.codeYear)' in body, "the year stringifies like the URL"
     assert 'return query ? `/codes?${query}` : "/codes";' in body
+
+
+def test_data_bridge_carries_the_misc_page_lanes():
+    """Misc parity: the full-frame pages' lanes — the invoker's
+    get*PageData scans feed the wasm state's apply_misc_page_data, each
+    scan answers its own redirect truth (null stays closed), the
+    rescan lane backs the waiting gate's Try again, and the pages'
+    observables wire in the glue (soft-degrading like every lane; the
+    grep gate over the shipped source — the behavioral contracts live
+    in the bridge's wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "export async function fetchMiscPageData" in bridge, (
+        "the attach-time scan lane is exported"
+    )
+    assert "export async function fetchMiscPageLane" in bridge, (
+        "the single-gate rescan lane is exported (the waiting gate's Try again)"
+    )
+    for method in (
+        "getWelcomePageData",
+        "getUnauthorizedPageData",
+        "getWaitingPageData",
+        "getDisabledPageData",
+        "getOrgSwitchPageData",
+        "getSetupPageData",
+    ):
+        assert method in bridge, f"the {method} lane dials the invoker"
+    assert "apply_misc_page_data" in bridge, "scans feed the wasm state"
+    assert "close_misc_screen" in bridge, "a redirected gate closes its screen"
+    assert "wireMiscObservables" in bridge, "the pages' observables wire in"
+    # The soft-degradation contract: a missing invoker skips, it never
+    # throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getWelcomePageData\)", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The sign-out observables publish instead of calling a nonexistent
+    # endpoint (the reported missing-endpoint item).
+    assert "signoutRequests" in bridge, "the sign-out observables count"
+
+
+def test_bridge_dials_live_in_the_wasm_bindgen_impl_misc_lane():
+    """The seam gate (the misc lanes' slice of the Drive PR's canonical
+    gate): every method the misc lanes dial on ``interactions.`` must be
+    exported by the generated wasm glue — the glue exports only the
+    ``#[wasm_bindgen]`` impl's methods, so a dial whose implementation
+    sits in a plain impl block throws (swallowed) at runtime and the
+    page never adopts, with every test green (the native tests call the
+    methods directly and bypass the generated glue). This branch binds
+    the dials its own lanes dial — the full-frame pages' four (the scan
+    covers the optional-chained ``?.()`` calls the canonical gate's
+    ``\\w+\\(`` regex reads past); the pre-existing cross-lane dial
+    moves ride the Drive PR's full-repo slice, one PR per area."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The misc lanes own the bridge file's tail: the banner through the
+    # file's end (the scan lane, the single-gate rescan, and the pages'
+    # observables).
+    section = bridge[bridge.index("// ── Misc parity"):]
+    dialed = sorted(set(re.findall(r"interactions\.(\w+)\??\.?\(", section)))
+    assert dialed, "the misc lanes dial the interactions surface"
+    assert "apply_misc_page_data" in dialed, "the scan dials the adopt"
+    assert "ack_welcome_continue" in dialed, "the optional-chained ack dials"
+    # The cross-area hand-off dial — open_onboarding_screen, the onboarding
+    # area's export — is typeof-guarded here and resolved at merge: the
+    # span below covers every #[wasm_bindgen] block, so it resolves where
+    # the onboarding lane put it, and the gate stays honest either way.
+
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+
+    span = _wasm_bindgen_impl_span(src)
+    missing = [name for name in dialed if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, (
+        "the misc lanes dial methods the generated glue never exports "
+        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
+
+

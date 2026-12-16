@@ -19099,6 +19099,927 @@ fn dump_onboarding_proof_scenes() {
     write_scene(&mut d, "onboarding-hub-done");
 }
 
+// ── Misc parity: the full-frame screens ─────────────────────────────────────
+// The React routes served outside the dashboard layout: the first-run
+// welcome card, the auth gates, the organization chooser, the bare setup
+// page, and the not-found / error pages. The state chain, the whole-frame
+// compose rule, the tap guard, and each page's own behavior — React is the
+// spec; the paints and the taps read the same painted geometry.
+
+fn find_text_center(nodes: &[Value], text: &str) -> Option<(f64, f64)> {
+    for node in nodes {
+        if node["type"] == "text" && node["text"] == text {
+            let (x, y) = (node["x"].as_f64()?, node["y"].as_f64()?);
+            let box_w = node["box_width_px"].as_f64().unwrap_or(0.0);
+            let box_h = node["box_height_px"].as_f64().unwrap_or(0.0);
+            if box_w > 0.0 && box_h > 0.0 {
+                return Some((x + box_w / 2.0, y + box_h / 2.0));
+            }
+            return Some((x, y));
+        }
+    }
+    None
+}
+
+fn find_checkbox(nodes: &[Value]) -> Option<(f64, f64)> {
+    for node in nodes {
+        if node["type"] == "rounded_rect"
+            && node["width"].as_f64() == Some(16.0)
+            && node["height"].as_f64() == Some(16.0)
+        {
+            return Some((node["x"].as_f64()? + 8.0, node["y"].as_f64()? + 8.0));
+        }
+    }
+    None
+}
+
+#[test]
+fn misc_screens_join_the_chain_above_the_dashboard() {
+    for (name, key) in [
+        ("welcome", "welcome"),
+        ("unauthorized", "unauthorized"),
+        ("waiting", "waiting"),
+        ("disabled", "disabled"),
+        ("org-switch", "org-switch"),
+        ("setup", "setup"),
+        ("not-found", "not-found"),
+        ("error", "error"),
+    ] {
+        let mut d = desktop();
+        assert!(d.open_misc_screen_native(name), "{name} opens");
+        assert_eq!(state(&mut d)["screen"], key, "{name}'s chain slot");
+        assert_eq!(
+            state(&mut d)["misc"]["screen"],
+            key,
+            "{name}'s own state names it"
+        );
+        // Destinations-exclusive: a second open swaps the owner.
+        assert!(
+            !d.open_misc_screen_native(name),
+            "{name} re-open is a no-op"
+        );
+    }
+    // The unknown route name fails closed.
+    let mut d = desktop();
+    assert!(!d.open_misc_screen_native("no-such-page"));
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn misc_screens_leave_the_dashboard_screens_and_vice_versa() {
+    // Opening a full-frame page leaves the dashboard's screens (the
+    // destinations-exclusive rule).
+    let mut d = desktop();
+    d.open_search_screen("quarterly".to_string());
+    assert_eq!(state(&mut d)["screen"], "search");
+    d.open_misc_screen_native("welcome");
+    assert_eq!(state(&mut d)["screen"], "welcome");
+    assert_eq!(state(&mut d)["searchPage"]["barOpen"], false);
+    // The dashboard's own destinations leave the full-frame page — but
+    // only through the page's own exits: while the page owns the frame
+    // the compiled menu stays dead (the guard).
+    let mut d = desktop();
+    d.open_misc_screen_native("waiting");
+    let outcome = d.tap(46.0 + 55.0, 14.0 + 14.0);
+    assert_eq!(outcome.executed(), 0, "the compiled home-pill stays dead");
+    assert!(d.tap(46.0 + 55.0, 14.0 + 14.0).last_action().is_empty());
+    // The page's own exit returns to the chat surface (the not-found
+    // page's Go Home and the cards cover the same).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_misc_screen_native("org-switch");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (gx, gy) = find_text_center(&nodes, "Sign out").expect("the page paints");
+    d.tap(gx, gy);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "org-switch",
+        "the observable stays on the page"
+    );
+    d.close_misc_screen_native("org-switch");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    // A new session does the same from wherever the shell stands (the
+    // desktop's home-pill carries the Home destination).
+    let mut d = desktop();
+    d.open_misc_screen_native("error");
+    d.close_misc_screen_native("error");
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn misc_pages_open_only_through_their_adopt() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_misc_page_data_native(
+            "welcome",
+            r#"{"isAdmin":true,"setupCompleted":false,"integrationsNeedingConnection":2,"termsUrl":"https://www.nomic.ai/terms-of-service","privacyUrl":"https://www.nomic.ai/privacy-policy"}"#,
+        )
+        .expect("the welcome page adopts");
+    assert_eq!(adopted, 1);
+    assert_eq!(state(&mut d)["screen"], "welcome");
+    assert_eq!(state(&mut d)["misc"]["isAdmin"], true);
+    assert_eq!(state(&mut d)["misc"]["integrationsNeedingConnection"], 2);
+    // A malformed envelope adopts nothing and errors.
+    assert!(d.apply_misc_page_data_native("welcome", "{oops").is_err());
+    // A screen this branch does not carry adopts nothing (the lanes
+    // never dial an unbuilt screen).
+    assert_eq!(
+        d.apply_misc_page_data_native("pdf-viewer", "{}")
+            .expect("the unbuilt screen is a soft no-op"),
+        0
+    );
+}
+
+#[test]
+fn misc_full_frame_pages_own_the_whole_desktop_frame() {
+    let mut d = desktop();
+    d.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":true}"#)
+        .expect("the gate adopts");
+    let owned = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    // Every surviving node is the page's own paint (the overlay tier);
+    // the dashboard's chrome dropped entirely.
+    assert!(owned.len() > 4, "the page paints its layout");
+    for node in &owned {
+        if node["type"] == "clear" {
+            continue;
+        }
+        let z = node["z_index"].as_i64().expect("overlay nodes carry z");
+        assert!(z >= 9000, "no dashboard node survives the full-frame page");
+    }
+    assert!(
+        find_text_center(&owned, "This page isn't part of your plan").is_some(),
+        "the page's card paints"
+    );
+    // Mobile parity is state-only: the compiled frame stays.
+    let mut m = mobile();
+    let mobile_plain = composed_nodes(&m.compose(representative_mobile_base()).unwrap());
+    m.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":true}"#)
+        .expect("the gate adopts");
+    let mobile_owned = composed_nodes(&m.compose(representative_mobile_base()).unwrap());
+    assert_eq!(
+        mobile_plain.len(),
+        mobile_owned.len(),
+        "the mobile frame keeps its compiled paint (state-only parity)"
+    );
+    assert_eq!(state(&mut m)["screen"], "unauthorized");
+}
+
+#[test]
+fn the_setup_screen_paints_the_bare_h1_and_dead_space() {
+    let mut d = desktop();
+    d.open_misc_screen_native("setup");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let setup = find_text_center(&nodes, "Setup");
+    assert!(setup.is_some(), "the bare h1 paints");
+    // React's unstyled page acts on nothing: any tap is a no-op outcome.
+    let outcome = d.tap(400.0, 400.0);
+    assert_eq!(outcome.executed(), 0, "the bare page has no actions");
+    assert!(d.tap(400.0, 400.0).last_action().is_empty());
+}
+
+#[test]
+fn the_welcome_card_gates_continue_on_the_policies() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome",
+        r#"{"isAdmin":false,"setupCompleted":false,"integrationsNeedingConnection":2,"termsUrl":"https://www.nomic.ai/terms-of-service","privacyUrl":"https://www.nomic.ai/privacy-policy"}"#,
+    )
+    .expect("the welcome page adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Welcome to Nomic").is_some(),
+        "the headline paints"
+    );
+    let (bx, by) = find_text_center(&nodes, "Get Started").expect("the button paints");
+    // The disabled button (no policies accepted yet) swallows the tap.
+    assert_eq!(d.tap(bx, by).executed(), 0);
+    // The checkbox toggles the acceptance (the painted 16px box).
+    let (cx, cy) = find_checkbox(&nodes).expect("the checkbox paints");
+    assert_eq!(state(&mut d)["misc"]["policiesAccepted"], false);
+    assert_eq!(d.tap(cx, cy).last_action(), "welcome-policies-accept");
+    assert_eq!(state(&mut d)["misc"]["policiesAccepted"], true);
+    // The Get Started commit routes by the page's own props: the
+    // integrations first (React's router order).
+    assert_eq!(
+        d.tap(bx, by).last_action(),
+        "welcome-continue:connect-integrations"
+    );
+    assert_eq!(state(&mut d)["misc"]["continueLoading"], true);
+    // The bridge's ack clears the loading state.
+    assert!(d.ack_welcome_continue());
+    assert_eq!(state(&mut d)["misc"]["continueLoading"], false);
+    // The policy anchors publish their observables.
+    let underline: Vec<&Value> = nodes
+        .iter()
+        .filter(|node| {
+            node["type"] == "rect"
+                && node["height"].as_f64() == Some(1.0)
+                && node["z_index"].as_i64() >= Some(9000)
+        })
+        .collect();
+    assert!(!underline.is_empty(), "the links underline");
+    let (lx, ly) = (
+        underline[0]["x"].as_f64().unwrap(),
+        underline[0]["y"].as_f64().unwrap(),
+    );
+    let action = d.tap(lx + 8.0, ly - 8.0).last_action();
+    assert!(
+        action == "welcome-open-terms" || action == "welcome-open-privacy",
+        "the anchor taps publish their observables, got {action}"
+    );
+}
+
+#[test]
+fn the_welcome_continue_routes_by_the_pages_own_props() {
+    // React's order: the admin stepper first, then the integrations,
+    // then the assistant.
+    let mut d = desktop();
+    d.apply_misc_page_data_native(
+        "welcome",
+        r#"{"isAdmin":true,"setupCompleted":false,"integrationsNeedingConnection":0}"#,
+    )
+    .expect("adopts");
+    let (cx, cy) = find_checkbox(&composed_nodes(
+        &d.compose(representative_desktop_base()).unwrap(),
+    ))
+    .expect("the checkbox paints");
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (bx, by) = find_text_center(&nodes, "Get Started").expect("the button paints");
+    assert_eq!(d.tap(bx, by).last_action(), "welcome-continue:login-rules");
+
+    let mut d = desktop();
+    d.apply_misc_page_data_native(
+        "welcome",
+        r#"{"isAdmin":true,"setupCompleted":true,"integrationsNeedingConnection":0}"#,
+    )
+    .expect("adopts");
+    let (cx, cy) = find_checkbox(&composed_nodes(
+        &d.compose(representative_desktop_base()).unwrap(),
+    ))
+    .expect("the checkbox paints");
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (bx, by) = find_text_center(&nodes, "Get Started").expect("the button paints");
+    assert_eq!(d.tap(bx, by).last_action(), "welcome-continue:assistant");
+}
+
+#[test]
+fn the_unauthorized_card_rides_its_variants() {
+    // The self-serve plan card.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":true}"#)
+        .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "This page isn't part of your plan").is_some());
+    assert!(find_text_center(&nodes, "Contact Nomic").is_some());
+    let (bx, by) = find_text_center(&nodes, "Back to Nomic").expect("the back paints");
+    assert_eq!(d.tap(bx, by).last_action(), "unauthorized-back");
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    // The admin-gate card: the guidance paragraph and the three buttons.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":false}"#)
+        .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "This page is for admins").is_some());
+    assert!(
+        find_text_center(&nodes, "Sign in with a different account").is_some(),
+        "the account switcher paints"
+    );
+    let (sx, sy) = find_text_center(&nodes, "Sign in with a different account").expect("paints");
+    assert_eq!(d.tap(sx, sy).last_action(), "unauthorized-signout");
+    let (gx, gy) = find_text_center(&nodes, "Contact Support").expect("paints");
+    assert_eq!(d.tap(gx, gy).last_action(), "unauthorized-contact-support");
+    // Dead space stays dead.
+    assert_eq!(d.tap(100.0, 100.0).executed(), 0);
+}
+
+#[test]
+fn the_waiting_gate_names_admins_and_requests_access() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "waiting",
+        r#"{"email":"ana@example.com","pendingRequest":false,"admins":[{"name":"Ana Reyes","email":"ana@nomic.ai"},{"name":"Ben Sy","email":"ben@nomic.ai"}],"more":2}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Your organization has no free seats").is_some(),
+        "the gate's heading paints"
+    );
+    assert!(find_text_center(&nodes, "Your administrators").is_some());
+    assert!(
+        find_text_center(&nodes, "and 2 more").is_some(),
+        "the rest summarizes"
+    );
+    let (rx, ry) = find_text_center(&nodes, "Request access").expect("the request paints");
+    assert_eq!(d.tap(rx, ry).last_action(), "waiting-request-access");
+    // The invoke's ack settles the pending state (React's setRequested).
+    assert!(d.set_misc_access_requested());
+    assert_eq!(state(&mut d)["misc"]["pendingRequest"], true);
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (px, py) = find_text_center(&nodes, "Access requested").expect("the pending label paints");
+    assert_eq!(
+        d.tap(px, py).executed(),
+        0,
+        "the pending button is disabled"
+    );
+    // Try again refetches the gate's scan.
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (tx, ty) = find_text_center(&nodes, "Try again").expect("the retry paints");
+    assert_eq!(d.tap(tx, ty).last_action(), "waiting-try-again");
+    // An admin's address publishes its mailto observable.
+    let (ax, ay) = find_text_center(&nodes, "ana@nomic.ai").expect("the row paints");
+    assert_eq!(
+        d.tap(ax, ay).last_action(),
+        "waiting-admin-mailto:mailto:ana@nomic.ai"
+    );
+    // Sign out publishes (no same-origin REST equivalent — reported).
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (gx, gy) = find_text_center(&nodes, "Sign out").expect("paints");
+    assert_eq!(d.tap(gx, gy).last_action(), "waiting-signout");
+}
+
+#[test]
+fn the_disabled_gate_carries_reacts_exact_copy() {
+    let cases = [
+        (
+            "pendingDeletion",
+            "Your account is scheduled for deletion",
+            "Deletion cannot be undone. Nomic completes data erasure within 30 days of the request.",
+        ),
+        (
+            "sandboxIneligible",
+            "Access to Nomic is not available yet",
+            "Please use a company work email, or contact us if you believe this is an error.",
+        ),
+        (
+            "orgDisabled",
+            "Your account is currently disabled",
+            "Request access to notify your administrator, or contact support if you need help.",
+        ),
+    ];
+    for (reason, heading, description_fragment) in cases {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        d.apply_misc_page_data_native(
+            "disabled",
+            format!(r#"{{"reason":"{reason}","email":"ana@example.com","pendingRequest":false}}"#)
+                .as_str(),
+        )
+        .expect("adopts");
+        let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+        assert!(
+            find_text_center(&nodes, heading).is_some(),
+            "{reason}'s exact heading paints"
+        );
+        let description = nodes
+            .iter()
+            .filter_map(|node| node["text"].as_str())
+            .find(|text| text.contains(description_fragment))
+            .map(str::to_string);
+        assert!(description.is_some(), "{reason}'s exact description paints");
+        let has_request = find_text_center(&nodes, "Request access").is_some();
+        assert_eq!(
+            has_request,
+            reason == "orgDisabled",
+            "only the orgDisabled reason offers the request"
+        );
+    }
+    // The sign-out and support observables (the shared shell's pair).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "disabled",
+        r#"{"reason":"pendingDeletion","email":null,"pendingRequest":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (gx, gy) = find_text_center(&nodes, "Sign out").expect("paints");
+    assert_eq!(d.tap(gx, gy).last_action(), "disabled-signout");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (sx, sy) = find_text_center(&nodes, "Contact support").expect("paints");
+    assert_eq!(d.tap(sx, sy).last_action(), "disabled-contact-support");
+}
+
+#[test]
+fn the_org_switcher_lists_memberships_and_switches() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "org-switch",
+        r#"{"memberships":[{"organizationId":"org-1","name":"Acme Corp","roleSlug":"admin"},{"organizationId":"org-2","name":"Wayne LLC","roleSlug":null}],"invite":null,"sandbox":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "Choose an organization").is_some());
+    assert!(find_text_center(&nodes, "Acme Corp").is_some());
+    assert!(find_text_center(&nodes, "Role: admin").is_some());
+    assert!(find_text_center(&nodes, "Member").is_some());
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let switches: Vec<(f64, f64)> = nodes
+        .iter()
+        .filter(|node| node["text"] == "Switch")
+        .filter_map(|node| {
+            Some((
+                node["x"].as_f64()? + node["box_width_px"].as_f64()? / 2.0,
+                node["y"].as_f64()? + node["box_height_px"].as_f64()? / 2.0,
+            ))
+        })
+        .collect();
+    assert_eq!(switches.len(), 2, "both memberships paint their switch");
+    assert_eq!(
+        d.tap(switches[0].0, switches[0].1).last_action(),
+        "org-switch-login:org-1",
+        "the row's Switch carries its organization"
+    );
+    assert_eq!(
+        d.tap(switches[1].0, switches[1].1).last_action(),
+        "org-switch-login:org-2"
+    );
+
+    // The pending invitation's card.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "org-switch",
+        r#"{"memberships":[],"invite":{"organizationName":"Globex","acceptUrl":"https://example.com/accept"},"sandbox":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "You've been invited to Globex").is_some());
+    let (ax, ay) = find_text_center(&nodes, "Accept invitation").expect("paints");
+    assert_eq!(d.tap(ax, ay).last_action(), "org-switch-accept-invite");
+    assert_eq!(
+        state(&mut d)["misc"]["invite"]["acceptUrl"],
+        "https://example.com/accept"
+    );
+
+    // The no-membership notices.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "org-switch",
+        r#"{"memberships":[],"invite":null,"sandbox":true}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Your organization already uses Nomic").is_some(),
+        "the sandbox notice paints"
+    );
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "org-switch",
+        r#"{"memberships":[],"invite":null,"sandbox":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "No permitted organizations").is_some());
+    let (lx, ly) =
+        find_text_center(&nodes, "Can't find your invite?").expect("the help link paints");
+    assert_eq!(d.tap(lx, ly).last_action(), "org-switch-invite-help");
+    // The footer's sign-out.
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (gx, gy) = find_text_center(&nodes, "Sign out").expect("paints");
+    assert_eq!(d.tap(gx, gy).last_action(), "org-switch-signout");
+}
+
+#[test]
+fn the_not_found_page_carries_the_copy_variants_and_destinations() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_misc_screen_native("not-found");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "We can't find this page").is_some(),
+        "the first variant paints by default"
+    );
+    assert!(find_text_center(&nodes, "404 error").is_some());
+    // The copy variants (React picks one per request; the setter carries
+    // any of the twenty-eight).
+    assert!(d.set_misc_not_found_copy(27));
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Not in the shop drawings").is_some(),
+        "the last variant paints"
+    );
+    assert!(!d.set_misc_not_found_copy(28), "the index is bounded");
+    // The destination cards navigate (the shell's own screens).
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (dx, dy) = find_text_center(&nodes, "Open Drive").expect("the drive cta paints");
+    assert_eq!(d.tap(dx, dy).last_action(), "not-found-open-drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_misc_screen_native("not-found");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (ax, ay) = find_text_center(&nodes, "Open Assistant").expect("the cta paints");
+    d.tap(ax, ay);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    // Go Back / Go Home close the page.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_misc_screen_native("not-found");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (bx, by) = find_text_center(&nodes, "Go Back").expect("paints");
+    assert_eq!(d.tap(bx, by).last_action(), "not-found-go-back");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn the_error_page_carries_the_details_box_and_retry() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_misc_screen_native("error");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "Something went wrong").is_some());
+    assert!(
+        nodes
+            .iter()
+            .filter_map(|node| node["text"].as_str())
+            .any(|text| text.contains("The error has been logged")),
+        "the no-retry copy paints"
+    );
+    assert!(
+        find_text_center(&nodes, "Retry").is_none(),
+        "no retry stands without the recovery"
+    );
+    let (bx, by) = find_text_center(&nodes, "Back to Nomic").expect("paints");
+    assert_eq!(d.tap(bx, by).last_action(), "error-back");
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    // The recovery mode: the retry button and the chunk-load copy.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_misc_screen_native("error");
+    d.set_misc_error(
+        true,
+        r#"{"ref":"a1b2c3d4","error":"chunk load failed"}"#.to_string(),
+    );
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        nodes
+            .iter()
+            .filter_map(|node| node["text"].as_str())
+            .any(|text| text.contains("Retrying may fix it")),
+        "the recovery copy paints"
+    );
+    assert!(
+        nodes
+            .iter()
+            .filter_map(|node| node["text"].as_str())
+            .any(|text| text.contains("a1b2c3d4")),
+        "the details paint"
+    );
+    let (rx, ry) = find_text_center(&nodes, "Retry").expect("the retry paints");
+    assert_eq!(d.tap(rx, ry).last_action(), "error-retry");
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    // The details box's collapse and copy.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_search_day_boundary(1_700_000_000_000.0, 0.0);
+    d.open_misc_screen_native("error");
+    d.set_misc_error(false, r#"{"ref":"a1b2c3d4"}"#.to_string());
+    assert_eq!(
+        state(&mut d)["misc"]["timestamp"],
+        "2023-11-14T22:13:20.000Z",
+        "the timestamp stamps React's ISO shape"
+    );
+    assert_eq!(state(&mut d)["misc"]["detailsOpen"], true);
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (cx, cy) = find_text_center(&nodes, "Copy").expect("the copy paints");
+    assert_eq!(d.tap(cx, cy).last_action(), "error-copy-details");
+    // The collapse hides the pre block, the expand brings it back (the
+    // painted toggle's own geometry).
+    let toggle_label = |nodes: &[Value]| -> Option<(f64, f64)> {
+        nodes
+            .iter()
+            .find(|node| node["text"] == "–" || node["text"] == "+")
+            .map(|node| {
+                let x = node["x"].as_f64().unwrap_or(0.0);
+                let y = node["y"].as_f64().unwrap_or(0.0);
+                let box_w = node["box_width_px"].as_f64().unwrap_or(0.0);
+                let box_h = node["box_height_px"].as_f64().unwrap_or(0.0);
+                if box_w > 0.0 && box_h > 0.0 {
+                    (x + box_w / 2.0, y + box_h / 2.0)
+                } else {
+                    (x + 4.0, y + 8.0)
+                }
+            })
+    };
+    let (tx, ty) = toggle_label(&nodes).expect("the toggle paints");
+    assert_eq!(d.tap(tx, ty).last_action(), "error-toggle-details");
+    assert_eq!(state(&mut d)["misc"]["detailsOpen"], false);
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        !nodes
+            .iter()
+            .filter_map(|node| node["text"].as_str())
+            .any(|text| text.contains("a1b2c3d4")),
+        "the collapsed details stop painting"
+    );
+    let (tx2, ty2) = toggle_label(&nodes).expect("the collapsed toggle stays");
+    d.tap(tx2, ty2);
+    assert_eq!(state(&mut d)["misc"]["detailsOpen"], true);
+}
+
+// ── Misc parity: the proof driver ───────────────────────────────────────────
+
+/// Compose one full-frame page's state into its own scene document and
+/// write it for the proof lane's rasterizer (the scene-png bin renders
+/// each into the side-by-side artifacts; the repo's gates stay
+/// numeric/text, so the pixels ride outside them).
+fn dump_misc_scene(dir: &std::path::Path, name: &str, build: impl FnOnce(&mut AppInteractions)) {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    build(&mut d);
+    let document = d
+        .compose(representative_desktop_base())
+        .expect("the page's state composes");
+    std::fs::write(dir.join(format!("{name}.json")), document).expect("the composed scene writes");
+}
+
+/// The misc area's proof driver: every full-frame page's own states,
+/// one scene JSON each (env-gated — the CI suite runs it as a no-op;
+/// the proof lane sets MISC_PROOF_DIR and renders with scene-png).
+#[test]
+fn dump_misc_proof_scenes() {
+    let Ok(dir) = std::env::var("MISC_PROOF_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+
+    let welcome_data = r#"{"isAdmin":true,"setupCompleted":false,"integrationsNeedingConnection":2,"termsUrl":"https://www.nomic.ai/terms-of-service","privacyUrl":"https://www.nomic.ai/privacy-policy"}"#;
+    dump_misc_scene(&dir, "welcome", |d| {
+        d.apply_misc_page_data_native("welcome", welcome_data)
+            .expect("the welcome page adopts");
+    });
+    // The accepted card: the checkbox toggled, the button enabled.
+    dump_misc_scene(&dir, "welcome-accepted", |d| {
+        d.apply_misc_page_data_native("welcome", welcome_data)
+            .expect("the welcome page adopts");
+        let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+        let (cx, cy) = find_checkbox(&nodes).expect("the checkbox paints");
+        assert_eq!(d.tap(cx, cy).last_action(), "welcome-policies-accept");
+    });
+    dump_misc_scene(&dir, "unauthorized-sandbox", |d| {
+        d.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":true}"#)
+            .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "unauthorized-enterprise", |d| {
+        d.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":false}"#)
+            .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "waiting", |d| {
+        d.apply_misc_page_data_native(
+            "waiting",
+            r#"{"email":"alec@nomic.ai","pendingRequest":false,"admins":[{"name":"Alec Rivera","email":"alec@nomic.ai"},{"name":"Support","email":"support@nomic.ai"}],"more":1}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "waiting-pending", |d| {
+        d.apply_misc_page_data_native(
+            "waiting",
+            r#"{"email":"alec@nomic.ai","pendingRequest":true,"admins":[{"name":"Alec Rivera","email":"alec@nomic.ai"},{"name":"Support","email":"support@nomic.ai"}],"more":1}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "disabled-org", |d| {
+        d.apply_misc_page_data_native(
+            "disabled",
+            r#"{"reason":"orgDisabled","email":"alec@nomic.ai","pendingRequest":false}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "disabled-sandbox", |d| {
+        d.apply_misc_page_data_native(
+            "disabled",
+            r#"{"reason":"sandboxIneligible","email":"alec@nomic.ai","pendingRequest":false}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "org-switch", |d| {
+        d.apply_misc_page_data_native(
+            "org-switch",
+            r#"{"memberships":[{"organizationId":"org-1","name":"Acme Corp","roleSlug":"admin"},{"organizationId":"org-2","name":"Wayne LLC","roleSlug":null}],"invite":null,"sandbox":false}"#,
+        )
+        .expect("the chooser adopts");
+    });
+    dump_misc_scene(&dir, "setup", |d| {
+        d.apply_misc_page_data_native("setup", r#"{}"#)
+            .expect("the bare page adopts");
+    });
+    dump_misc_scene(&dir, "not-found", |d| {
+        assert!(d.open_misc_screen_native("not-found"));
+    });
+    // The error boundary's stamp reads the glue's fed clock (the search
+    // clock); the fixed boundary gives the render a deterministic stamp.
+    dump_misc_scene(&dir, "error", |d| {
+        d.set_search_day_boundary(1_700_000_000_000.0, 0.0);
+        assert!(d.open_misc_screen_native("error"));
+        d.set_misc_error(false, r#"{"ref":"a1b2c3d4"}"#.to_string());
+    });
+}
+
+#[test]
+fn the_misc_pages_are_destinations_exclusive_against_the_ladder_surfaces() {
+    // The merge round's union put the full-frame pages beside the
+    // ladder's later destinations (Admin, Developer, Settings, Codes,
+    // Parse, the onboarding hub, Search, Drive). The destinations-
+    // exclusive rule is both ways across every one of those seams.
+    //
+    // A full-frame page ABSORBS every tap (React serves those routes
+    // with no dashboard chrome, so nothing behind the page responds),
+    // which means the ladder destinations' own taps are unreachable
+    // while a page is open — the page's close is the only way back. The
+    // seam that actually bites is the phantom class: the misc family
+    // ranks FIRST in the `screen` chain, so a ladder surface left open
+    // under a misc page is invisible until the page closes — and then
+    // it RESURFACES as a phantom route the user never asked for. The
+    // proof is therefore the chain's own reading after the close: it
+    // must land on the chat surface, never on the covered screen's key.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let gates = [
+        "welcome",
+        "unauthorized",
+        "waiting",
+        "disabled",
+        "org-switch",
+        "setup",
+    ];
+
+    for gate in gates {
+        // Each ladder surface, with a misc page opened over it and the
+        // page closed again: the chat surface is the only acceptable
+        // landing.
+        tap_menu_option(&mut d, "home-pill", "Admin");
+        assert_eq!(state(&mut d)["screen"], "admin");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert_eq!(state(&mut d)["screen"], gate);
+        assert_eq!(
+            state(&mut d)["admin"]["nav"],
+            Value::Null,
+            "the {gate} page's open leaves the admin surface"
+        );
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the admin surface"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Developer");
+        assert_eq!(state(&mut d)["screen"], "dev");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the developer surface"
+        );
+
+        open_settings(&mut d);
+        assert_eq!(state(&mut d)["screen"], "settings");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the settings area"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Codes");
+        assert_eq!(state(&mut d)["screen"], "codes");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the codes destination"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Parse");
+        assert_eq!(state(&mut d)["screen"], "parse");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the parse playground"
+        );
+
+        open_hub(&mut d);
+        assert_eq!(state(&mut d)["screen"], "onboarding");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the onboarding hub"
+        );
+        assert_eq!(
+            onboarding(&mut d)["screen"],
+            Value::Bool(false),
+            "the hub's own flag cleared with the {gate} page's open"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Workflows");
+        assert_eq!(state(&mut d)["screen"], "workflows");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the workflows surface"
+        );
+
+        tap(&mut d, "drive");
+        assert_eq!(state(&mut d)["screen"], "drive");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the drive area"
+        );
+
+        // Direction 2: the public dials opened over a misc page clear it
+        // (the hub's and search's dials are the reachable entries; the
+        // destinations' own taps live behind the chrome a page covers).
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.open_onboarding_screen(), "the hub opens");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "onboarding",
+            "the hub's open leaves the {gate} page"
+        );
+        assert_eq!(
+            state(&mut d)["misc"],
+            Value::Null,
+            "the {gate} page's state clears with the navigation"
+        );
+        tap_menu_option(&mut d, "home-pill", "Home");
+
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.open_search_screen("deck".to_string()), "search opens");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "search",
+            "the search destination leaves the {gate} page"
+        );
+        assert_eq!(state(&mut d)["misc"], Value::Null);
+        tap_menu_option(&mut d, "home-pill", "Home");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "Home returns to the chat surface from the {gate} page"
+        );
+    }
+
+    // The bare route pages (not-found, error) follow the same rule —
+    // React serves both outside the dashboard layout.
+    for gate in ["not-found", "error"] {
+        for label in ["Admin", "Developer", "Parse", "Codes", "Workflows"] {
+            tap_menu_option(&mut d, "home-pill", label);
+            assert!(d.open_misc_screen_native(gate), "{gate} opens");
+            assert_eq!(state(&mut d)["screen"], gate);
+            assert!(d.close_misc_screen_native(gate));
+            assert_eq!(
+                state(&mut d)["screen"],
+                "chat",
+                "closing the {gate} page never resurfaces {label}"
+            );
+        }
+        open_hub(&mut d);
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the hub"
+        );
+        open_settings(&mut d);
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces settings"
+        );
+    }
+}
+
 // ── PDF viewer second pass: the thumbnails rail ─────────────────────────────
 // React's viewer: a header-start ThumbnailsToggle shows/hides WebViewer's
 // thumbnails sidebar (ApryseThumbnailsResizer drags its width); a
