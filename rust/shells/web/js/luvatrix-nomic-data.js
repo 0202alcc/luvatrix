@@ -649,6 +649,8 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     projectSession: null,
     projectCreateCommit: null,
     screen: null,
+    // Admin data lanes: the admin page the last fetch rode.
+    adminNav: null,
     // Workflows parity's keys:
     workflowsScreen: null,
     workflowDelete: null,
@@ -2314,6 +2316,17 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         stats().adminFetches = (stats().adminFetches ?? 0) + 1;
         void fetchAdminOverview(interactions, presentComposed);
       }
+    }
+    // Admin data lanes: navigating to an admin page fetches its route's
+    // server-rendered page data (the fresh truth on every visit, the
+    // overview's precedent); the page paints React's skeleton until the
+    // scan lands, and an unserved invoker soft-degrades to that skeleton.
+    const adminNav =
+      state.screen === "admin" ? (state.admin?.nav ?? null) : null;
+    if (adminNav !== seen.adminNav) {
+      seen.adminNav = adminNav;
+      const lane = adminNav ? ADMIN_PAGE_LANES[adminNav] : undefined;
+      if (lane) void lane(interactions, presentComposed);
     }
     // Projects slice 1: a tapped project row fetches its detail — the
     // detail screen opens when the data lands (apply_project_detail
@@ -5053,6 +5066,50 @@ export async function fetchAdminOverview(interactions, presentComposed) {
     stats().errors += 1;
   }
 }
+
+// ── Admin data lanes: the MeasuredSuspense pages' scans ─────────────────────
+// Each admin page whose data blocks are server components reads its route's
+// server-rendered client props through its own invoker dial on drive-next
+// (getAdmin<Page>PageData — docs/admin-page-data-invoker-spec.md) and feeds
+// the wasm state's apply_admin_<page>_data. Soft-degrading like every lane:
+// an invoker that does not serve the dial yet, or a failed scan, leaves the
+// page painting React's own while-streaming skeleton.
+async function adminPageLane(page, invokerName, adopt, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (typeof actions?.[invokerName] !== "function") {
+      stats().adminPageSkipped = (stats().adminPageSkipped ?? 0) + 1;
+      return;
+    }
+    const data = await actions[invokerName]();
+    stats().adminPageFetches = (stats().adminPageFetches ?? 0) + 1;
+    // An empty list is a landing too (React's empty states paint), so
+    // every adopted scan repaints; a malformed one throws and adopts
+    // nothing.
+    adopt(JSON.stringify(data));
+    await presentComposed();
+  } catch (error) {
+    console.warn(`admin ${page} scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+export async function fetchAdminMembersData(interactions, presentComposed) {
+  await adminPageLane(
+    "members",
+    "getAdminMembersPageData",
+    (json) => interactions.apply_admin_members_data(json),
+    interactions,
+    presentComposed,
+  );
+}
+
+/// The admin nav slug → the page's lane (the pages whose data is served
+/// by an existing invoker, or that carry no server data, have none).
+const ADMIN_PAGE_LANES = {
+  members: fetchAdminMembersData,
+};
 
 // ── Workflows parity: the workflows lanes ──────────────────────────────
 

@@ -46,6 +46,8 @@ use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneDocument, SceneN
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
 
+mod admin_pages;
+
 /// Overlay nodes sit above the base art (the real frames' z stays ~<= 101).
 const Z_OVERLAY: i64 = 9000;
 /// Round 13: the delete dialog's z band — above every menu card (the
@@ -2934,6 +2936,9 @@ pub struct AppInteractions {
     admin_selected_step: Option<String>,
     /// The Analytics group's collapsible state (React's defaultOpen).
     admin_analytics_open: bool,
+    /// The MeasuredSuspense pages' scanned page data (the admin data
+    /// lanes); each page paints React's skeleton until its scan lands.
+    admin_pages: admin_pages::AdminPagesData,
     // ── Settings parity: the /settings pages (LPM-14; React is the spec) ────
     /// The screen flag: the settings area owns the main column the way the
     /// workflows surface does (Home and a new session return to the chat
@@ -8900,6 +8905,15 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/members' server-rendered page data
+    /// (the bridge's getAdminMembersPageData() output — the SeatsPanel's
+    /// and the MembersManagementCard's props). Returns the listed rows; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_members_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_members_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10322,6 +10336,7 @@ impl AppInteractions {
             admin_banner_dismissed: false,
             admin_selected_step: None,
             admin_analytics_open: true,
+            admin_pages: admin_pages::AdminPagesData::default(),
             pdf_thumbs_open: false,
             pdf_thumbs_width: PDF_THUMBS_W,
             pdf_fullscreen: false,
@@ -10790,6 +10805,12 @@ impl AppInteractions {
     /// (the wasm surface's fail-closed twin).
     pub fn apply_admin_overview_data_native(&mut self, admin_json: &str) -> Result<u32, String> {
         self.apply_admin_overview_data_core(admin_json)
+    }
+
+    /// Admin data lanes: the members page's native adopt (the wasm dial's
+    /// fail-closed twin).
+    pub fn apply_admin_members_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_members_data_core(page_json)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33216,9 +33237,7 @@ impl AppInteractions {
         let body = match self.admin_nav.as_deref().unwrap_or("overview") {
             "overview" => self.admin_overview_body(),
             "settings" => self.admin_settings_body(),
-            "members" => {
-                Self::admin_titled_page_body("Members", None, Self::admin_members_skeleton_body())
-            }
+            "members" => self.admin_members_body(),
             "budgets" => Self::admin_titled_page_body(
                 "AI usage budgets",
                 None,

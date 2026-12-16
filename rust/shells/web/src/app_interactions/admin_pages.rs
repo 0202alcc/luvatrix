@@ -1,0 +1,1298 @@
+//! Admin data lanes: the `(admin)` route group's MeasuredSuspense pages whose
+//! server scans had no shell lane (PR #460's follow-up). Each page adopts its
+//! route's server-rendered client props — the drive-next invoker's
+//! `getAdmin<Page>PageData()` scan, specified in
+//! `docs/admin-page-data-invoker-spec.md` — and paints the structure React
+//! renders WITH data. Until a page's scan lands the page keeps painting
+//! React's own while-streaming skeleton (the soft-degrade), and a malformed
+//! envelope adopts nothing (the previous truth stays).
+//!
+//! Every layout here is React-derived (the compiled Figma snapshot carries
+//! no admin frame); dates render in UTC with the en-US forms React's
+//! `toLocaleDateString()` / `toLocaleString()` produce in an en-US browser.
+
+use super::*;
+
+/// The admin pages' adopted scans (None until the page's lane lands).
+#[derive(Clone, Debug, Default)]
+pub(super) struct AdminPagesData {
+    members: Option<MembersPage>,
+}
+
+// ── shared formatting (React's admin-format-utils / Intl shapes) ────────────
+
+/// The civil UTC date-time of epoch ms: (year, month 1-12, day, hour,
+/// minute, second).
+fn utc_civil(epoch_ms: f64) -> (i64, i64, i64, i64, i64, i64) {
+    let secs = (epoch_ms / 1000.0).floor() as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+const MONTHS_SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `new Date(iso).toLocaleDateString()` in en-US: "3/4/2026".
+fn locale_date(iso: &str) -> String {
+    match iso8601_to_epoch_ms(iso) {
+        Some(ms) => {
+            let (y, m, d, ..) = utc_civil(ms);
+            format!("{m}/{d}/{y}")
+        }
+        None => String::new(),
+    }
+}
+
+/// `new Date(iso).toLocaleString()` in en-US: "12/13/2026, 3:30:00 PM".
+fn locale_date_time(iso: &str) -> String {
+    match iso8601_to_epoch_ms(iso) {
+        Some(ms) => {
+            let (y, m, d, hh, mm, ss) = utc_civil(ms);
+            let (hour, meridiem) = match hh {
+                0 => (12, "AM"),
+                1..=11 => (hh, "AM"),
+                12 => (12, "PM"),
+                _ => (hh - 12, "PM"),
+            };
+            format!("{m}/{d}/{y}, {hour}:{mm:02}:{ss:02} {meridiem}")
+        }
+        None => String::new(),
+    }
+}
+
+/// Grouped thousands (`Number#toLocaleString()` in en-US) for an integer.
+fn grouped(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if value < 0 {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+/// formatSpendDollars: `$${(cents / 100).toFixed(2)}` (no grouping).
+fn spend_dollars(cents: f64) -> String {
+    format!("${:.2}", cents / 100.0)
+}
+
+// ── the members page (members-page-server.tsx) ──────────────────────────────
+
+/// SPEND_PERIOD_WORDS: (window, current, adjective) for a cadence.
+fn spend_period_words(period: Option<&str>) -> Option<(&'static str, &'static str, &'static str)> {
+    match period? {
+        "DAILY" => Some(("day", "today", "Daily")),
+        "WEEKLY" => Some(("week", "this week", "Weekly")),
+        "MONTHLY" => Some(("month", "this month", "Monthly")),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct MemberUser {
+    id: String,
+    kind: String,
+    email: String,
+    name: Option<String>,
+    role_slug: Option<String>,
+    disabled: bool,
+    seat: String,
+    directory_managed: bool,
+    created_at: String,
+    last_active_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct MemberInvite {
+    membership_id: Option<String>,
+    email: String,
+    name: Option<String>,
+    role_slug: Option<String>,
+    status: String,
+    invited_at: String,
+}
+
+#[derive(Clone, Debug)]
+enum MembersList {
+    Members(Vec<MemberUser>),
+    Invites(Vec<MemberInvite>),
+}
+
+#[derive(Clone, Debug)]
+struct MemberSpend {
+    id: String,
+    current_spend_cents: f64,
+    custom_limit_cents: Option<f64>,
+    effective_limit_cents: Option<f64>,
+}
+
+#[derive(Clone, Debug)]
+struct MembersPage {
+    used_seats: f64,
+    seat_limit: f64,
+    unlimited_seats: bool,
+    seats_over_limit: bool,
+    seat_spend_enabled: bool,
+    seat_default_limit_cents: Option<f64>,
+    seat_default_period: Option<String>,
+    seat_control: String,
+    tab: String,
+    role: String,
+    q: String,
+    spend: String,
+    page: i64,
+    list: MembersList,
+    total: i64,
+    memberships_synced: bool,
+    spend_enabled: bool,
+    project_budgets_enabled: bool,
+    default_limit_cents: Option<f64>,
+    default_period: Option<String>,
+    spend_users: Vec<MemberSpend>,
+}
+
+fn str_field(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn num_field(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64)
+}
+
+fn bool_field(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn parse_object(json: &str, what: &str) -> Result<Map<String, Value>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid {what} envelope: {err}"))?;
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(format!("{what} page data is not an object")),
+    }
+}
+
+/// Parse the members page's scan: the SeatsPanel's props (`seats`), the
+/// card's query/list/flags, and the spend-limits config. The seats block
+/// and a well-formed list (a known kind with its row array) are required;
+/// a row missing its identity skips.
+fn parse_members_page(json: &str) -> Result<MembersPage, String> {
+    let object = parse_object(json, "members")?;
+    let seats = object
+        .get("seats")
+        .filter(|seats| seats.is_object())
+        .ok_or_else(|| "members page data carries no seats panel".to_string())?;
+    let used_seats = num_field(seats, "usedSeats")
+        .ok_or_else(|| "the seats panel carries no usedSeats".to_string())?;
+    let list = object
+        .get("list")
+        .filter(|list| list.is_object())
+        .ok_or_else(|| "members page data carries no list".to_string())?;
+    let kind = list.get("kind").and_then(Value::as_str).unwrap_or("");
+    let parsed_list = match kind {
+        "members" => {
+            let rows = list
+                .get("users")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "the members list carries no users array".to_string())?;
+            MembersList::Members(
+                rows.iter()
+                    .filter_map(|row| {
+                        let id = str_field(row, "id")?;
+                        let email = str_field(row, "email")?;
+                        Some(MemberUser {
+                            id,
+                            kind: str_field(row, "kind").unwrap_or_else(|| "member".to_string()),
+                            email,
+                            name: str_field(row, "name").filter(|name| !name.is_empty()),
+                            role_slug: str_field(row, "roleSlug"),
+                            disabled: bool_field(row, "disabled"),
+                            seat: str_field(row, "seat").unwrap_or_else(|| "seated".to_string()),
+                            directory_managed: bool_field(row, "directoryManaged"),
+                            created_at: str_field(row, "createdAt").unwrap_or_default(),
+                            last_active_at: str_field(row, "lastActiveAt"),
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        "invites" => {
+            let rows = list
+                .get("invites")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "the invites list carries no invites array".to_string())?;
+            MembersList::Invites(
+                rows.iter()
+                    .filter_map(|row| {
+                        let email = str_field(row, "email")?;
+                        Some(MemberInvite {
+                            membership_id: str_field(row, "membershipId"),
+                            email,
+                            name: str_field(row, "name").filter(|name| !name.is_empty()),
+                            role_slug: str_field(row, "roleSlug"),
+                            status: str_field(row, "status")
+                                .unwrap_or_else(|| "pending".to_string()),
+                            invited_at: str_field(row, "invitedAt").unwrap_or_default(),
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        other => return Err(format!("unknown members list kind '{other}'")),
+    };
+    let query = object.get("query").cloned().unwrap_or(Value::Null);
+    let config = object
+        .get("spendLimitsConfig")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let rows_len = match &parsed_list {
+        MembersList::Members(rows) => rows.len(),
+        MembersList::Invites(rows) => rows.len(),
+    };
+    Ok(MembersPage {
+        used_seats,
+        seat_limit: num_field(seats, "seatLimit").unwrap_or(0.0),
+        unlimited_seats: bool_field(seats, "unlimitedSeats"),
+        seats_over_limit: bool_field(seats, "isOverLimit"),
+        seat_spend_enabled: bool_field(seats, "spendLimitsEnabled"),
+        seat_default_limit_cents: num_field(seats, "defaultLimitCents"),
+        seat_default_period: str_field(seats, "defaultPeriod"),
+        seat_control: seats
+            .get("seatControl")
+            .and_then(|control| control.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("none")
+            .to_string(),
+        tab: str_field(&query, "tab").unwrap_or_else(|| "all".to_string()),
+        role: str_field(&query, "role").unwrap_or_else(|| "all".to_string()),
+        q: str_field(&query, "q").unwrap_or_default(),
+        spend: str_field(&query, "spend").unwrap_or_else(|| "all".to_string()),
+        page: query
+            .get("page")
+            .and_then(Value::as_i64)
+            .filter(|page| *page >= 1)
+            .unwrap_or(1),
+        list: parsed_list,
+        total: list
+            .get("total")
+            .and_then(Value::as_i64)
+            .unwrap_or(rows_len as i64),
+        memberships_synced: object
+            .get("membershipsSynced")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        spend_enabled: bool_field(&config, "enabled"),
+        project_budgets_enabled: bool_field(&config, "projectBudgetsEnabled"),
+        default_limit_cents: num_field(&config, "defaultLimitCents"),
+        default_period: str_field(&config, "defaultPeriod"),
+        spend_users: config
+            .get("users")
+            .and_then(Value::as_array)
+            .map(|users| {
+                users
+                    .iter()
+                    .filter_map(|user| {
+                        Some(MemberSpend {
+                            id: str_field(user, "id")?,
+                            current_spend_cents: num_field(user, "currentSpendCents")
+                                .unwrap_or(0.0),
+                            custom_limit_cents: num_field(user, "customLimitCents"),
+                            effective_limit_cents: num_field(user, "effectiveLimitCents"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+/// memberStatus: the row's one status label and badge variant.
+fn member_status(seat: &str, kind: &str) -> (&'static str, BadgeVariant) {
+    match seat {
+        "disabled" => ("Disabled", BadgeVariant::Secondary),
+        "waiting" => ("Waiting for seat", BadgeVariant::WarningOutline),
+        "pending" => ("Awaiting sign-in", BadgeVariant::Outline),
+        _ => match kind {
+            "not-in-org" => ("Not in org", BadgeVariant::Secondary),
+            "syncing" => ("Syncing", BadgeVariant::Outline),
+            _ => ("Active", BadgeVariant::Default),
+        },
+    }
+}
+
+/// getRoleLabel.
+fn role_label(role: Option<&str>) -> &'static str {
+    match role {
+        Some("admin") => "Admin",
+        Some("member") => "Member",
+        _ => "-",
+    }
+}
+
+/// memberSpendStatus (NEAR_LIMIT_SHARE = 0.8).
+fn member_spend_status(current: f64, effective: Option<f64>) -> &'static str {
+    match effective {
+        None => "uncapped",
+        Some(limit) if current >= limit => "reached",
+        Some(limit) if current >= limit * 0.8 => "near",
+        Some(_) => "within",
+    }
+}
+
+// ── shared paint primitives (the drive-next ui kit's admin shapes) ──────────
+
+/// React's Badge variants as the admin pages use them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BadgeVariant {
+    Default,
+    Secondary,
+    Outline,
+    WarningOutline,
+    Warning,
+    Error,
+    Success,
+}
+
+const ADMIN_COLOR_ERROR_FILL: Rgba = Rgba(254, 226, 226, 255);
+const ADMIN_COLOR_SUCCESS_FILL: Rgba = Rgba(220, 240, 226, 255);
+const ADMIN_COLOR_SUCCESS: Rgba = Rgba(22, 120, 72, 255);
+const ADMIN_COLOR_WARNING_FILL: Rgba = Rgba(254, 243, 199, 255);
+
+/// One table column: the header label, its x and width, and whether its
+/// cells right-align (React's `text-right`).
+#[derive(Clone, Debug)]
+struct AdminColumn {
+    label: String,
+    x: f64,
+    w: f64,
+    right: bool,
+}
+
+/// Lay out a table's columns across `width` from `x`: fixed widths keep
+/// their size, the flexible (None) columns share the remainder.
+fn admin_columns(x: f64, width: f64, specs: &[(&str, Option<f64>, bool)]) -> Vec<AdminColumn> {
+    let fixed: f64 = specs.iter().filter_map(|(_, w, _)| *w).sum();
+    let flex = specs.iter().filter(|(_, w, _)| w.is_none()).count().max(1) as f64;
+    let share = ((width - fixed) / flex).max(0.0);
+    let mut cursor = x;
+    specs
+        .iter()
+        .map(|(label, w, right)| {
+            let col_w = w.unwrap_or(share);
+            let column = AdminColumn {
+                label: label.to_string(),
+                x: cursor,
+                w: col_w,
+                right: *right,
+            };
+            cursor += col_w;
+            column
+        })
+        .collect()
+}
+
+/// The admin pages paint inside the frame; rows past its bottom edge are
+/// clipped by the frame (the page band has no scroll), so they emit nothing.
+const ADMIN_FRAME_BOTTOM: f64 = 1080.0;
+
+fn z_admin(offset: i64) -> i64 {
+    Z_OVERLAY + SEARCH_Z_BASE + offset
+}
+
+/// The vertical offset centering a `size` text line in a `height` band.
+fn center_text(height: f64, size: f64) -> f64 {
+    ((height - size * 1.45) / 2.0).max(0.0)
+}
+
+impl AppInteractions {
+    /// React's Badge: the rounded pill with its variant's fill/stroke/ink.
+    /// Returns the painted width.
+    fn admin_badge(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        label: &str,
+        x: f64,
+        y: f64,
+        variant: BadgeVariant,
+        z: i64,
+    ) -> f64 {
+        let w = self.measure_width_at(label, 12.0) + 16.0;
+        let (fill, stroke, ink) = match variant {
+            BadgeVariant::Default => (COLOR_PRIMARY, Rgba::TRANSPARENT, COLOR_WHITE),
+            BadgeVariant::Secondary => (COLOR_TRACK, Rgba::TRANSPARENT, COLOR_TEXT),
+            BadgeVariant::Outline => (Rgba::TRANSPARENT, COLOR_BORDER, COLOR_TEXT),
+            BadgeVariant::WarningOutline => (Rgba::TRANSPARENT, COLOR_WARNING, COLOR_WARNING),
+            BadgeVariant::Warning => (ADMIN_COLOR_WARNING_FILL, Rgba::TRANSPARENT, COLOR_WARNING),
+            BadgeVariant::Error => (ADMIN_COLOR_ERROR_FILL, Rgba::TRANSPARENT, COLOR_DESTRUCTIVE),
+            BadgeVariant::Success => (ADMIN_COLOR_SUCCESS_FILL, Rgba::TRANSPARENT, ADMIN_COLOR_SUCCESS),
+        };
+        let stroke_width = if stroke == Rgba::TRANSPARENT { 0.0 } else { 1.0 };
+        nodes.push(rounded(x, y, w, 22.0, 6.0, fill, stroke, stroke_width, z));
+        nodes.push(text_node(label, x + 8.0, y + 3.0, 12.0, ink, z + 1, None));
+        w
+    }
+
+    /// React's Button at size sm (h-8): outline / primary / ghost. Returns
+    /// the painted width.
+    fn admin_button(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        label: &str,
+        x: f64,
+        y: f64,
+        primary: bool,
+        z: i64,
+    ) -> f64 {
+        let w = self.measure_width_at(label, 13.0) + 24.0;
+        if primary {
+            nodes.push(rounded(x, y, w, 32.0, 6.0, COLOR_PRIMARY, Rgba::TRANSPARENT, 0.0, z));
+        } else {
+            nodes.push(rounded(x, y, w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+        }
+        nodes.push(text_node(
+            label,
+            x + 12.0,
+            y + center_text(32.0, 13.0),
+            13.0,
+            if primary { COLOR_WHITE } else { COLOR_TEXT },
+            z + 1,
+            None,
+        ));
+        w
+    }
+
+    /// The width a button would paint at (right-aligned toolbars lay out
+    /// from the edge).
+    fn admin_button_width(&mut self, label: &str) -> f64 {
+        self.measure_width_at(label, 13.0) + 24.0
+    }
+
+    /// React's Select trigger (h-9, bordered): the value label + the caret.
+    fn admin_select(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        label: &str,
+        x: f64,
+        y: f64,
+        w: f64,
+        z: i64,
+    ) {
+        nodes.push(rounded(x, y, w, 36.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+        nodes.push(text_node(
+            label,
+            x + 12.0,
+            y + center_text(36.0, 13.0),
+            13.0,
+            COLOR_TEXT,
+            z + 1,
+            Some((w - 36.0).max(0.0)),
+        ));
+        nodes.push(text_node("v", x + w - 20.0, y + 10.0, 11.0, COLOR_MUTED, z + 1, None));
+    }
+
+    /// The width a select trigger sizes to around its value.
+    fn admin_select_width(&mut self, label: &str) -> f64 {
+        self.measure_width_at(label, 13.0) + 44.0
+    }
+
+    /// React's search Input (h-9, the magnifier at the left, the muted
+    /// placeholder).
+    fn admin_search(nodes: &mut Vec<SceneNode>, placeholder: &str, x: f64, y: f64, w: f64, z: i64) {
+        nodes.push(rounded(x, y, w, 36.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+        nodes.push(SceneNode::Circle {
+            cx: x + 16.0,
+            cy: y + 17.0,
+            radius: 5.0,
+            fill_rgba: Rgba::TRANSPARENT,
+            stroke_rgba: COLOR_MUTED,
+            stroke_width: 1.5,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+        nodes.push(text_node(
+            placeholder,
+            x + 36.0,
+            y + center_text(36.0, 13.0),
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some((w - 44.0).max(0.0)),
+        ));
+    }
+
+    /// React's TabsList: the muted rail with each trigger, the active one
+    /// on the white surface. Returns the rail width.
+    fn admin_tabs(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        tabs: &[&str],
+        active: Option<usize>,
+        x: f64,
+        y: f64,
+        z: i64,
+    ) -> f64 {
+        let widths: Vec<f64> = tabs
+            .iter()
+            .map(|tab| self.measure_width_at(tab, 13.0) + 20.0)
+            .collect();
+        let rail_w = widths.iter().sum::<f64>() + 6.0;
+        nodes.push(rounded(x, y, rail_w, 36.0, 8.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z));
+        let mut cursor = x + 3.0;
+        for (index, (tab, w)) in tabs.iter().zip(widths.iter()).enumerate() {
+            let is_active = active == Some(index);
+            if is_active {
+                nodes.push(rounded(cursor, y + 3.0, *w, 30.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z + 1));
+            }
+            nodes.push(text_node(
+                tab,
+                cursor + 10.0,
+                y + 3.0 + center_text(30.0, 13.0),
+                13.0,
+                if is_active { COLOR_TEXT } else { COLOR_MUTED },
+                z + 2,
+                None,
+            ));
+            cursor += w;
+        }
+        rail_w
+    }
+
+    /// React's UserAvatar: the initial on the soft circle.
+    fn admin_avatar(nodes: &mut Vec<SceneNode>, cx: f64, cy: f64, radius: f64, name: Option<&str>, email: &str, z: i64) {
+        nodes.push(SceneNode::Circle {
+            cx,
+            cy,
+            radius,
+            fill_rgba: COLOR_BUBBLE_USER,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z,
+        });
+        let initial = avatar_initial(name.unwrap_or(""), email).to_string();
+        let size = (radius * 0.85).round();
+        nodes.push(text_node(
+            &initial,
+            cx - size * 0.32,
+            cy - size * 0.72,
+            size,
+            COLOR_PRIMARY,
+            z + 1,
+            None,
+        ));
+    }
+
+    /// React's Progress: the track and the filled share.
+    fn admin_progress(nodes: &mut Vec<SceneNode>, x: f64, y: f64, w: f64, h: f64, percent: f64, z: i64) {
+        nodes.push(rounded(x, y, w, h, h / 2.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z));
+        let fill = w * (percent / 100.0).clamp(0.0, 1.0);
+        if fill > 0.0 {
+            nodes.push(rounded(x, y, fill, h, h / 2.0, COLOR_PRIMARY, Rgba::TRANSPARENT, 0.0, z + 1));
+        }
+    }
+
+    /// The row actions' kebab (React's DotsThreeVertical ghost button).
+    fn admin_kebab(nodes: &mut Vec<SceneNode>, cx: f64, cy: f64, z: i64) {
+        for offset in [-5.0, 0.0, 5.0] {
+            nodes.push(SceneNode::Circle {
+                cx,
+                cy: cy + offset,
+                radius: 1.5,
+                fill_rgba: COLOR_TEXT,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z,
+            });
+        }
+    }
+
+    /// A table's header row (React's `header="plain"` TableHeader: the muted
+    /// labels over the row border).
+    fn admin_table_header(&mut self, nodes: &mut Vec<SceneNode>, columns: &[AdminColumn], y: f64, z: i64) {
+        for column in columns {
+            if column.label.is_empty() {
+                continue;
+            }
+            let x = if column.right {
+                column.x + column.w - 8.0 - self.measure_width_at(&column.label, 13.0)
+            } else {
+                column.x + 8.0
+            };
+            nodes.push(text_node(
+                &column.label,
+                x,
+                y + center_text(40.0, 13.0),
+                13.0,
+                COLOR_MUTED,
+                z,
+                Some((column.w - 16.0).max(0.0)),
+            ));
+        }
+        if let (Some(first), Some(last)) = (columns.first(), columns.last()) {
+            nodes.push(SceneNode::Rect {
+                x: first.x,
+                y: y + 40.0,
+                width: last.x + last.w - first.x,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z,
+            });
+        }
+    }
+
+    /// One cell's text, honoring the column's alignment.
+    #[allow(clippy::too_many_arguments)]
+    fn admin_cell(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        column: &AdminColumn,
+        text: &str,
+        y: f64,
+        size: f64,
+        color: Rgba,
+        z: i64,
+    ) {
+        let x = if column.right {
+            column.x + column.w - 8.0 - self.measure_width_at(text, size)
+        } else {
+            column.x + 8.0
+        };
+        nodes.push(text_node(text, x, y, size, color, z, Some((column.w - 16.0).max(0.0))));
+    }
+
+    /// A row's bottom border across the table.
+    fn admin_row_rule(nodes: &mut Vec<SceneNode>, columns: &[AdminColumn], y: f64, z: i64) {
+        if let (Some(first), Some(last)) = (columns.first(), columns.last()) {
+            nodes.push(SceneNode::Rect {
+                x: first.x,
+                y,
+                width: last.x + last.w - first.x,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z,
+            });
+        }
+    }
+
+    /// The colSpan empty row (React's centered muted cell, py-8).
+    fn admin_empty_row(&mut self, nodes: &mut Vec<SceneNode>, text: &str, x: f64, w: f64, y: f64, z: i64) {
+        let tw = self.measure_width_at(text, 14.0);
+        nodes.push(text_node(text, x + (w - tw) / 2.0, y + 32.0, 14.0, COLOR_MUTED, z, None));
+    }
+
+    /// AdminTablePagination: the border-t footer's "Showing a–b of n" and,
+    /// past one page, the page buttons. Returns the footer's bottom.
+    fn admin_pagination(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        x: f64,
+        right: f64,
+        y: f64,
+        page: i64,
+        page_size: i64,
+        total: i64,
+        z: i64,
+    ) -> f64 {
+        let total_pages = ((total + page_size - 1) / page_size).max(1);
+        let start = if total == 0 { 0 } else { (page - 1) * page_size + 1 };
+        let end = (page * page_size).min(total);
+        nodes.push(SceneNode::Rect {
+            x,
+            y: y + 16.0,
+            width: right - x,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z,
+        });
+        let text_y = y + 33.0;
+        nodes.push(text_node(
+            &format!("Showing {}–{} of {}", grouped(start), grouped(end), grouped(total)),
+            x,
+            text_y + 6.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        if total_pages > 1 {
+            let mut pages: Vec<i64> = vec![1, page - 1, page, page + 1, total_pages]
+                .into_iter()
+                .filter(|p| *p >= 1 && *p <= total_pages)
+                .collect();
+            pages.sort_unstable();
+            pages.dedup();
+            let mut items: Vec<String> = vec!["<".to_string()];
+            let mut previous: Option<i64> = None;
+            for p in pages {
+                if let Some(prev) = previous {
+                    if p - prev > 1 {
+                        items.push("…".to_string());
+                    }
+                }
+                items.push(grouped(p));
+                previous = Some(p);
+            }
+            items.push(">".to_string());
+            let mut cursor = right;
+            for item in items.iter().rev() {
+                let w = (self.measure_width_at(item, 13.0) + 16.0).max(32.0);
+                cursor -= w;
+                if *item == grouped(page) {
+                    nodes.push(rounded(cursor, text_y, w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+                }
+                nodes.push(text_node(
+                    item,
+                    cursor + (w - self.measure_width_at(item, 13.0)) / 2.0,
+                    text_y + center_text(32.0, 13.0),
+                    13.0,
+                    if item == "…" { COLOR_MUTED } else { COLOR_TEXT },
+                    z + 1,
+                    None,
+                ));
+                cursor -= 4.0;
+            }
+        }
+        text_y + 32.0
+    }
+
+    /// The label/value stat group (the seats band's and the workflows
+    /// band's: text-xs muted label over the text-2xl semibold value).
+    /// Returns the group's width.
+    fn admin_stat_group(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        label: &str,
+        value: &str,
+        x: f64,
+        y: f64,
+        dot: Option<Rgba>,
+        z: i64,
+    ) -> f64 {
+        let mut label_x = x;
+        if let Some(color) = dot {
+            nodes.push(SceneNode::Circle {
+                cx: x + 3.0,
+                cy: y + 9.0,
+                radius: 3.0,
+                fill_rgba: color,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z,
+            });
+            label_x += 12.0;
+        }
+        nodes.push(text_node(label, label_x, y, 12.0, COLOR_MUTED, z, None));
+        nodes.push(text_node_weighted(value, x, y + 18.0, 24.0, COLOR_TEXT, z, None, 600));
+        let label_w = label_x - x + self.measure_width_at(label, 12.0);
+        label_w.max(self.measure_width_at(value, 24.0))
+    }
+
+    /// An icon slot: the outlined-circle interim the admin chrome's icon
+    /// lane uses (scene v0 has no path nodes).
+    fn admin_icon_slot(nodes: &mut Vec<SceneNode>, cx: f64, cy: f64, radius: f64, z: i64) {
+        nodes.push(SceneNode::Circle {
+            cx,
+            cy,
+            radius,
+            fill_rgba: Rgba::TRANSPARENT,
+            stroke_rgba: COLOR_MUTED,
+            stroke_width: 1.5,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z,
+        });
+    }
+
+    /// The vertical divider between stat groups (React's h-10 w-px).
+    fn admin_vrule(nodes: &mut Vec<SceneNode>, x: f64, y: f64, z: i64) {
+        nodes.push(SceneNode::Rect {
+            x,
+            y,
+            width: 1.0,
+            height: 40.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z,
+        });
+    }
+}
+
+// ── the members page's paint ────────────────────────────────────────────────
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_members_data`.
+    /// A fresh scan replaces the page's truth; a malformed one adopts
+    /// nothing. Returns the listed row count.
+    pub(super) fn apply_admin_members_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_members_page(page_json)?;
+        let count = match &parsed.list {
+            MembersList::Members(rows) => rows.len(),
+            MembersList::Invites(rows) => rows.len(),
+        } as u32;
+        self.admin_pages.members = Some(parsed);
+        Ok(count)
+    }
+
+    /// The members page's body: the scanned page when its lane landed, else
+    /// React's MembersPageSkeleton.
+    pub(super) fn admin_members_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.members.clone() else {
+            return Self::admin_titled_page_body("Members", None, Self::admin_members_skeleton_body());
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_title(&mut nodes, "Members", None, z_admin(2));
+        let band_bottom = self.admin_seats_panel(&mut nodes, &page);
+        self.admin_members_card(&mut nodes, &page, band_bottom + 24.0);
+        nodes
+    }
+
+    /// The SeatsPanel band: Used Seats, Seat Limit (+ the limit badge), the
+    /// Spend limits switch with its saved default, and the seat control.
+    /// Returns the band's bottom.
+    fn admin_seats_panel(&mut self, nodes: &mut Vec<SceneNode>, page: &MembersPage) -> f64 {
+        let (bx, by, bw, bh) = (ADMIN_CONTENT_X, ADMIN_CARDS_TOP, ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X, 74.0);
+        nodes.push(rounded(bx, by, bw, bh, 12.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        let row_y = by + 12.0;
+        let mut x = bx + 16.0;
+        let used = grouped(page.used_seats as i64);
+        x += self.admin_stat_group(nodes, "Used Seats", &used, x, row_y, Some(COLOR_PRIMARY), z_admin(3));
+        x += 24.0;
+        Self::admin_vrule(nodes, x, by + 17.0, z_admin(3));
+        x += 25.0;
+        let limit = if page.unlimited_seats {
+            "Unlimited".to_string()
+        } else {
+            grouped(page.seat_limit as i64)
+        };
+        x += self.admin_stat_group(nodes, "Seat Limit", &limit, x, row_y, Some(COLOR_MUTED), z_admin(3));
+        x += 24.0;
+        if !page.unlimited_seats {
+            let overage = (page.used_seats - page.seat_limit).max(0.0) as i64;
+            let (label, variant) = if page.seats_over_limit {
+                (format!("Over limit by {overage}"), BadgeVariant::Error)
+            } else {
+                ("Within limit".to_string(), BadgeVariant::Success)
+            };
+            x += self.admin_badge(nodes, &label, x, by + 26.0, variant, z_admin(3));
+            x += 24.0;
+        }
+        Self::admin_vrule(nodes, x, by + 17.0, z_admin(3));
+        x += 25.0;
+        nodes.push(text_node("Spend limits", x, row_y, 12.0, COLOR_MUTED, z_admin(3), None));
+        // The switch (on: the primary track with the knob right).
+        let switch_y = row_y + 24.0;
+        let on = page.seat_spend_enabled;
+        nodes.push(rounded(
+            x,
+            switch_y,
+            32.0,
+            18.0,
+            9.0,
+            if on { COLOR_PRIMARY } else { COLOR_TRACK },
+            Rgba::TRANSPARENT,
+            0.0,
+            z_admin(3),
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: if on { x + 23.0 } else { x + 9.0 },
+            cy: switch_y + 9.0,
+            radius: 7.0,
+            fill_rgba: COLOR_WHITE,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z_admin(4),
+        });
+        if let (true, Some(cents)) = (on, page.seat_default_limit_cents) {
+            let mut dx = x + 40.0;
+            nodes.push(text_node("Default", dx, switch_y + 1.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            dx += self.measure_width_at("Default", 12.0) + 6.0;
+            let suffix = match spend_period_words(page.seat_default_period.as_deref()) {
+                Some((window, _, _)) if page.seat_default_period.as_deref() != Some("DAILY") => {
+                    format!("/user per {window}")
+                }
+                _ => "/user".to_string(),
+            };
+            let amount = format!("{}{suffix}", spend_dollars(cents));
+            nodes.push(text_node_weighted(&amount, dx, switch_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+            dx += self.measure_width_at(&amount, 14.0) + 10.0;
+            // The pencil's ghost button (the outlined-circle icon interim).
+            Self::admin_icon_slot(nodes, dx + 6.0, switch_y + 9.0, 5.0, z_admin(3));
+        }
+        let control = match page.seat_control.as_str() {
+            "contact_nomic" => Some("Manage Seats"),
+            "business_plan" => Some("Change Seats"),
+            _ => None,
+        };
+        if let Some(label) = control {
+            let w = self.admin_button_width(label);
+            self.admin_button(nodes, label, bx + bw - 16.0 - w, by + (bh - 32.0) / 2.0, false, z_admin(3));
+        }
+        by + bh
+    }
+
+    /// The MembersManagementCard: the tabs + toolbar, the spend note, the
+    /// table (members or invites), and the pagination footer.
+    fn admin_members_card(&mut self, nodes: &mut Vec<SceneNode>, page: &MembersPage, top: f64) {
+        let card_x = ADMIN_CONTENT_X;
+        let card_w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let inner_x = card_x + 16.0;
+        let inner_right = card_x + card_w - 16.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        let mut y = top + 16.0;
+        if !page.memberships_synced {
+            body.push(rounded(inner_x, y, inner_right - inner_x, 52.0, 8.0, Rgba::TRANSPARENT, COLOR_BORDER, 1.0, z_admin(3)));
+            body.push(text_node(
+                "Member roles are still syncing for your organization. Refresh in a few minutes to see them.",
+                inner_x + 40.0,
+                y + center_text(52.0, 14.0),
+                14.0,
+                COLOR_MUTED,
+                z_admin(4),
+                None,
+            ));
+            y += 52.0 + 16.0;
+        }
+        // The tabs rail.
+        let tabs = ["Active", "Waiting", "Disabled", "Invited", "All"];
+        let active = ["active", "waiting", "disabled", "invited", "all"]
+            .iter()
+            .position(|tab| *tab == page.tab);
+        self.admin_tabs(&mut body, &tabs, active, inner_x, y, z_admin(3));
+        // The toolbar, laid out from the right edge.
+        let is_members = matches!(page.list, MembersList::Members(_));
+        let mut cursor = inner_right;
+        let invite_w = self.admin_button_width("Invite");
+        cursor -= invite_w;
+        self.admin_button(&mut body, "Invite", cursor, y + 2.0, true, z_admin(3));
+        if is_members {
+            let export_w = self.admin_button_width("Export CSV");
+            cursor -= 8.0 + export_w;
+            self.admin_button(&mut body, "Export CSV", cursor, y + 2.0, false, z_admin(3));
+        }
+        let spend_on = page.spend_enabled;
+        if spend_on && is_members {
+            let label = match page.spend.as_str() {
+                "within" => "Within limit",
+                "near" => "Near limit",
+                "reached" => "Over limit",
+                _ => "Any usage",
+            };
+            let w = self.admin_select_width(label);
+            cursor -= 8.0 + w;
+            self.admin_select(&mut body, label, cursor, y, w, z_admin(3));
+        }
+        let role = match page.role.as_str() {
+            "admin" => "Admin",
+            "member" => "Member",
+            _ => "All",
+        };
+        let role_w = self.admin_select_width(role);
+        cursor -= 8.0 + role_w;
+        self.admin_select(&mut body, role, cursor, y, role_w, z_admin(3));
+        cursor -= 8.0 + 320.0;
+        Self::admin_search(&mut body, "Search by name or email", cursor, y, 320.0, z_admin(3));
+        y += 36.0 + 16.0;
+        // The spend note (the project-budgets copy and the cadence copy).
+        let period = spend_period_words(page.default_period.as_deref());
+        if spend_on && (page.project_budgets_enabled || period.is_some()) {
+            let mut note = String::new();
+            if page.project_budgets_enabled {
+                note.push_str(
+                    "Org budget usage includes non-project spend and project spend that falls back to the organization budget. Spend covered by project budgets is excluded. ",
+                );
+            }
+            if let Some((window, _, _)) = period {
+                note.push_str(&format!(
+                    "Every cap refills at the start of each {window} (UTC); unused budget does not carry over."
+                ));
+            }
+            body.push(text_node(
+                note.trim_end(),
+                inner_x,
+                y,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                Some(inner_right - inner_x),
+            ));
+            y += 20.0 + 12.0;
+        }
+        // The table's columns (React's lg:table-fixed: User w-72, the
+        // actions w-11, the rest shared; the Disabled tab's selection
+        // column leads).
+        let selecting = is_members && page.tab == "disabled";
+        let mut specs: Vec<(String, Option<f64>, bool)> = Vec::new();
+        if selecting {
+            specs.push((String::new(), Some(40.0), false));
+        }
+        specs.push(("User".to_string(), Some(288.0), false));
+        for label in ["Status", "Role", "Joined", "Last active"] {
+            specs.push((label.to_string(), None, false));
+        }
+        if spend_on {
+            let usage = match period {
+                Some((_, current, _)) => format!("Org usage {current}"),
+                None => "Org budget usage".to_string(),
+            };
+            let cap = match period {
+                Some((_, _, adjective)) => format!("{adjective} cap"),
+                None => "Spend cap".to_string(),
+            };
+            specs.push((usage, None, false));
+            specs.push((cap, None, false));
+            specs.push(("Spend status".to_string(), None, false));
+        }
+        specs.push((String::new(), Some(44.0), false));
+        let spec_refs: Vec<(&str, Option<f64>, bool)> =
+            specs.iter().map(|(l, w, r)| (l.as_str(), *w, *r)).collect();
+        let columns = admin_columns(inner_x, inner_right - inner_x, &spec_refs);
+        let lead = usize::from(selecting);
+        self.admin_table_header(&mut body, &columns, y, z_admin(3));
+        if selecting {
+            Self::admin_checkbox(&mut body, columns[0].x + 12.0, y + 12.0, z_admin(3));
+        }
+        y += 41.0;
+        const ROW_H: f64 = 52.0;
+        let row_count = match &page.list {
+            MembersList::Members(rows) => rows.len(),
+            MembersList::Invites(rows) => rows.len(),
+        };
+        if row_count == 0 {
+            let filtered = !page.q.is_empty() || page.role != "all" || page.spend != "all";
+            let copy = if !is_members {
+                if filtered {
+                    "No invited users match your current filters."
+                } else {
+                    "No pending invitations."
+                }
+            } else if filtered || page.tab != "all" {
+                "No users match your current filters."
+            } else {
+                "No users found for this organization."
+            };
+            self.admin_empty_row(&mut body, copy, inner_x, inner_right - inner_x, y, z_admin(3));
+            y += 84.0;
+        }
+        match &page.list {
+            MembersList::Members(rows) => {
+                for user in rows {
+                    if y < ADMIN_FRAME_BOTTOM {
+                        self.admin_member_row(&mut body, &columns, lead, page, user, y, ROW_H);
+                    }
+                    y += ROW_H;
+                }
+            }
+            MembersList::Invites(rows) => {
+                for invite in rows {
+                    if y < ADMIN_FRAME_BOTTOM {
+                        self.admin_invite_row(&mut body, &columns, page, invite, y, ROW_H);
+                    }
+                    y += ROW_H;
+                }
+            }
+        }
+        let footer_bottom = self.admin_pagination(
+            &mut body,
+            inner_x,
+            inner_right,
+            y,
+            page.page,
+            50,
+            page.total,
+            z_admin(3),
+        );
+        let card_h = footer_bottom + 16.0 - top;
+        nodes.push(rounded(card_x, top, card_w, card_h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+    }
+
+    /// The selection column's checkbox square.
+    fn admin_checkbox(nodes: &mut Vec<SceneNode>, x: f64, y: f64, z: i64) {
+        nodes.push(rounded(x, y, 16.0, 16.0, 4.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+    }
+
+    /// The User cell: the avatar, the name (or the email), and the email
+    /// line under a name.
+    fn admin_identity_cell(
+        nodes: &mut Vec<SceneNode>,
+        column: &AdminColumn,
+        name: Option<&str>,
+        email: &str,
+        y: f64,
+        row_h: f64,
+    ) {
+        Self::admin_avatar(nodes, column.x + 24.0, y + row_h / 2.0, 16.0, name, email, z_admin(3));
+        let text_x = column.x + 52.0;
+        let max_w = Some((column.w - 60.0).max(0.0));
+        match name {
+            Some(name) => {
+                nodes.push(text_node_weighted(name, text_x, y + 8.0, 14.0, COLOR_TEXT, z_admin(3), max_w, 500));
+                nodes.push(text_node(email, text_x, y + 28.0, 12.0, COLOR_MUTED, z_admin(3), max_w));
+            }
+            None => {
+                nodes.push(text_node_weighted(
+                    email,
+                    text_x,
+                    y + center_text(row_h, 14.0),
+                    14.0,
+                    COLOR_TEXT,
+                    z_admin(3),
+                    max_w,
+                    500,
+                ));
+            }
+        }
+    }
+
+    /// One MemberRow (members-management-row.tsx).
+    #[allow(clippy::too_many_arguments)]
+    fn admin_member_row(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        columns: &[AdminColumn],
+        lead: usize,
+        page: &MembersPage,
+        user: &MemberUser,
+        y: f64,
+        row_h: f64,
+    ) {
+        if lead == 1 && user.disabled && (user.kind == "member" || user.kind == "syncing") {
+            Self::admin_checkbox(nodes, columns[0].x + 12.0, y + (row_h - 16.0) / 2.0, z_admin(3));
+        }
+        Self::admin_identity_cell(nodes, &columns[lead], user.name.as_deref(), &user.email, y, row_h);
+        if user.directory_managed {
+            // The directory marker beside the name (the icon slot).
+            let name_w = self.measure_width_at(user.name.as_deref().unwrap_or(&user.email), 14.0);
+            let name_y = if user.name.is_some() {
+                y + 8.0
+            } else {
+                y + center_text(row_h, 14.0)
+            };
+            Self::admin_icon_slot(nodes, columns[lead].x + 52.0 + name_w + 12.0, name_y + 10.0, 6.0, z_admin(3));
+        }
+        let (status, variant) = member_status(&user.seat, &user.kind);
+        self.admin_badge(nodes, status, columns[lead + 1].x + 8.0, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+        let role_col = columns[lead + 2].clone();
+        let label = role_label(user.role_slug.as_deref());
+        match user.kind.as_str() {
+            "member" => {
+                self.admin_select(nodes, label, role_col.x + 8.0, y + (row_h - 32.0) / 2.0, role_col.w - 16.0, z_admin(3));
+            }
+            "directory" => {
+                // The lock icon slot + the directory-owned role.
+                Self::admin_icon_slot(nodes, role_col.x + 14.0, y + row_h / 2.0, 5.0, z_admin(3));
+                nodes.push(text_node(label, role_col.x + 26.0, y + center_text(row_h, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+            }
+            "not-in-org" => {
+                nodes.push(text_node("Not in org", role_col.x + 8.0, y + center_text(row_h, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+            }
+            _ => {
+                nodes.push(text_node("-", role_col.x + 8.0, y + center_text(row_h, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+            }
+        }
+        let text_y = y + center_text(row_h, 14.0);
+        self.admin_cell(nodes, &columns[lead + 3], &locale_date(&user.created_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
+        let last_active = match &user.last_active_at {
+            Some(at) => locale_date_time(at),
+            None => "Never".to_string(),
+        };
+        self.admin_cell(nodes, &columns[lead + 4], &last_active, text_y, 14.0, COLOR_MUTED, z_admin(3));
+        if page.spend_enabled {
+            let spend = page
+                .spend_users
+                .iter()
+                .find(|spend| spend.id == user.id)
+                .cloned()
+                .unwrap_or(MemberSpend {
+                    id: user.id.clone(),
+                    current_spend_cents: 0.0,
+                    custom_limit_cents: None,
+                    effective_limit_cents: page.default_limit_cents,
+                });
+            let status = member_spend_status(spend.current_spend_cents, spend.effective_limit_cents);
+            let reached = status == "reached";
+            let usage = spend_dollars(spend.current_spend_cents);
+            let usage_x = columns[lead + 5].x + 8.0;
+            if reached {
+                nodes.push(text_node_weighted(&usage, usage_x, text_y, 14.0, COLOR_DESTRUCTIVE, z_admin(3), None, 600));
+            } else {
+                nodes.push(text_node(&usage, usage_x, text_y, 14.0, COLOR_MUTED, z_admin(3), None));
+            }
+            let cap = match spend.effective_limit_cents {
+                Some(cents) => spend_dollars(cents),
+                None => "—".to_string(),
+            };
+            let cap_x = columns[lead + 6].x + 8.0;
+            if spend.custom_limit_cents.is_some() {
+                nodes.push(text_node_weighted(&cap, cap_x, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+            } else {
+                nodes.push(text_node(&cap, cap_x, text_y, 14.0, COLOR_MUTED, z_admin(3), None));
+            }
+            let (label, variant) = match status {
+                "reached" => ("Over limit", BadgeVariant::Error),
+                "near" => ("Near limit", BadgeVariant::WarningOutline),
+                _ => ("Active", BadgeVariant::Outline),
+            };
+            self.admin_badge(nodes, label, columns[lead + 7].x + 8.0, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+        }
+        let actions = columns.last().expect("the actions column");
+        Self::admin_kebab(nodes, actions.x + actions.w / 2.0, y + row_h / 2.0, z_admin(3));
+        Self::admin_row_rule(nodes, columns, y + row_h, z_admin(3));
+    }
+
+    /// One invited-tab row (the card's inline invite TableRow).
+    fn admin_invite_row(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        columns: &[AdminColumn],
+        page: &MembersPage,
+        invite: &MemberInvite,
+        y: f64,
+        row_h: f64,
+    ) {
+        Self::admin_identity_cell(nodes, &columns[0], invite.name.as_deref(), &invite.email, y, row_h);
+        let (label, variant) = match invite.status.as_str() {
+            "expired" => ("Expired", BadgeVariant::WarningOutline),
+            "active" => ("Not signed in", BadgeVariant::Secondary),
+            _ => ("Invited", BadgeVariant::Secondary),
+        };
+        self.admin_badge(nodes, label, columns[1].x + 8.0, y + (row_h - 22.0) / 2.0, variant, z_admin(3));
+        let role = role_label(invite.role_slug.as_deref());
+        let text_y = y + center_text(row_h, 14.0);
+        if invite.membership_id.is_some() && invite.status != "expired" {
+            let col = columns[2].clone();
+            self.admin_select(nodes, role, col.x + 8.0, y + (row_h - 32.0) / 2.0, col.w - 16.0, z_admin(3));
+        } else {
+            nodes.push(text_node(role, columns[2].x + 8.0, text_y, 14.0, COLOR_MUTED, z_admin(3), None));
+        }
+        self.admin_cell(nodes, &columns[3], &locale_date(&invite.invited_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
+        self.admin_cell(nodes, &columns[4], "-", text_y, 14.0, COLOR_MUTED, z_admin(3));
+        if page.spend_enabled {
+            for column in &columns[5..8] {
+                self.admin_cell(nodes, column, "—", text_y, 14.0, COLOR_MUTED, z_admin(3));
+            }
+        }
+        let actions = columns.last().expect("the actions column");
+        Self::admin_kebab(nodes, actions.x + actions.w / 2.0, y + row_h / 2.0, z_admin(3));
+        Self::admin_row_rule(nodes, columns, y + row_h, z_admin(3));
+    }
+}
