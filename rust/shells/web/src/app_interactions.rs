@@ -31568,36 +31568,23 @@ impl AppInteractions {
                 (COLOR_WHITE, COLOR_BORDER)
             };
             nodes.push(rounded(rx, ry, rw, rh, 8.0, fill, stroke, 1.0, z(10)));
-            // The status circle (React's CheckCircleIcon filled success /
-            // CircleIcon muted outline; the glyph itself is the icon
-            // lane's — the interim paints the circle).
+            // The status glyph (React's h-5 w-5 CheckCircleIcon
+            // weight="fill" text-success, or the muted CircleIcon).
             let circle_x = rx + 16.0;
             let circle_y = ry + (rh - 20.0) / 2.0;
-            if complete {
-                nodes.push(rounded(
-                    circle_x,
-                    circle_y,
-                    20.0,
-                    20.0,
-                    10.0,
-                    ONBOARDING_SUCCESS,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    z(11),
-                ));
-            } else {
-                nodes.push(rounded(
-                    circle_x,
-                    circle_y,
-                    20.0,
-                    20.0,
-                    10.0,
-                    Rgba::TRANSPARENT,
-                    COLOR_MUTED,
-                    2.0,
-                    z(11),
-                ));
-            }
+            nodes.push(SceneNode::Image {
+                image_id: if complete {
+                    "icon-check-circle-fill-success"
+                } else {
+                    "icon-circle-muted"
+                }
+                .to_string(),
+                x: circle_x,
+                y: circle_y,
+                width: 20.0,
+                height: 20.0,
+                z_index: z(11),
+            });
             let task = &ONBOARDING_TASKS[index];
             nodes.push(text_node_weighted(
                 task.title,
@@ -31619,16 +31606,13 @@ impl AppInteractions {
                 Some(rw - 96.0),
             ));
             if !complete {
-                // The caret's interim (the icon lane's): a thin bar at the
-                // row's right.
-                nodes.push(SceneNode::Rect {
-                    x: rx + rw - 24.0,
-                    y: ry + (rh - 12.0) / 2.0,
-                    width: 2.0,
-                    height: 12.0,
-                    color_rgba: COLOR_MUTED,
-                    z_index: z(11),
-                });
+                // React's muted CaretRightIcon (h-4 w-4) at the row's
+                // right.
+                nodes.push(icon_node(
+                    "icon-caret-right-muted",
+                    (rx + rw - 32.0, ry, 16.0, rh),
+                    z(11),
+                ));
             }
         }
         nodes
@@ -31882,8 +31866,8 @@ impl AppInteractions {
                 1.0,
                 z(4),
             ));
-            // The icon tile (React's bg-primary/10 rounded-md; the glyph
-            // itself is the icon lane's interim).
+            // The icon tile (React's bg-primary/10 rounded-md) and its
+            // h-4 w-4 text-primary glyph (PlugsIcon, LightningIcon).
             nodes.push(rounded(
                 card_x + 12.0,
                 team_cards_y + 12.0,
@@ -31894,6 +31878,15 @@ impl AppInteractions {
                 Rgba::TRANSPARENT,
                 0.0,
                 z(5),
+            ));
+            nodes.push(icon_node(
+                if index == 0 {
+                    "icon-plugs-primary"
+                } else {
+                    "icon-lightning-primary"
+                },
+                (card_x + 12.0, team_cards_y + 12.0, 32.0, 32.0),
+                z(6),
             ));
             nodes.push(text_node_weighted(
                 title,
@@ -39092,6 +39085,15 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-check-success",
     "icon-question-muted",
     "icon-lock-simple-warning",
+    // The parse header's file glyph and clear button; the onboarding
+    // rows' status icons and caret; LearnBasics' team tiles.
+    "icon-file-muted",
+    "icon-trash-muted",
+    "icon-check-circle-fill-success",
+    "icon-circle-muted",
+    "icon-caret-right-muted",
+    "icon-plugs-primary",
+    "icon-lightning-primary",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
@@ -44225,36 +44227,26 @@ impl AppInteractions {
         ));
         let has_document = self.parse_file_version_id.is_some();
         if let Some(name) = &self.parse_file_name {
+            // React's header row: the muted FileIcon, the name gap-2
+            // after it, and the clear affordance — a ghost h-7 w-7 button
+            // carrying the muted TrashIcon.
+            nodes.push(icon_node(
+                "icon-file-muted",
+                (PARSE_PAGE_X + 16.0, PARSE_ROW_TOP + 18.0, 16.0, 16.0),
+                z + 3,
+            ));
             nodes.push(text_node(
                 name,
-                PARSE_PAGE_X + 16.0,
+                PARSE_PAGE_X + 40.0,
                 PARSE_ROW_TOP + 16.0,
                 14.0,
                 COLOR_TEXT,
                 z + 3,
-                Some(layout.mid_x - PARSE_PAGE_X - 16.0 - 16.0 - 28.0 - 8.0),
+                Some(layout.mid_x - PARSE_PAGE_X - 40.0 - 16.0 - 28.0 - 8.0),
             ));
-            // The clear affordance (React's trash icon button): the
-            // interim labeled control (the icon lane owns the glyph).
-            nodes.push(rounded(
-                layout.mid_x - 16.0 - 28.0,
-                PARSE_ROW_TOP + 12.0,
-                28.0,
-                28.0,
-                6.0,
-                COLOR_WHITE,
-                Rgba::TRANSPARENT,
-                0.0,
-                z + 3,
-            ));
-            nodes.push(centered_text(
-                "Remove document",
-                layout.mid_x - 16.0 - 28.0,
-                PARSE_ROW_TOP + 12.0,
-                28.0,
-                28.0,
-                8.0,
-                COLOR_MUTED,
+            nodes.push(icon_node(
+                "icon-trash-muted",
+                (layout.mid_x - 16.0 - 28.0, PARSE_ROW_TOP + 12.0, 28.0, 28.0),
                 z + 4,
             ));
         } else {

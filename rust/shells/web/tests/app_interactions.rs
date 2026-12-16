@@ -22643,9 +22643,11 @@ fn a_loaded_document_swaps_the_strip_for_the_file_header() {
         texts.iter().any(|t| t == "Quarterly Report.pdf"),
         "the left header paints the loaded file's name: {texts:?}"
     );
-    assert!(
-        texts.iter().any(|t| t == "Remove document"),
-        "the header's clear affordance paints (the trash glyph's interim labeled control)"
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_eq!(
+        icon_nodes(&nodes, "icon-trash-muted").len(),
+        1,
+        "the header's clear affordance paints React's trash glyph"
     );
 }
 
