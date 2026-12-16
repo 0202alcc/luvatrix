@@ -4610,6 +4610,7 @@ console.log(JSON.stringify(result));
     assert result["chatRightClick"] == ["row_menu"], result
     assert result["projectsLongPress"] == ["row_menu"], result
 
+
 _ICON_ASSET_FORM = re.compile(
     r'<svg width="(\d+)" height="(\d+)" xmlns="http://www\.w3\.org/2000/svg" '
     r'viewBox="0 0 256 256" fill="#[0-9a-f]{6}">(?:<path d="[^"<>]+"/>)+</svg>'

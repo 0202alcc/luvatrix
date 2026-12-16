@@ -27869,6 +27869,7 @@ fn a_tap_on_an_open_drive_row_menu_executes_the_option_or_closes_the_card() {
         state(&mut d)["driveRowMenu"].is_null(),
         "a tap off the card closes it"
     );
+}
 
 // ── The Phosphor icon lane: the shell chrome's remaining stand-ins ──────────
 // The icon lane (#447) is the project-wide glyph source: React's own
