@@ -8923,6 +8923,15 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/budgets' server-rendered page data
+    /// (getAdminBudgetsPageData() — the BudgetPoolsPanel's overview, the
+    /// pending top-ups, the project pools). Returns the project rows; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_budgets_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_budgets_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10825,6 +10834,11 @@ impl AppInteractions {
     /// Admin data lanes: the requests page's native adopt.
     pub fn apply_admin_action_requests_data_native(&mut self, page_json: &str) -> Result<u32, String> {
         self.apply_admin_action_requests_data_core(page_json)
+    }
+
+    /// Admin data lanes: the budgets page's native adopt.
+    pub fn apply_admin_budgets_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_budgets_data_core(page_json)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33252,11 +33266,7 @@ impl AppInteractions {
             "overview" => self.admin_overview_body(),
             "settings" => self.admin_settings_body(),
             "members" => self.admin_members_body(),
-            "budgets" => Self::admin_titled_page_body(
-                "AI usage budgets",
-                None,
-                Self::admin_members_skeleton_body(),
-            ),
+            "budgets" => self.admin_budgets_body(),
             "action-requests" => self.admin_requests_body(),
             "integrations" => Self::admin_integrations_empty_body(),
             "mcp" => Self::admin_mcp_empty_body(),

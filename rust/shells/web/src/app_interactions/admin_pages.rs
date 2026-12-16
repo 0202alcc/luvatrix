@@ -18,6 +18,7 @@ use super::*;
 pub(super) struct AdminPagesData {
     members: Option<MembersPage>,
     action_requests: Option<RequestsPage>,
+    budgets: Option<BudgetsPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -1697,3 +1698,422 @@ impl AppInteractions {
         None
     }
 }
+
+// ── the budgets page (budgets-page-server.tsx) ──────────────────────────────
+
+/// formatBudgetCents: integer cents as grouped USD with two decimals.
+fn budget_cents(cents: f64) -> String {
+    let dollars = cents / 100.0;
+    let rounded = (dollars * 100.0).round() / 100.0;
+    let whole = rounded.abs().trunc() as i64;
+    let fraction = ((rounded.abs() - rounded.abs().trunc()) * 100.0).round() as i64;
+    let sign = if rounded < 0.0 { "-" } else { "" };
+    format!("{sign}${}.{fraction:02}", grouped(whole))
+}
+
+#[derive(Clone, Debug)]
+struct BudgetPool {
+    overage_policy: String,
+    granted_cents: f64,
+    spent_cents: f64,
+    remaining_cents: f64,
+}
+
+#[derive(Clone, Debug)]
+struct TopUpRequest {
+    pool_name: String,
+    requested_by_email: String,
+    amount_cents: f64,
+    note: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct BudgetsPage {
+    enabled: bool,
+    org_sub_allocated_cents: f64,
+    org_remaining_cents: f64,
+    has_pools: bool,
+    /// The ProjectBudgetsTable's rows: the pooled projects, then the
+    /// unpooled ones (pool None) — React's row order.
+    rows: Vec<(String, Option<String>, Option<BudgetPool>)>,
+    total_granted_cents: f64,
+    total_spent_cents: f64,
+    total_remaining_cents: f64,
+    top_ups: Vec<TopUpRequest>,
+}
+
+/// Parse the budgets page's scan: the overview (required, with its
+/// `enabled` flag), the pending top-ups, and the project rows.
+fn parse_budgets_page(json: &str) -> Result<BudgetsPage, String> {
+    let object = parse_object(json, "budgets")?;
+    let overview = object
+        .get("overview")
+        .filter(|overview| overview.is_object())
+        .ok_or_else(|| "budgets page data carries no overview".to_string())?;
+    let enabled = overview
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "the budget overview carries no enabled flag".to_string())?;
+    let org_pool = overview.get("orgPool").cloned().unwrap_or(Value::Null);
+    let mut rows: Vec<(String, Option<String>, Option<BudgetPool>)> = Vec::new();
+    for pool in overview
+        .get("projectPools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = str_field(pool, "name") else {
+            continue;
+        };
+        rows.push((
+            name,
+            str_field(pool, "projectNumber"),
+            Some(BudgetPool {
+                overage_policy: str_field(pool, "overagePolicy").unwrap_or_else(|| "HARD_STOP".to_string()),
+                granted_cents: num_field(pool, "grantedCents").unwrap_or(0.0),
+                spent_cents: num_field(pool, "spentCents").unwrap_or(0.0),
+                remaining_cents: num_field(pool, "remainingCents").unwrap_or(0.0),
+            }),
+        ));
+    }
+    for project in overview
+        .get("unpooledProjects")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(name) = str_field(project, "name") {
+            rows.push((name, str_field(project, "projectNumber"), None));
+        }
+    }
+    let top_ups = object
+        .get("topUpRequests")
+        .and_then(Value::as_array)
+        .map(|requests| {
+            requests
+                .iter()
+                .filter_map(|request| {
+                    Some(TopUpRequest {
+                        pool_name: str_field(request, "poolName")?,
+                        requested_by_email: str_field(request, "requestedByEmail").unwrap_or_default(),
+                        amount_cents: num_field(request, "amountCents").unwrap_or(0.0),
+                        note: str_field(request, "note"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(BudgetsPage {
+        enabled,
+        org_sub_allocated_cents: num_field(&org_pool, "subAllocatedCents").unwrap_or(0.0),
+        org_remaining_cents: num_field(&org_pool, "remainingCents").unwrap_or(0.0),
+        has_pools: overview
+            .get("pools")
+            .and_then(Value::as_array)
+            .is_some_and(|pools| !pools.is_empty()),
+        rows,
+        total_granted_cents: num_field(overview, "totalGrantedCents").unwrap_or(0.0),
+        total_spent_cents: num_field(overview, "totalSpentCents").unwrap_or(0.0),
+        total_remaining_cents: num_field(overview, "totalRemainingCents").unwrap_or(0.0),
+        top_ups,
+    })
+}
+
+/// OVERAGE_LABELS / OVERAGE_VARIANT.
+fn overage_badge(policy: &str) -> (&'static str, BadgeVariant) {
+    match policy {
+        "APPROVAL_REQUIRED" => ("Approval", BadgeVariant::Secondary),
+        "FALLBACK_TO_PARENT" => ("Company leftover", BadgeVariant::Success),
+        "SOFT_OVERAGE" => ("Soft overage", BadgeVariant::Outline),
+        _ => ("Own budget", BadgeVariant::Outline),
+    }
+}
+
+/// The drive-next Card's inset (py-6 / px-6).
+const ADMIN_UI_CARD_INSET: f64 = 24.0;
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_budgets_data`.
+    /// Returns the project row count.
+    pub(super) fn apply_admin_budgets_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_budgets_page(page_json)?;
+        let count = parsed.rows.len() as u32;
+        self.admin_pages.budgets = Some(parsed);
+        Ok(count)
+    }
+
+    /// A section header (the budgets panels' px-5 h2 + muted description,
+    /// with the right-hand actions). Returns the header's bottom.
+    fn admin_section_header(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        title: &str,
+        description: &str,
+        actions: &[(&str, bool)],
+        y: f64,
+    ) -> f64 {
+        let x = ADMIN_CONTENT_X + 20.0;
+        let right = ADMIN_CONTENT_RIGHT - 20.0;
+        let mut cursor = right;
+        for (label, primary) in actions.iter().rev() {
+            let w = self.admin_button_width(label);
+            cursor -= w;
+            self.admin_button(nodes, label, cursor, y, *primary, z_admin(3));
+            cursor -= 8.0;
+        }
+        nodes.push(text_node_weighted(title, x, y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+        let text_w = (cursor - 16.0 - x).max(0.0);
+        let lines = self.measure_lines_at(description, 14.0, text_w).max(1) as f64;
+        nodes.push(text_node(description, x, y + 20.0, 14.0, COLOR_MUTED, z_admin(3), Some(text_w)));
+        y + 20.0 + lines * 20.0
+    }
+
+    /// The budgets page's body: the scanned pools when the lane landed,
+    /// else React's MembersPageSkeleton fallback.
+    pub(super) fn admin_budgets_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.budgets.clone() else {
+            return Self::admin_titled_page_body("AI usage budgets", None, Self::admin_members_skeleton_body());
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_title(&mut nodes, "AI usage budgets", None, z_admin(2));
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let mut y = ADMIN_CARDS_TOP;
+        // BudgetPoolsPanel: the company pool header (+ the map dialog's
+        // trigger when the hierarchy has pools).
+        let description = if page.enabled {
+            "Your organization-wide AI allocation, synchronized from billing. Funding a project moves credit into that project's pool."
+        } else {
+            "Your organization-wide AI allocation, synchronized from billing."
+        };
+        let map: &[(&str, bool)] = if page.has_pools { &[("View map", false)] } else { &[] };
+        y = self.admin_section_header(&mut nodes, "Company pool", description, map, y) + 12.0;
+        if page.enabled {
+            let card_w = (w - 12.0) / 2.0;
+            let cards = [
+                (
+                    "Organization-wide budget",
+                    page.total_spent_cents,
+                    page.total_granted_cents,
+                    format!("{} remaining", budget_cents(page.total_remaining_cents)),
+                ),
+                (
+                    "Allocated to projects",
+                    page.org_sub_allocated_cents,
+                    page.total_granted_cents,
+                    format!(
+                        "{} left in the company pool to fund projects",
+                        budget_cents(page.org_remaining_cents)
+                    ),
+                ),
+            ];
+            let card_h = 168.0;
+            for (index, (title, used, total, detail)) in cards.iter().enumerate() {
+                let cx = x + (card_w + 12.0) * index as f64;
+                Self::admin_body_card(&mut nodes, cx, y, card_w, card_h, z_admin(2));
+                let ix = cx + ADMIN_UI_CARD_INSET;
+                nodes.push(text_node_weighted(title, ix, y + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 500));
+                Self::admin_icon_slot(&mut nodes, ix + self.measure_width_at(title, 16.0) + 12.0, y + 35.0, 5.0, z_admin(3));
+                let used_text = budget_cents(*used);
+                nodes.push(text_node_weighted(&used_text, ix, y + 64.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+                let used_w = self.measure_width_at(&used_text, 24.0);
+                nodes.push(text_node(
+                    &format!("/ {}", budget_cents(*total)),
+                    ix + used_w + 7.0,
+                    y + 64.0,
+                    24.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
+                let ratio = if *total > 0.0 { (used / total * 100.0).min(100.0) } else { 0.0 };
+                Self::admin_progress(&mut nodes, ix, y + 108.0, card_w - 48.0, 8.0, ratio, z_admin(3));
+                nodes.push(text_node(detail, ix, y + 124.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            }
+            y += card_h;
+        } else {
+            let ix = x + 20.0;
+            let mut tx = ix;
+            for (label, value) in [
+                ("Granted", page.total_granted_cents),
+                ("Spent", page.total_spent_cents),
+                ("Remaining", page.total_remaining_cents),
+            ] {
+                let tile_w = self.admin_stat_group(&mut nodes, label, &budget_cents(value), tx, y, None, z_admin(3));
+                Self::admin_icon_slot(&mut nodes, tx + self.measure_width_at(label, 12.0) + 10.0, y + 9.0, 4.0, z_admin(3));
+                tx += tile_w + 32.0;
+            }
+            let ratio = if page.total_granted_cents > 0.0 {
+                (page.total_spent_cents / page.total_granted_cents * 100.0).min(100.0)
+            } else {
+                0.0
+            };
+            Self::admin_progress(&mut nodes, ix, y + 72.0, w - 40.0, 8.0, ratio, z_admin(3));
+            y += 80.0;
+        }
+        // BudgetTopUpRequestsPanel (enabled, with pending requests).
+        if page.enabled && !page.top_ups.is_empty() {
+            y += 16.0;
+            let top = y;
+            let ix = x + ADMIN_UI_CARD_INSET;
+            let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+            let mut body: Vec<SceneNode> = Vec::new();
+            body.push(text_node_weighted("Pending pool top-up requests", ix, top + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+            body.push(text_node(
+                "Members asked to move more company budget into an empty project pool. Transferring funds lets them keep working.",
+                ix,
+                top + 48.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                Some(iw),
+            ));
+            let columns = admin_columns(
+                ix,
+                iw,
+                &[
+                    ("Pool", None, false),
+                    ("Requested by", None, false),
+                    ("Amount", Some(160.0), true),
+                    ("Note", Some(260.0), false),
+                    ("Actions", Some(200.0), true),
+                ],
+            );
+            let mut ty = top + 92.0;
+            self.admin_table_header(&mut body, &columns, ty, z_admin(3));
+            ty += 41.0;
+            const ROW_H: f64 = 56.0;
+            for request in &page.top_ups {
+                if ty < ADMIN_FRAME_BOTTOM {
+                    let text_y = ty + center_text(ROW_H, 14.0);
+                    body.push(text_node_weighted(&request.pool_name, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[0].w - 16.0), 500));
+                    self.admin_cell(&mut body, &columns[1], &request.requested_by_email, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                    self.admin_cell(&mut body, &columns[2], &budget_cents(request.amount_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                    let note = request.note.clone().unwrap_or_else(|| "—".to_string());
+                    self.admin_cell(&mut body, &columns[3], &note, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                    let actions = columns[4].clone();
+                    let deny_w = self.measure_width_at("Deny", 13.0) + 24.0;
+                    let deny_x = actions.x + actions.w - 8.0 - deny_w;
+                    body.push(text_node("Deny", deny_x + 12.0, ty + center_text(ROW_H, 13.0), 13.0, COLOR_TEXT, z_admin(3), None));
+                    let transfer_w = self.admin_button_width("Transfer");
+                    self.admin_button(&mut body, "Transfer", deny_x - 4.0 - transfer_w, ty + (ROW_H - 32.0) / 2.0, true, z_admin(3));
+                    Self::admin_row_rule(&mut body, &columns, ty + ROW_H, z_admin(3));
+                }
+                ty += ROW_H;
+            }
+            y = ty + ADMIN_UI_CARD_INSET;
+            nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, ADMIN_COLOR_WARNING_BORDER, 1.0, z_admin(2)));
+            nodes.extend(body);
+        }
+        // ProjectBudgetsPanel.
+        y += 16.0;
+        if page.enabled {
+            y = self.admin_section_header(
+                &mut nodes,
+                "Project pools",
+                "Fund a project's pool from the company pool and choose whether leftover company budget can cover overage. Member spend limits live on the project members page.",
+                &[("Export CSV", false), ("Turn off", false)],
+                y,
+            ) + 12.0;
+            if page.rows.is_empty() {
+                Self::admin_centered_paragraph(&mut nodes, "No projects yet", x, y + 48.0, w, 14.0, COLOR_TEXT, 500);
+                Self::admin_centered_paragraph(
+                    &mut nodes,
+                    "Create a project to allocate budget from the company pool.",
+                    x + (w - 384.0) / 2.0,
+                    y + 70.0,
+                    384.0,
+                    14.0,
+                    COLOR_MUTED,
+                    400,
+                );
+            } else {
+                Self::admin_search(&mut nodes, "Search projects", x + 16.0, y, 384.0, z_admin(3));
+                y += 36.0 + 12.0;
+                let columns = admin_columns(
+                    x + 16.0,
+                    w - 32.0,
+                    &[
+                        ("Project", None, false),
+                        ("Granted", Some(180.0), true),
+                        ("Spent", Some(180.0), true),
+                        ("Remaining", Some(180.0), true),
+                        ("Overage", Some(200.0), false),
+                        ("", Some(48.0), false),
+                    ],
+                );
+                // The header row rides the secondary fill (React's
+                // hover:bg-secondary header row, borderless).
+                nodes.push(rounded(columns[0].x, y, w - 32.0, 40.0, 6.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(2)));
+                self.admin_table_header(&mut nodes, &columns, y, z_admin(3));
+                y += 41.0;
+                const ROW_H: f64 = 56.0;
+                for (name, number, pool) in &page.rows {
+                    if y < ADMIN_FRAME_BOTTOM {
+                        let project = &columns[0];
+                        match number {
+                            Some(number) => {
+                                nodes.push(text_node_weighted(name, project.x + 8.0, y + 9.0, 14.0, COLOR_TEXT, z_admin(3), Some(240.0), 500));
+                                nodes.push(text_node(number, project.x + 8.0, y + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(240.0)));
+                            }
+                            None => {
+                                nodes.push(text_node_weighted(name, project.x + 8.0, y + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), Some(240.0), 500));
+                            }
+                        }
+                        let text_y = y + center_text(ROW_H, 14.0);
+                        match pool {
+                            Some(pool) => {
+                                self.admin_cell(&mut nodes, &columns[1], &budget_cents(pool.granted_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                                self.admin_cell(&mut nodes, &columns[2], &budget_cents(pool.spent_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                                self.admin_cell(&mut nodes, &columns[3], &budget_cents(pool.remaining_cents), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                                let (label, variant) = overage_badge(&pool.overage_policy);
+                                self.admin_badge(&mut nodes, label, columns[4].x + 8.0, y + (ROW_H - 22.0) / 2.0, variant, z_admin(3));
+                            }
+                            None => {
+                                for column in &columns[1..5] {
+                                    self.admin_cell(&mut nodes, column, "—", text_y, 14.0, COLOR_MUTED, z_admin(3));
+                                }
+                            }
+                        }
+                        nodes.push(text_node(">", columns[5].x + 16.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                        Self::admin_row_rule(&mut nodes, &columns, y + ROW_H, z_admin(3));
+                    }
+                    y += ROW_H;
+                }
+            }
+        } else {
+            let top = y;
+            let ix = x + ADMIN_UI_CARD_INSET;
+            let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+            let mut body: Vec<SceneNode> = Vec::new();
+            body.push(text_node_weighted("Project Pools", ix, top + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+            body.push(text_node(
+                "Fund each project from the company pool and choose whether leftover company budget can cover overage. Member spend limits live on the project members page.",
+                ix,
+                top + 48.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                Some(iw),
+            ));
+            let row_y = top + 100.0;
+            body.push(text_node(
+                "Until this is on, all AI spend draws from the company pool.",
+                ix,
+                row_y + center_text(32.0, 14.0),
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                Some(576.0),
+            ));
+            let label = "Enable project budget management";
+            let bw = self.admin_button_width(label);
+            self.admin_button(&mut body, label, ix + iw - bw, row_y, true, z_admin(3));
+            nodes.push(rounded(x, top, w, row_y + 32.0 + ADMIN_UI_CARD_INSET - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+            nodes.extend(body);
+        }
+        nodes
+    }
+}
+
+const ADMIN_COLOR_WARNING_BORDER: Rgba = Rgba(161, 98, 7, 102);
