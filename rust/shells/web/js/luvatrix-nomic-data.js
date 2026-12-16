@@ -5246,26 +5246,51 @@ const ONBOARDING_GALLERY_SLUGS = [
   "submittals",
 ];
 
-async function registerOnboardingGallery(insertImageAsset) {
+// One lane, two sources: the app origin first (a live drive-next backend
+// serves React's public/onboarding bytes, possibly fresher), then the
+// bundle's shipped copy (page-relative, the icon lane's runtime/ dir).
+// A source misses on a non-ok status, a thrown fetch, or a body the
+// decoder refuses (an HTML catch-all's 200); a slot misses only when
+// every source does.
+const ONBOARDING_GALLERY_SOURCES = [
+  (slug) => `/onboarding/${slug}.png`,
+  (slug) => `./runtime/onboarding/${slug}.png`,
+];
+
+export async function registerOnboardingGallery(insertImageAsset) {
   if (typeof insertImageAsset !== "function") {
     return;
   }
   for (const slug of ONBOARDING_GALLERY_SLUGS) {
-    try {
-      const response = await fetch(`/onboarding/${slug}.png`, {
-        credentials: "same-origin",
-      });
-      if (!response.ok) {
-        stats().onboardingImageMisses =
-          (stats().onboardingImageMisses ?? 0) + 1;
-        continue;
+    let registered = false;
+    let failure = null;
+    for (const [index, source] of ONBOARDING_GALLERY_SOURCES.entries()) {
+      try {
+        const response = await fetch(source(slug), {
+          credentials: "same-origin",
+        });
+        if (!response.ok) {
+          continue;
+        }
+        const bytes = await response.arrayBuffer();
+        await insertImageAsset(bytes, `onboarding-${slug}`);
+        registered = true;
+        if (index > 0) {
+          stats().onboardingImageFallbacks =
+            (stats().onboardingImageFallbacks ?? 0) + 1;
+        }
+        break;
+      } catch (error) {
+        failure = error;
       }
-      const bytes = await response.arrayBuffer();
-      await insertImageAsset(bytes, `onboarding-${slug}`);
+    }
+    if (registered) {
       stats().onboardingImages = (stats().onboardingImages ?? 0) + 1;
-    } catch (error) {
-      console.warn(`onboarding image failed: ${error}`);
-      stats().errors += 1;
+    } else {
+      stats().onboardingImageMisses = (stats().onboardingImageMisses ?? 0) + 1;
+      if (failure) {
+        console.warn(`onboarding image ${slug} unavailable: ${failure}`);
+      }
     }
   }
 }
