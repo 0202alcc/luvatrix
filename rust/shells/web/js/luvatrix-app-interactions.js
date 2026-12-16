@@ -279,6 +279,9 @@ export function attachAppInteractions(env) {
   // open pans the stack (both axes, the content following the pointer);
   // the release dispatches nothing — a drag is not a tap.
   let pdfDrag = null;
+  // Round 23: an active shell drag (the drag model's begin captured a
+  // source); the move and release route to the drag model while it runs.
+  let shellDrag = false;
   // PDF viewer second pass: the markup tools' DRAW lane — a pointer
   // that begins on a page while a markup tool is active draws that
   // tool's markup (begin/extend/end) instead of panning or tapping;
@@ -293,6 +296,16 @@ export function attachAppInteractions(env) {
       return;
     }
     press = { t: Date.now(), x: event.clientX, y: event.clientY };
+    // Round 23: the drag model's begin — a source hit starts a shell
+    // drag; the tap and long-press suppress while it runs (a drag is
+    // not a tap), and the pdf pane's pan waits for the next press.
+    const dragRect = canvas.getBoundingClientRect();
+    const dragPoint = framePointWith(dragRect, event.clientX, event.clientY);
+    if (interactions.drag_begin(dragPoint.x, dragPoint.y) === 1) {
+      shellDrag = true;
+      press = null;
+      return;
+    }
     const state = globalThis[STATE_KEY];
     if (state?.pdf?.open) {
       const rect = canvas.getBoundingClientRect();
@@ -327,6 +340,13 @@ export function attachAppInteractions(env) {
     }
   });
   canvas.addEventListener("pointermove", (event) => {
+    if (shellDrag) {
+      const dragRect = canvas.getBoundingClientRect();
+      const dragPoint = framePointWith(dragRect, event.clientX, event.clientY);
+      interactions.drag_move(dragPoint.x, dragPoint.y);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      return;
+    }
     const state = globalThis[STATE_KEY];
     if (pdfDraw) {
       // The draw's extension: the pointer's frame point feeds the
@@ -396,6 +416,20 @@ export function attachAppInteractions(env) {
     press = null;
     const drag = pdfDrag;
     pdfDrag = null;
+    // Round 23: an active shell drag's release drops (or cancels) — it
+    // never taps.
+    if (shellDrag) {
+      shellDrag = false;
+      const dragRect = canvas.getBoundingClientRect();
+      const dragPoint = framePointWith(dragRect, event.clientX, event.clientY);
+      const outcome = interactions.drag_end(dragPoint.x, dragPoint.y);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      if (outcome === 1) {
+        void presentComposed();
+      }
+      event.preventDefault();
+      return;
+    }
     if (drag?.dragged) {
       // A drag's release dispatches nothing (a drag is not a tap).
       event.preventDefault();
