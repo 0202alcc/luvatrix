@@ -12296,6 +12296,11 @@ impl AppInteractions {
     /// The portable core behind `apply_tag_detail` (String errors).
     fn apply_tag_detail_core(&mut self, detail_json: &str) -> Result<u32, String> {
         let detail = parse_tag_detail(detail_json)?;
+        // The detail opens data-driven, so one landing after the viewer
+        // left the tags area adopts nothing (no phantom tag-detail).
+        if !self.tags_screen {
+            return Ok(0);
+        }
         let count = detail.files.len() as u32;
         // An in-flight toggle belongs to its own tag: another tag's detail
         // drops it; the same tag's fresh truth becomes the revert point.
