@@ -2276,6 +2276,106 @@ def test_data_bridge_carries_the_admin_overview_lane():
     ), "entering the admin screen drives the fetch"
 
 
+ADMIN_DATA_LANES = [
+    # (nav slug, exported fetch, drive-next invoker dial, wasm adopter)
+    ("members", "fetchAdminMembersData", "getAdminMembersPageData", "apply_admin_members_data"),
+    (
+        "action-requests",
+        "fetchAdminActionRequestsData",
+        "getAdminActionRequestsPageData",
+        "apply_admin_action_requests_data",
+    ),
+    ("budgets", "fetchAdminBudgetsData", "getAdminBudgetsPageData", "apply_admin_budgets_data"),
+    (
+        "workflows",
+        "fetchAdminWorkflowsData",
+        "getAdminWorkflowsPageData",
+        "apply_admin_workflows_data",
+    ),
+    ("projects", "fetchAdminProjectsData", "getAdminProjectsPageData", "apply_admin_projects_data"),
+    (
+        "analytics",
+        "fetchAdminAnalyticsData",
+        "getAdminAnalyticsPageData",
+        "apply_admin_analytics_data",
+    ),
+    ("usage", "fetchAdminUsageData", "getAdminUsagePageData", "apply_admin_usage_data"),
+    ("parsing", "fetchAdminParsingData", "getAdminParsingPageData", "apply_admin_parsing_data"),
+    ("forecast", "fetchAdminForecastData", "getAdminForecastPageData", "apply_admin_forecast_data"),
+    (
+        "implementation",
+        "fetchAdminImplementationData",
+        "getAdminImplementationPageData",
+        "apply_admin_implementation_data",
+    ),
+    (
+        "analytics/outcomes",
+        "fetchAdminOutcomesData",
+        "getAdminOutcomesPageData",
+        "apply_admin_outcomes_data",
+    ),
+]
+
+
+def test_data_bridge_carries_the_admin_page_data_lanes():
+    """Admin data lanes: navigating an admin page whose data blocks are
+    server components fetches its route's scan through the page's own
+    invoker dial (getAdmin<Page>PageData on drive-next) and feeds the
+    wasm state's apply_admin_<page>_data; an invoker that does not serve
+    the dial soft-degrades to React's skeleton (grep gate over the
+    shipped source; the behavioral contracts live in the rust suite)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'typeof actions\?\.\[invokerName\] !== "function"[\s\S]{0,200}?return;',
+        bridge,
+    ), "an unserved invoker dial soft-degrades (no throw, no adopt)"
+    assert re.search(
+        r'state\.screen === "admin"[\s\S]{0,120}?state\.admin\?\.nav[\s\S]{0,300}?'
+        r"ADMIN_PAGE_LANES\[adminNav\]",
+        bridge,
+    ), "the admin nav drives the page's lane"
+    lanes = re.search(r"const ADMIN_PAGE_LANES = \{([\s\S]*?)\};", bridge)
+    assert lanes, "the nav slug → lane table exists"
+    for slug, fetcher, invoker, adopter in ADMIN_DATA_LANES:
+        assert (
+            f"export async function {fetcher}(" in bridge
+        ), f"the {slug} lane is exported"
+        body = re.search(
+            rf"export async function {fetcher}\([\s\S]*?\n\}}", bridge
+        )
+        assert body, f"the {slug} lane's body reads"
+        assert f'"{invoker}"' in body.group(0), f"the {slug} lane dials {invoker}"
+        assert (
+            f"interactions.{adopter}(" in body.group(0)
+        ), f"the {slug} lane feeds {adopter}"
+        assert re.search(
+            rf'["\']?{re.escape(slug)}["\']?\s*:\s*{fetcher}\b', lanes.group(1)
+        ), f"the {slug} nav slug maps to {fetcher}"
+
+
+def test_admin_pages_wheel_scrolls_through_the_admin_dial():
+    """Admin data lanes: a scanned admin page taller than the frame
+    scrolls with the wheel like React's document (the /dev page's wheel
+    lane, routed by the open screen) — the glue converts the CSS-pixel
+    delta to frame space and re-presents only on a real move."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'state\?\.screen === "admin"[\s\S]{0,400}?interactions\.scroll_admin\(deltaY\)'
+        r"[\s\S]{0,200}?if \(scrolled\)",
+        glue,
+    ), "the admin screen routes the wheel to scroll_admin"
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    assert "pub fn scroll_admin(" in _wasm_bindgen_impl_span(source), (
+        "the scroll dial is a wasm export"
+    )
+
+
 def test_admin_dials_live_in_the_wasm_bindgen_impl():
     """Admin parity (LPM-15): the admin lanes' bridge dials live inside
     the single `#[wasm_bindgen] impl AppInteractions` block — the

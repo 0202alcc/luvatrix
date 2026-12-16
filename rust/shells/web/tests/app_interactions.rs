@@ -28325,6 +28325,2335 @@ fn dump_admin_proof_scenes() {
     write_scene(&mut d, "admin-analytics-outcomes");
 }
 
+// ── Admin data lanes: the MeasuredSuspense pages' scanned page data ─────────
+// Each page whose server scan had no shell lane (PR #460's follow-up) adopts
+// its route's server-rendered client props through its own invoker dial
+// (getAdmin<Page>PageData on drive-next → apply_admin_<page>_data) and paints
+// React's with-data structure; until the dial lands the page keeps painting
+// React's while-streaming skeleton. A malformed envelope adopts nothing.
+
+/// Open one admin page through its nav row (the Overview row first resets
+/// the rail's computed chain).
+fn open_admin_page(d: &mut AppInteractions, row_y: f64) {
+    d.tap(380.0, 104.0);
+    if (row_y - 104.0).abs() > f64::EPSILON {
+        d.tap(380.0, row_y);
+    }
+}
+
+const ADMIN_ROW_MEMBERS: f64 = 214.0;
+
+/// The /admin/members page's scanned props (the SeatsPanel's and the
+/// MembersManagementCard's flight props — members-page-server.tsx), spend
+/// limits on with a monthly default.
+fn admin_members_envelope() -> String {
+    r#"{
+      "seats": {
+        "usedSeats": 14, "seatLimit": 12, "unlimitedSeats": false, "isOverLimit": true,
+        "spendLimitsEnabled": true, "defaultLimitCents": 5000, "defaultPeriod": "MONTHLY",
+        "seatControl": {"kind": "contact_nomic"}
+      },
+      "query": {"tab": "all", "role": "all", "q": "", "spend": "all", "sort": "name", "page": 1},
+      "list": {
+        "kind": "members",
+        "total": 3,
+        "users": [
+          {"id": "u1", "kind": "member", "membershipId": "m1", "email": "ada@acme.co", "name": "Ada Lovelace", "roleSlug": "admin", "disabled": false, "seat": "seated", "directoryManaged": false, "createdAt": "2026-03-04T10:00:00.000Z", "lastActiveAt": "2026-12-13T15:30:00.000Z"},
+          {"id": "u2", "kind": "directory", "membershipId": "m2", "email": "bob@acme.co", "name": null, "roleSlug": "member", "disabled": false, "seat": "waiting", "directoryManaged": true, "createdAt": "2026-05-20T10:00:00.000Z", "lastActiveAt": null},
+          {"id": "u3", "kind": "not-in-org", "membershipId": null, "email": "cy@acme.co", "name": "Cy Young", "roleSlug": null, "disabled": true, "seat": "disabled", "directoryManaged": false, "createdAt": "2025-11-02T10:00:00.000Z", "lastActiveAt": null}
+        ]
+      },
+      "membershipsSynced": true,
+      "isAtOrOverLimit": true,
+      "isOverLimit": true,
+      "spendLimitsConfig": {
+        "enabled": true, "projectBudgetsEnabled": false, "defaultLimitCents": 5000, "defaultPeriod": "MONTHLY",
+        "users": [
+          {"id": "u1", "email": "ada@acme.co", "name": "Ada Lovelace", "currentSpendCents": 4200, "customLimitCents": null, "effectiveLimitCents": 5000},
+          {"id": "u2", "email": "bob@acme.co", "name": null, "currentSpendCents": 6000, "customLimitCents": 5000, "effectiveLimitCents": 5000}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_members_page_paints_the_scanned_members() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    // Until the lane lands, the page keeps React's while-streaming body.
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_CARD),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_members_data_native(&admin_members_envelope())
+        .expect("the members page adopts");
+    assert_eq!(adopted, 3, "the adopt reports the listed rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !rect_at(&nodes, ADMIN_MEMBERS_CARD),
+        "the skeleton yields to the scanned page"
+    );
+    for expected in [
+        // The PageTitle and the SeatsPanel (seat-limit badge, spend limits
+        // switch's default, the contact_nomic seat control).
+        "Members",
+        "Used Seats",
+        "14",
+        "Seat Limit",
+        "12",
+        "Over limit by 2",
+        "Spend limits",
+        "Default",
+        "$50.00/user per month",
+        "Manage Seats",
+        // The card's tabs and toolbar.
+        "Active",
+        "Waiting",
+        "Disabled",
+        "Invited",
+        "All",
+        "Search by name or email",
+        "Any usage",
+        "Export CSV",
+        "Invite",
+        "Every cap refills at the start of each month (UTC); unused budget does not carry over.",
+        // The table header (spend limits on: the cadence rides the headers).
+        "User",
+        "Status",
+        "Role",
+        "Joined",
+        "Last active",
+        "Org usage this month",
+        "Monthly cap",
+        "Spend status",
+        // The rows: name + email, the status badges, the role cells, the
+        // dates, and the spend cells (u3 rides the default spend row).
+        "Ada Lovelace",
+        "ada@acme.co",
+        "Admin",
+        "3/4/2026",
+        "12/13/2026, 3:30:00 PM",
+        "$42.00",
+        "Near limit",
+        "bob@acme.co",
+        "Waiting for seat",
+        "Member",
+        "Never",
+        "$60.00",
+        "Over limit",
+        "Cy Young",
+        "Not in org",
+        "$0.00",
+        // The pagination footer.
+        "Showing 1–3 of 3",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the members page carries '{expected}': {texts:?}"
+        );
+    }
+    // A nameless member renders the email once (no second line).
+    assert_eq!(
+        texts.iter().filter(|t| *t == "bob@acme.co").count(),
+        1,
+        "the nameless row's email is its only identity line"
+    );
+}
+
+#[test]
+fn the_admin_members_page_paints_the_invites_and_empty_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    // The invited tab: React's invite rows (the expired outline badge, the
+    // not-signed-in member's secondary badge, the dash last-active cell),
+    // spend limits off (no spend columns), unlimited seats (no badge).
+    let invites = r#"{
+      "seats": {"usedSeats": 4, "seatLimit": 0, "unlimitedSeats": true, "isOverLimit": false, "spendLimitsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "seatControl": {"kind": "none"}},
+      "query": {"tab": "invited", "role": "all", "q": "", "spend": "all", "sort": "name", "page": 1},
+      "list": {"kind": "invites", "total": 2, "invites": [
+        {"membershipId": null, "invitationId": "inv1", "email": "dee@acme.co", "name": null, "roleSlug": "member", "status": "expired", "invitedAt": "2026-10-01T09:00:00.000Z"},
+        {"membershipId": "m9", "invitationId": null, "email": "eve@acme.co", "name": "Eve Ng", "roleSlug": "admin", "status": "active", "invitedAt": "2026-09-15T09:00:00.000Z"}
+      ]},
+      "membershipsSynced": true, "isAtOrOverLimit": false, "isOverLimit": false,
+      "spendLimitsConfig": {"enabled": false, "projectBudgetsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "users": []}
+    }"#;
+    d.apply_admin_members_data_native(invites)
+        .expect("the invited tab adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Unlimited",
+        "dee@acme.co",
+        "Expired",
+        "Eve Ng",
+        "eve@acme.co",
+        "Not signed in",
+        "10/1/2026",
+        "-",
+        "Showing 1–2 of 2",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the invited tab carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Within limit" || t.starts_with("Over limit by")),
+        "unlimited seats render no seat-limit badge"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Spend status" || t == "Export CSV"),
+        "spend columns and the CSV export stay off the invited tab with limits off"
+    );
+    // An empty unfiltered list paints React's organization empty copy; a
+    // filtered one paints the filters copy.
+    let empty = r#"{
+      "seats": {"usedSeats": 4, "seatLimit": 0, "unlimitedSeats": true, "isOverLimit": false, "spendLimitsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "seatControl": {"kind": "none"}},
+      "query": {"tab": "all", "role": "all", "q": "", "spend": "all", "sort": "name", "page": 1},
+      "list": {"kind": "members", "total": 0, "users": []},
+      "membershipsSynced": true, "isAtOrOverLimit": false, "isOverLimit": false,
+      "spendLimitsConfig": {"enabled": false, "projectBudgetsEnabled": false, "defaultLimitCents": null, "defaultPeriod": null, "users": []}
+    }"#
+    .to_string();
+    d.apply_admin_members_data_native(&empty)
+        .expect("the empty list adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No users found for this organization."),
+        "the empty organization copy paints: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Showing 0–0 of 0"));
+    let filtered = empty.replace(r#""q": """#, r#""q": "zed""#);
+    d.apply_admin_members_data_native(&filtered)
+        .expect("the filtered list adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No users match your current filters."),
+        "the filtered empty copy paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_admin_members_malformed_envelope_adopts_nothing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .expect("the members page adopts");
+    for malformed in [
+        "not json",
+        "[]",
+        r#"{"seats": {"usedSeats": 1}}"#,
+        r#"{"list": {"kind": "members", "users": [], "total": 0}}"#,
+        r#"{"seats": {"usedSeats": 1, "seatLimit": 2}, "list": {"kind": "guests", "users": [], "total": 0}}"#,
+        r#"{"seats": {"usedSeats": 1, "seatLimit": 2}, "list": {"kind": "members", "users": "nope", "total": 0}}"#,
+    ] {
+        assert!(
+            d.apply_admin_members_data_native(malformed).is_err(),
+            "the malformed envelope {malformed} is rejected"
+        );
+    }
+    // The previously adopted page stays the truth (fail-closed).
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Ada Lovelace"));
+    assert!(texts.iter().any(|t| t == "Over limit by 2"));
+}
+
+#[test]
+fn the_admin_page_lanes_leave_the_at_rest_frame_untouched() {
+    // Adopting an admin page's scan is a data-layer change: with the admin
+    // surface closed the at-rest frame stays byte-identical.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .expect("the members page adopts");
+    let after = composed_nodes(&d.compose(base.clone()).expect("compose at rest"));
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays at rest with admin data present"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}
+
+const ADMIN_ROW_REQUESTS: f64 = 238.0;
+
+/// The /admin/action-requests page's scanned props (the
+/// ActionRequestsManagementCard's `requests` + `isAtOrOverLimit`).
+fn admin_requests_envelope() -> String {
+    r#"{
+      "requests": [
+        {"id": "r1", "kind": "SPEND_LIMIT", "status": "PENDING", "requesterEmail": "ada@acme.co", "requesterName": "Ada Lovelace", "deciderEmail": null, "canReview": true, "reviewerLabel": "Organization admins", "amountBeforeCents": 5000, "amountAfterCents": 10000, "poolName": null, "reason": "Big bid due Friday", "createdAt": "2026-12-10T09:00:00.000Z", "decidedAt": null},
+        {"id": "r2", "kind": "ORG_ACCESS", "status": "PENDING", "requesterEmail": "bob@acme.co", "requesterName": null, "deciderEmail": null, "canReview": false, "reviewerLabel": "Owner", "amountBeforeCents": null, "amountAfterCents": null, "poolName": null, "reason": null, "createdAt": "2026-12-11T09:00:00.000Z", "decidedAt": null},
+        {"id": "r3", "kind": "POOL_TOP_UP", "status": "APPROVED", "requesterEmail": "cy@acme.co", "requesterName": "Cy Young", "deciderEmail": "admin@acme.co", "canReview": false, "reviewerLabel": "Organization admins", "amountBeforeCents": null, "amountAfterCents": 25000, "poolName": "Bridge Project", "reason": "Out of credit", "createdAt": "2026-12-01T09:00:00.000Z", "decidedAt": "2026-12-02T09:00:00.000Z"}
+      ],
+      "isAtOrOverLimit": true
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_requests_page_paints_the_scanned_queue() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_REQUESTS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_TABLE_CARD),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_action_requests_data_native(&admin_requests_envelope())
+        .expect("the requests page adopts");
+    assert_eq!(adopted, 3);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_TABLE_CARD), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Requests",
+        // The seat banner (at the limit with a pending access request).
+        "Your organization has reached its member limit",
+        // The tabs and the approve-all action (one reviewable request).
+        "Pending (2)",
+        "History",
+        "Approve all (1)",
+        // The pending table.
+        "Requester",
+        "Type",
+        "Details",
+        "Reason",
+        "Requested",
+        "Actions",
+        "Ada Lovelace",
+        "ada@acme.co",
+        "Spend increase",
+        "$50.00 → $100.00",
+        "Big bid due Friday",
+        "Dec 10, 2026",
+        "Approve",
+        "Deny",
+        "bob@acme.co",
+        "Access request",
+        "Owner",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the requests page carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Cy Young"),
+        "decided requests stay on the History tab"
+    );
+    // The History tab (React's local tab state): the decided rows with the
+    // reviewer column and the status badge.
+    let history = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "History")
+        .expect("the History trigger paints")
+        .clone();
+    let action = d
+        .tap(
+            history["x"].as_f64().unwrap() + 8.0,
+            history["y"].as_f64().unwrap() + 8.0,
+        )
+        .last_action();
+    assert_eq!(action, "admin-requests-tab:history");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Reviewed by",
+        "Status",
+        "Cy Young",
+        "Pool top-up",
+        "$250.00",
+        "Bridge Project",
+        "Out of credit",
+        "admin@acme.co",
+        "Approved",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the history tab carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Approve all (1)"),
+        "the approve-all action rides the pending tab only"
+    );
+}
+
+#[test]
+fn the_admin_requests_page_paints_the_empty_states_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_REQUESTS);
+    d.apply_admin_action_requests_data_native(r#"{"requests": [], "isAtOrOverLimit": false}"#)
+        .expect("an empty queue adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Pending (0)"));
+    assert!(
+        texts.iter().any(|t| t == "No pending requests"),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|t| {
+        t == "Requests from members of your organization that require administrator approval appear here, such as a request to raise a spend limit or to regain access."
+    }));
+    assert!(!texts
+        .iter()
+        .any(|t| t == "Your organization has reached its member limit"));
+    for malformed in ["{}", r#"{"requests": {}}"#, "null", r#"{"requests": [1, 2"#] {
+        assert!(
+            d.apply_admin_action_requests_data_native(malformed)
+                .is_err(),
+            "{malformed} is rejected"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No pending requests"),
+        "the empty queue stays"
+    );
+}
+
+const ADMIN_ROW_BUDGETS: f64 = 716.0;
+
+/// The /admin/budgets page's scanned props (BudgetPoolsPanel's `overview`,
+/// BudgetTopUpRequestsPanel's `requests`, ProjectBudgetsPanel's
+/// `activityByPool`), project budget management on.
+fn admin_budgets_envelope() -> String {
+    r#"{
+      "overview": {
+        "enabled": true,
+        "globalAllocationExhausted": false,
+        "orgPool": {"id": "pool-org", "name": "Acme", "projectId": null, "projectNumber": null, "parentId": null, "overagePolicy": "HARD_STOP", "grantedCents": 450000, "spentCents": 200000, "remainingCents": 450000, "subAllocatedCents": 300000},
+        "projectPools": [
+          {"id": "pool-1", "name": "Bridge Project", "projectId": "proj-1", "projectNumber": "BP-001", "parentId": "pool-org", "overagePolicy": "FALLBACK_TO_PARENT", "grantedCents": 200000, "spentCents": 50000, "remainingCents": 150000, "subAllocatedCents": 0}
+        ],
+        "pools": [{"id": "pool-org"}, {"id": "pool-1"}],
+        "unpooledProjects": [{"id": "proj-2", "name": "Tower Retrofit", "projectNumber": null}],
+        "totalGrantedCents": 1000000,
+        "totalSpentCents": 250000,
+        "totalRemainingCents": 750000
+      },
+      "topUpRequests": [
+        {"id": "t1", "poolName": "Bridge Project", "requestedByEmail": "ada@acme.co", "amountCents": 50000, "note": null}
+      ],
+      "activityByPool": {}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_budgets_page_paints_the_scanned_pools() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_BUDGETS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_BAND),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_budgets_data_native(&admin_budgets_envelope())
+        .expect("the budgets page adopts");
+    assert_eq!(adopted, 2, "the adopt reports the project rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_MEMBERS_BAND), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "AI usage budgets",
+        // The company pool header + the two metric cards (enabled).
+        "Company pool",
+        "Your organization-wide AI allocation, synchronized from billing. Funding a project moves credit into that project's pool.",
+        "View map",
+        "Organization-wide budget",
+        "$2,500.00",
+        "/ $10,000.00",
+        "$7,500.00 remaining",
+        "Allocated to projects",
+        "$3,000.00",
+        "$4,500.00 left in the company pool to fund projects",
+        // The pending top-ups panel.
+        "Pending pool top-up requests",
+        "Members asked to move more company budget into an empty project pool. Transferring funds lets them keep working.",
+        "Pool",
+        "Requested by",
+        "Amount",
+        "Note",
+        "ada@acme.co",
+        "$500.00",
+        "Transfer",
+        "Deny",
+        // The project pools table.
+        "Project pools",
+        "Turn off",
+        "Export CSV",
+        "Search projects",
+        "Project",
+        "Granted",
+        "Spent",
+        "Remaining",
+        "Overage",
+        "Bridge Project",
+        "BP-001",
+        "$2,000.00",
+        "$1,500.00",
+        "Company leftover",
+        "Tower Retrofit",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the budgets page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_budgets_page_paints_the_disabled_and_empty_variants() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_BUDGETS);
+    // Project budget management off: the summary tiles, no top-up panel
+    // (React gates it on enabled), and the enable card.
+    let disabled = admin_budgets_envelope().replace(r#""enabled": true"#, r#""enabled": false"#);
+    d.apply_admin_budgets_data_native(&disabled)
+        .expect("the disabled overview adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Your organization-wide AI allocation, synchronized from billing.",
+        "Granted",
+        "$10,000.00",
+        "Spent",
+        "$2,500.00",
+        "Remaining",
+        "$7,500.00",
+        "Project Pools",
+        "Fund each project from the company pool and choose whether leftover company budget can cover overage. Member spend limits live on the project members page.",
+        "Until this is on, all AI spend draws from the company pool.",
+        "Enable project budget management",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the disabled variant carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(!texts.iter().any(|t| t == "Pending pool top-up requests"));
+    assert!(!texts.iter().any(|t| t == "Organization-wide budget"));
+    // Enabled with no projects: React's centered empty copy.
+    let empty = r#"{"overview": {"enabled": true, "orgPool": null, "projectPools": [], "pools": [], "unpooledProjects": [], "totalGrantedCents": 0, "totalSpentCents": 0, "totalRemainingCents": 0}, "topUpRequests": [], "activityByPool": {}}"#;
+    d.apply_admin_budgets_data_native(empty)
+        .expect("the empty overview adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects yet"), "{texts:?}");
+    assert!(texts
+        .iter()
+        .any(|t| t == "Create a project to allocate budget from the company pool."));
+    assert!(!texts.iter().any(|t| t == "View map"), "no pools, no map");
+    for malformed in [
+        "{}",
+        r#"{"overview": []}"#,
+        r#"{"overview": {"projectPools": []}}"#,
+    ] {
+        assert!(
+            d.apply_admin_budgets_data_native(malformed).is_err(),
+            "{malformed} is rejected"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No projects yet"),
+        "the empty overview stays"
+    );
+}
+
+const ADMIN_ROW_WORKFLOWS: f64 = 552.0;
+
+/// The /admin/workflows page's scanned data: the WorkflowsStatsServer's
+/// server-rendered counts (`stats`) and the WorkflowsAdminCard's props.
+fn admin_workflows_envelope() -> String {
+    r#"{
+      "stats": {"total": 12, "totalRuns": 1234, "active": 5},
+      "workflows": [
+        {"id": "w1", "name": "RFI Response", "slug": null, "description": "Drafts responses to RFIs", "workflowClass": "assistant", "createdAt": "2026-06-01T00:00:00.000Z", "runCount": 1204, "lastRunAt": "2026-12-13T22:00:00.000Z", "avgSpendUsd": 0.42, "isNomic": false, "isOrganizationWide": true, "placements": [], "hiddenPlacementCount": 0, "collaborators": [{"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co", "image": null, "permission": "OWNER"}]},
+        {"id": "w2", "name": "Submittal Review", "slug": null, "description": null, "workflowClass": null, "createdAt": "2026-07-01T00:00:00.000Z", "runCount": 30, "lastRunAt": null, "avgSpendUsd": null, "isNomic": true, "isOrganizationWide": false, "placements": [], "hiddenPlacementCount": 0, "collaborators": []}
+      ],
+      "totalFiltered": 30,
+      "currentPage": 1,
+      "pageSize": 25,
+      "currentSearch": null,
+      "currentSort": null,
+      "currentPeriod": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_workflows_page_paints_the_scanned_stats_and_table() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_WORKFLOWS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_WORKFLOWS_TABLE),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS)
+        .expect("the workflows page adopts");
+    assert_eq!(adopted, 2);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        !rect_at(&nodes, ADMIN_WORKFLOWS_TABLE),
+        "the table skeleton yields"
+    );
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Workflows",
+        // The stats band (the server-rendered counts).
+        "Total Workflows",
+        "12",
+        "Total Runs",
+        "1,234",
+        "Active",
+        "5",
+        // The card header + filters.
+        "All Workflows",
+        "View and manage workflows created in your organization",
+        "Export CSV",
+        "Search workflows...",
+        "Most Runs",
+        "1d",
+        "7d",
+        "30d",
+        "All",
+        // The table.
+        "Name",
+        "Visibility",
+        "Runs",
+        "Avg Spend",
+        "Last Run",
+        "RFI Response",
+        "Drafts responses to RFIs",
+        "1,204",
+        "$0.42",
+        "about 5 hours ago",
+        "Submittal Review",
+        "30",
+        "-",
+        "Never",
+        // Past one page: React's page footer.
+        "Page 1 of 2 (30 workflows)",
+        "Previous",
+        "Next",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the workflows page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_workflows_page_streams_its_blocks_independently() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_WORKFLOWS);
+    // The stats are their own MeasuredSuspense boundary: a scan without
+    // them keeps React's stats skeleton band over the landed table.
+    let without_stats = admin_workflows_envelope().replace(
+        r#""stats": {"total": 12, "totalRuns": 1234, "active": 5},"#,
+        "",
+    );
+    d.apply_admin_workflows_data_native(&without_stats, NOW_MS)
+        .expect("the table adopts without the stats");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_STATS_BAND),
+        "the stats skeleton band stays"
+    );
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "RFI Response"));
+    assert!(!texts.iter().any(|t| t == "Total Workflows"));
+    // The empty table: React's search-aware copy.
+    let empty = r#"{"stats": {"total": 0, "totalRuns": 0, "active": 0}, "workflows": [], "totalFiltered": 0, "currentPage": 1, "pageSize": 25, "currentSearch": "zzz"}"#;
+    d.apply_admin_workflows_data_native(empty, NOW_MS)
+        .expect("the empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No workflows match your filters"),
+        "{texts:?}"
+    );
+    let unfiltered = empty.replace(r#", "currentSearch": "zzz""#, "");
+    d.apply_admin_workflows_data_native(&unfiltered, NOW_MS)
+        .expect("the unfiltered empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No workflows found"));
+    for malformed in ["{}", r#"{"workflows": null}"#, r#"{"stats": {"total": 1}}"#] {
+        assert!(
+            d.apply_admin_workflows_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No workflows found"),
+        "the last landing stays"
+    );
+}
+
+const ADMIN_ROW_PROJECTS: f64 = 522.0;
+
+/// The /admin/projects page's scanned props (ProjectsAnalyticsCard's
+/// `projects` + the current search/sort/period).
+fn admin_projects_envelope() -> String {
+    r#"{
+      "projects": [
+        {"id": "p1", "name": "Bridge Project", "project_number": "BP-001", "created_at": "2026-02-03T12:00:00.000Z",
+         "members": [
+           {"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co", "image": null, "permission": "OWNER"},
+           {"id": "u2", "name": "Bob Ray", "email": "bob@acme.co", "image": null, "permission": "ADMIN"},
+           {"id": "u3", "name": null, "email": "cy@acme.co", "image": null, "permission": "WRITE"},
+           {"id": "u4", "name": "Dee Fox", "email": "dee@acme.co", "image": null, "permission": "READ"}
+         ],
+         "attached_file_count": 1204, "workflow_count": 3, "workflow_run_count": 15400, "assistant_session_count": 820,
+         "ai_session_spend_usd": 1234.5, "last_used_at": "2026-12-12T03:20:00.000Z"},
+        {"id": "p2", "name": "Tower Retrofit", "project_number": null, "created_at": "2026-08-10T12:00:00.000Z", "members": [],
+         "attached_file_count": 0, "workflow_count": 0, "workflow_run_count": 0, "assistant_session_count": 0,
+         "ai_session_spend_usd": 0.004, "last_used_at": null}
+      ],
+      "currentSearch": null,
+      "currentSort": null,
+      "currentPeriod": "30d"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_projects_page_paints_the_scanned_table() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PROJECTS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_PROJECTS_BLOCK),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS)
+        .expect("the projects page adopts");
+    assert_eq!(adopted, 2);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        !rect_at(&nodes, ADMIN_PROJECTS_BLOCK),
+        "the skeleton yields"
+    );
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Projects",
+        "All projects",
+        "Project activity, owned workflows, and metadata.",
+        "Export CSV",
+        "Search by name, project number, or owner...",
+        "Highest AI session spend",
+        "1d",
+        "7d",
+        "30d",
+        "All",
+        "Name",
+        "Project number",
+        "Members",
+        "Created on",
+        "Last used",
+        "Attached files",
+        "Workflows",
+        "Workflow runs",
+        "Assistant sessions",
+        "AI session spend",
+        "Bridge Project",
+        "BP-001",
+        "+1",
+        "Feb 3, 12:00 PM",
+        "2 days ago",
+        "1,204",
+        "15.4K",
+        "820",
+        "$1,234.50",
+        "Tower Retrofit",
+        "Never",
+        "$<0.01",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the projects page carries '{expected}': {texts:?}"
+        );
+    }
+    // The memberless row's stack and the numberless row's project number
+    // both render React's muted dash.
+    assert!(texts.iter().filter(|t| *t == "—").count() >= 2, "{texts:?}");
+}
+
+#[test]
+fn the_admin_projects_page_paints_the_empty_copy_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PROJECTS);
+    d.apply_admin_projects_data_native(r#"{"projects": [], "currentSearch": "zed"}"#, NOW_MS)
+        .expect("the filtered empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No projects match your filters"),
+        "{texts:?}"
+    );
+    d.apply_admin_projects_data_native(r#"{"projects": []}"#, NOW_MS)
+        .expect("the empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects found."), "{texts:?}");
+    for malformed in ["{}", r#"{"projects": "x"}"#, "true"] {
+        assert!(
+            d.apply_admin_projects_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No projects found."),
+        "the last landing stays"
+    );
+}
+
+#[test]
+fn the_admin_data_pages_scroll_like_reacts_document() {
+    // React's admin pages are documents that scroll; a scanned page taller
+    // than the frame scrolls with the wheel (the /dev page's lane), clamped
+    // at the content's bottom and the top, and a navigation remounts the
+    // page at the top. Pages without a landed scan do not scroll.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert!(
+        !d.scroll_admin_native(200.0),
+        "the overview's fixed cards do not scroll"
+    );
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    assert!(
+        !d.scroll_admin_native(200.0),
+        "the skeleton does not scroll"
+    );
+    let users: Vec<String> = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"id": "u{i}", "kind": "member", "email": "user{i}@acme.co", "name": "User Number {i}", "roleSlug": "member", "disabled": false, "seat": "seated", "directoryManaged": false, "createdAt": "2026-03-04T10:00:00.000Z", "lastActiveAt": null}}"#
+            )
+        })
+        .collect();
+    let envelope = format!(
+        r#"{{"seats": {{"usedSeats": 20, "seatLimit": 50, "unlimitedSeats": false, "isOverLimit": false, "spendLimitsEnabled": false, "seatControl": {{"kind": "none"}}}},
+            "list": {{"kind": "members", "total": 20, "users": [{}]}},
+            "membershipsSynced": true,
+            "spendLimitsConfig": {{"enabled": false, "users": []}}}}"#,
+        users.join(",")
+    );
+    d.apply_admin_members_data_native(&envelope)
+        .expect("the long page adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "User Number 0"));
+    assert!(
+        !texts.iter().any(|t| t == "User Number 19"),
+        "the last row sits below the fold at rest"
+    );
+    assert!(d.scroll_admin_native(5000.0), "the wheel scrolls the page");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "User Number 19"),
+        "the bottom row scrolls in"
+    );
+    assert!(texts.iter().any(|t| t.starts_with("Showing 1–20 of 20")));
+    let footer = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Showing 1–20 of 20")
+        .expect("the footer paints");
+    assert!(
+        footer["y"].as_f64().unwrap() < 1080.0,
+        "the clamp stops with the footer inside the frame"
+    );
+    assert!(!d.scroll_admin_native(400.0), "the bottom clamps");
+    // The sidebar rail never scrolls with the page.
+    assert!(nodes.iter().any(|n| n["type"] == "text"
+        && n["text"] == "Admin settings"
+        && n["y"].as_f64() == Some(24.0)));
+    assert!(
+        d.scroll_admin_native(-100_000.0),
+        "the wheel scrolls back up"
+    );
+    assert!(!d.scroll_admin_native(-10.0), "the top clamps");
+    d.scroll_admin_native(300.0);
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Used Seats"),
+        "a navigation remounts at the top"
+    );
+    assert!(!texts.iter().any(|t| t == "User Number 19"));
+}
+
+const ADMIN_ROW_ANALYTICS: f64 = 492.0;
+
+/// The /admin/analytics page's scanned props: AnalyticsPageClient's
+/// (dateRange, users, the filters, the active-users series + totals, the
+/// heatmap days) and UsageLeaderboard's `users` (its own boundary).
+fn admin_analytics_envelope() -> String {
+    r#"{
+      "dateRange": {"from": "2026-11-14T00:00:00.000Z", "to": "2026-12-14T00:00:00.000Z"},
+      "users": [{"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co"}],
+      "selectedUserId": null,
+      "timezone": "local",
+      "includeWeekends": true,
+      "quickSelect": "30d",
+      "activeUsersData": [
+        {"date": "2026-11-20", "category": "all", "count": 4},
+        {"date": "2026-12-10", "category": "all", "count": 7},
+        {"date": "2026-12-11", "category": "all", "count": 5}
+      ],
+      "activeUserTotals": {"period": 9, "last24h": 3, "last7d": 6, "last30d": 9},
+      "activityHeatmapData": [
+        {"date": "2025-06-01", "sessions": 50, "workflows": 50},
+        {"date": "2026-12-10", "sessions": 5, "workflows": 2},
+        {"date": "2026-12-11", "sessions": 3, "workflows": 0},
+        {"date": "2026-12-13", "sessions": 1, "workflows": 1}
+      ],
+      "leaderboard": [
+        {"id": "u1", "email": "ada@acme.co", "name": "Ada Lovelace", "sessionCount": 12, "messageCount": 340, "fileCount": 4, "favoriteModel": "claude-sonnet-4-5"},
+        {"id": "u2", "email": "bob@acme.co", "name": null, "sessionCount": 3, "messageCount": 1200, "fileCount": 0, "favoriteModel": null}
+      ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_analytics_page_paints_the_scanned_charts_and_leaderboard() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_ANALYTICS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_ANALYTICS_CHART),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS)
+        .expect("the analytics page adopts");
+    assert_eq!(adopted, 3, "the adopt reports the active-users points");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        !rect_at(&nodes, ADMIN_ANALYTICS_CHART),
+        "the skeleton yields"
+    );
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Analytics",
+        // The filter bar.
+        "Nov 14 – Dec 14",
+        "1d",
+        "7d",
+        "30d",
+        // The active users card.
+        "Active users",
+        "9",
+        "Nov 14",
+        "Dec 14",
+        "Last 24h",
+        "3",
+        "Last 7d",
+        "6",
+        "Last 30d",
+        // The heatmap card: the in-grid total (the year-old day is outside
+        // the 53-week grid), the view toggle, and the stats row.
+        "Total Activity",
+        "12",
+        "All",
+        "Assistant",
+        "Workflows",
+        "Most Active Month",
+        "December",
+        "Most Active Day",
+        "Dec 10, 2026",
+        "Longest Streak",
+        "2d",
+        "Current Streak",
+        "0d",
+        "Fewer",
+        "More",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the analytics page carries '{expected}': {texts:?}"
+        );
+    }
+    // The leaderboard sits below the fold: the document scroll brings it in.
+    assert!(d.scroll_admin_native(2000.0), "the analytics page scrolls");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Usage Leaderboard",
+        "Export CSV",
+        "User",
+        "Favorite Model",
+        "Assistant Messages",
+        "Assistant Sessions",
+        "Files Uploaded",
+        // Sorted by messages (React's default): bob first, his name the
+        // email's local part, his model the em dash.
+        "bob",
+        "bob@acme.co",
+        "1,200",
+        "—",
+        "Ada Lovelace",
+        "claude-sonnet-4-5",
+        "340",
+        "Top 2 of 2 Members",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the leaderboard carries '{expected}': {texts:?}"
+        );
+    }
+    let bob = texts.iter().position(|t| t == "bob").unwrap();
+    let ada = texts.iter().position(|t| t == "Ada Lovelace").unwrap();
+    assert!(bob < ada, "the messages sort ranks bob above Ada");
+}
+
+#[test]
+fn the_admin_analytics_leaderboard_streams_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_ANALYTICS);
+    // The leaderboard is its own boundary: a scan without it keeps React's
+    // leaderboard skeleton under the landed charts.
+    let mut value: Value = serde_json::from_str(&admin_analytics_envelope()).unwrap();
+    value.as_object_mut().unwrap().remove("leaderboard");
+    d.apply_admin_analytics_data_native(&value.to_string(), NOW_MS)
+        .expect("the charts adopt without the leaderboard");
+    assert!(d.scroll_admin_native(2000.0));
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Usage Leaderboard"),
+        "the skeleton holds its slot"
+    );
+    // An empty leaderboard paints React's empty row and count.
+    value["leaderboard"] = json!([]);
+    d.apply_admin_analytics_data_native(&value.to_string(), NOW_MS)
+        .expect("the empty leaderboard adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No usage data for this period."),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Top 0 of 0 Members"));
+    for malformed in [
+        "{}",
+        r#"{"dateRange": {"from": "2026-11-14", "to": "2026-12-14"}}"#,
+        r#"{"activeUsersData": [], "activeUserTotals": {"period": 1}}"#,
+    ] {
+        assert!(
+            d.apply_admin_analytics_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Top 0 of 0 Members"),
+        "the last landing stays"
+    );
+}
+
+const ADMIN_ROW_USAGE: f64 = 432.0;
+
+/// The /admin/usage page's scanned props: the bare organization name the
+/// server renders first, UsageSummaryCards' `data`, UsageRangeControls'
+/// `dateRange`, DailyUsageChart's series, UsageByUserCard's rows (the
+/// business-plan gate), and UsageEventsTable's first page.
+fn admin_usage_envelope() -> String {
+    r#"{
+      "organizationName": "Acme Builders",
+      "summary": {
+        "userUsage": {"used": 0, "includedAmount": 0},
+        "orgUsage": {"used": 1480.5, "includedAmount": 5000},
+        "billingFrequency": "Annual",
+        "periodStart": "2026-01-01T00:00:00.000Z",
+        "periodEnd": "2027-01-01T00:00:00.000Z",
+        "periodBoundary": "utc_day",
+        "resetDate": "2027-01-01T00:00:00.000Z"
+      },
+      "dateRange": {"from": "2026-11-14T03:20:00.000Z", "to": "2026-12-14T03:20:00.000Z"},
+      "daily": {
+        "data": [
+          {"date": "2026-12-10", "model": "claude-sonnet-4-5", "vendor": "anthropic", "cost": 12.5, "tokens": 100000, "usageType": "litellm"},
+          {"date": "2026-12-11", "model": "nomic-parse-v2", "vendor": null, "cost": 3.25, "tokens": null, "usageType": "parse"}
+        ],
+        "periodStart": "2026-11-14T03:20:00.000Z",
+        "periodEnd": "2026-12-14T03:20:00.000Z"
+      },
+      "usageByUser": {
+        "rows": [{"userEmail": "bob@acme.co", "cost": 120}, {"userEmail": "ada@acme.co", "cost": 800.25}],
+        "periodStart": "2026-11-14",
+        "periodEnd": "2026-12-14"
+      },
+      "events": {
+        "initialEvents": [
+          {"transaction_id": "t1", "usage_type": "litellm", "timestamp": "2026-12-10T09:05:00.000Z", "user_email": "ada@acme.co", "model": "claude-sonnet-4-5", "pages": null, "tokens": 15400, "prompt_tokens": 15000, "completion_tokens": 400, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "cost": 0.123},
+          {"transaction_id": "t2", "usage_type": "parse", "timestamp": "2026-12-03T17:30:00.000Z", "user_email": null, "model": "nomic-parse-v2", "pages": 12, "tokens": null, "prompt_tokens": null, "completion_tokens": null, "cache_creation_input_tokens": null, "cache_read_input_tokens": null, "cost": 0.004}
+        ],
+        "initialNextCursor": null
+      }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_usage_page_paints_the_scanned_summary_chart_and_tables() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_USAGE);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_SUMMARY),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS)
+        .expect("the usage page adopts");
+    assert_eq!(adopted, 2, "the adopt reports the event rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_USAGE_SUMMARY), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Usage",
+        "Acme Builders",
+        // UsageSummaryCards.
+        "Billing Period:",
+        "Annual",
+        "Jan 1, 2026 – Jan 1, 2027",
+        "Organization included usage",
+        "$1,480.50",
+        "/",
+        "$5,000.00",
+        "Resets Jan 1, 2027",
+        // UsageRangeControls (the 30-day range ending today).
+        "Nov 14 – Dec 14",
+        "1d",
+        "7d",
+        "30d",
+        // DailyUsageChart's header and legend.
+        "Daily Usage",
+        "Usage per day (UTC) across the selected range",
+        "By Model",
+        "Spend",
+        "claude-sonnet-4-5",
+        "nomic-parse-v2",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the usage page carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(d.scroll_admin_native(3000.0), "the usage page scrolls");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        // UsageByUserCard (sorted by cost, the Total row).
+        "By User",
+        "Nov 14, 2026 - Dec 14, 2026",
+        "Cost",
+        "$800.25",
+        "$120.00",
+        "Total",
+        "$920.25",
+        // UsageEventsTable.
+        "Export CSV",
+        "Date",
+        "Type",
+        "Model",
+        "Tokens",
+        "Dec 10, 9:05 AM",
+        "Assistant",
+        "15.4K",
+        "$0.12",
+        "Dec 03, 5:30 PM",
+        "Indexing",
+        "$<0.01",
+        "2 events total",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the usage page's lower blocks carry '{expected}': {texts:?}"
+        );
+    }
+    let ada = texts.iter().position(|t| t == "$800.25").unwrap();
+    let bob = texts.iter().position(|t| t == "$120.00").unwrap();
+    assert!(ada < bob, "the by-user rows sort by cost");
+}
+
+#[test]
+fn the_admin_usage_page_paints_the_empty_states_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_USAGE);
+    let mut value: Value = serde_json::from_str(&admin_usage_envelope()).unwrap();
+    value["daily"]["data"] = json!([]);
+    value["events"]["initialEvents"] = json!([]);
+    value.as_object_mut().unwrap().remove("usageByUser");
+    d.apply_admin_usage_data_native(&value.to_string(), NOW_MS)
+        .expect("the empty usage page adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No usage data for this range"),
+        "{texts:?}"
+    );
+    d.scroll_admin_native(3000.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No usage events found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "By User"),
+        "the business-plan gate hides the card"
+    );
+    for malformed in [
+        "{}",
+        r#"{"summary": {"billingFrequency": "Annual"}}"#,
+        r#"{"summary": []}"#,
+    ] {
+        assert!(
+            d.apply_admin_usage_data_native(malformed, NOW_MS).is_err(),
+            "{malformed}"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No usage events found"),
+        "the last landing stays"
+    );
+}
+
+const ADMIN_ROW_PARSING: f64 = 582.0;
+
+/// The /admin/parsing page's scanned data: IndexingSpendPeriodFilter's
+/// props and the server-rendered Parse Spend Events table + pager.
+fn admin_parsing_envelope() -> String {
+    r#"{
+      "currentDateRange": {"from": "2026-11-14T03:20:00.000Z", "to": "2026-12-14T03:20:00.000Z"},
+      "currentPeriod": "30d",
+      "totalEventCount": 27,
+      "currentEventsPage": 1,
+      "totalEventPages": 2,
+      "events": [
+        {"id": "e1", "createdAt": "2026-12-10T09:05:00.000Z", "userName": "Ada Lovelace", "userEmail": "ada@acme.co", "fileName": "Drawings A-101.pdf", "pages": 1204, "costUsd": 12.04},
+        {"id": "e2", "createdAt": "2026-12-03T17:30:00.000Z", "userName": null, "userEmail": null, "fileName": null, "pages": 3, "costUsd": 0.03}
+      ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_parsing_page_paints_the_scanned_events() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PARSING);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_CHART),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_parsing_data_native(&admin_parsing_envelope())
+        .expect("the parsing page adopts");
+    assert_eq!(adopted, 2);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        // The breadcrumb header.
+        "Analytics",
+        "/",
+        "Parsing",
+        // IndexingSpendPeriodFilter.
+        "Nov 14 – Dec 14",
+        "1d",
+        "7d",
+        "30d",
+        "All",
+        // The card.
+        "Parse Spend Events",
+        "Individual parse spend events for this organization",
+        "Export CSV",
+        "Date",
+        "User",
+        "File",
+        "Pages",
+        "Cost",
+        "Dec 10, 9:05 AM",
+        "Ada Lovelace",
+        "ada@acme.co",
+        "Drawings A-101.pdf",
+        "1,204",
+        "$12.04",
+        "Dec 03, 5:30 PM",
+        "Unknown",
+        "Unknown file",
+        "$0.03",
+        // The pager.
+        "27 events total",
+        "1 / 2",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the parsing page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_parsing_page_paints_all_time_and_empty_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PARSING);
+    let all_time = r#"{"currentDateRange": null, "currentPeriod": "all", "totalEventCount": 0, "currentEventsPage": 1, "totalEventPages": 1, "events": []}"#;
+    d.apply_admin_parsing_data_native(all_time)
+        .expect("the empty all-time page adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "All time"), "{texts:?}");
+    assert!(texts
+        .iter()
+        .any(|t| t == "No parse spend events found for this date range."));
+    assert!(
+        !texts.iter().any(|t| t.ends_with("events total")),
+        "no pager with zero events"
+    );
+    for malformed in [
+        "{}",
+        r#"{"events": []}"#,
+        r#"{"events": {}, "totalEventCount": 1}"#,
+    ] {
+        assert!(
+            d.apply_admin_parsing_data_native(malformed).is_err(),
+            "{malformed}"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "All time"),
+        "the last landing stays"
+    );
+}
+
+const ADMIN_ROW_FORECAST: f64 = 462.0;
+
+/// The /admin/forecast page's scanned props: ForecastUsageDistribution's
+/// `distribution` + `fitted` (the simulator is statsig-gated off here).
+fn admin_forecast_envelope() -> String {
+    r#"{
+      "distribution": {
+        "cadences": [
+          {"cadence": "daily", "low": {"totalUsd": 0.3, "components": {"assistantUsd": 0.2, "workflowUsd": 0.1, "parseUsd": 0}}, "typical": {"totalUsd": 1.2, "components": {"assistantUsd": 1, "workflowUsd": 0.2, "parseUsd": 0}}, "high": {"totalUsd": 6.4, "components": {"assistantUsd": 4, "workflowUsd": 2, "parseUsd": 0.4}}, "mean": {"totalUsd": 2, "components": {"assistantUsd": 1.5, "workflowUsd": 0.5, "parseUsd": 0}}, "sampleCount": 52},
+          {"cadence": "weekly", "low": {"totalUsd": 1.1, "components": {"assistantUsd": 1, "workflowUsd": 0.1, "parseUsd": 0}}, "typical": {"totalUsd": 4.6, "components": {"assistantUsd": 3, "workflowUsd": 1.6, "parseUsd": 0}}, "high": {"totalUsd": 25, "components": {"assistantUsd": 15, "workflowUsd": 8, "parseUsd": 2}}, "mean": {"totalUsd": 8, "components": {"assistantUsd": 5, "workflowUsd": 3, "parseUsd": 0}}, "sampleCount": 52},
+          {"cadence": "monthly", "low": {"totalUsd": 4.2, "components": {"assistantUsd": 3, "workflowUsd": 1, "parseUsd": 0.2}}, "typical": {"totalUsd": 18.5, "components": {"assistantUsd": 12, "workflowUsd": 5, "parseUsd": 1.5}}, "high": {"totalUsd": 96, "components": {"assistantUsd": 60, "workflowUsd": 30, "parseUsd": 6}}, "mean": {"totalUsd": 30, "components": {"assistantUsd": 20, "workflowUsd": 8, "parseUsd": 2}}, "sampleCount": 6}
+        ],
+        "monthlySamples": [
+          {"totalUsd": 4.2, "components": {"assistantUsd": 3, "workflowUsd": 1, "parseUsd": 0.2}},
+          {"totalUsd": 10, "components": {"assistantUsd": 8, "workflowUsd": 2, "parseUsd": 0}},
+          {"totalUsd": 18.5, "components": {"assistantUsd": 12, "workflowUsd": 5, "parseUsd": 1.5}},
+          {"totalUsd": 30, "components": {"assistantUsd": 5, "workflowUsd": 25, "parseUsd": 0}},
+          {"totalUsd": 60, "components": {"assistantUsd": 40, "workflowUsd": 10, "parseUsd": 10}},
+          {"totalUsd": 96, "components": {"assistantUsd": 60, "workflowUsd": 30, "parseUsd": 6}}
+        ],
+        "activeUsers": 18,
+        "windowLabel": "last 90 days"
+      },
+      "fitted": {"intensity": {"lowUsd": 2, "highUsd": 9, "source": "history"}}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_forecast_page_paints_the_scanned_distribution() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_FORECAST);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_CHART),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_forecast_data_native(&admin_forecast_envelope())
+        .expect("the forecast page adopts");
+    assert_eq!(adopted, 6, "the adopt reports the monthly samples");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Forecast",
+        "See how AI spend is distributed across users, measured per active user-week and user-month.",
+        "Historical usage across users",
+        "Based on 18 active users in the last 90 days. Low / typical / high are the 10th / median / 90th percentile active user-periods.",
+        // The three profile cards.
+        "Low-usage user",
+        "10th percentile",
+        "$4.20",
+        "per active user-month",
+        "Weekly $1.10",
+        "Daily $0.30",
+        "Typical user",
+        "median",
+        "$18.50",
+        "Weekly $4.60",
+        "High-usage user",
+        "90th percentile",
+        "$96.00",
+        "Daily $6.40",
+        // The histogram's header, toggles, legend, and markers.
+        "Monthly spend distribution across users",
+        "By users",
+        "By spend",
+        "Log",
+        "Linear",
+        "Assistant",
+        "Workflows",
+        "Indexing",
+        "P10 $4.20",
+        "Median $18.50",
+        "P90 $96.00",
+        // The fitted intensity footer.
+        "Forecast intensity assumption:",
+        "$2–$9",
+        "per active user-week",
+        "Learned from your usage",
+        "— fitted from this distribution (52 active user-weeks).",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the forecast page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_forecast_page_paints_the_empty_copy_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_FORECAST);
+    let empty = r#"{"distribution": {"cadences": [], "monthlySamples": [], "activeUsers": 1, "windowLabel": "last 30 days"}, "fitted": {"intensity": {"lowUsd": 0, "highUsd": 0, "source": "assumption"}}}"#;
+    d.apply_admin_forecast_data_native(empty)
+        .expect("the empty distribution adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| {
+        t == "Based on 1 active user in the last 30 days. Low / typical / high are the 10th / median / 90th percentile active user-periods."
+    }), "{texts:?}");
+    assert!(texts.iter().any(|t| {
+        t == "No per-user usage recorded yet in the last 30 days. The distribution will populate as users start spending."
+    }));
+    assert!(!texts.iter().any(|t| t == "Typical user"));
+    for malformed in [
+        "{}",
+        r#"{"distribution": {"cadences": {}}}"#,
+        r#"{"distribution": []}"#,
+    ] {
+        assert!(
+            d.apply_admin_forecast_data_native(malformed).is_err(),
+            "{malformed}"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("No per-user usage recorded yet")),
+        "the last landing stays"
+    );
+}
+
+const ADMIN_ROW_IMPLEMENTATION: f64 = 328.0;
+
+/// The /admin/implementation page's scanned data: the target and health
+/// cards' props, the template banner's additions, the rollout calendar's
+/// rows, and the server-rendered overview cards (needs attention, stages,
+/// wins, cohorts at risk).
+fn admin_implementation_envelope() -> String {
+    r#"{
+      "target": {"targetDate": "2027-03-31", "daysLeft": 107, "done": 12, "total": 40},
+      "health": {"health": "YELLOW", "overridden": false, "note": "Waiting on SSO approval.", "overdueCount": 2, "blockedCount": 1, "dueSoonCount": 5},
+      "templateUpdate": {"additions": [{"key": "k1", "title": "Schedule an admin training"}], "templateVersion": 7},
+      "timeline": {
+        "rows": [
+          {"label": "Kickoff", "end": "4/4", "left": 0, "width": 20, "fill": 100, "tone": "success"},
+          {"label": "Connect", "end": "3/8", "left": 15, "width": 35, "fill": 37.5, "tone": "danger"}
+        ],
+        "ticks": [{"day": "2026-11-01", "label": "Nov", "fraction": 0.1}, {"day": "2026-12-01", "label": "Dec", "fraction": 0.4}],
+        "todayFraction": 0.45,
+        "targetFraction": 0.9
+      },
+      "attention": [
+        {"title": "Connect SharePoint", "blocked": true, "owner": {"name": "Ada Lovelace", "email": "ada@acme.co"}, "ownerFallback": null, "dueDate": "2026-12-01", "overdue": true, "stage": "Connect"},
+        {"title": "Pick pilot cohort", "blocked": false, "owner": null, "ownerFallback": "Nomic team", "dueDate": null, "overdue": false, "stage": "Kickoff"}
+      ],
+      "stages": [{"label": "Kickoff", "done": 4, "total": 4}, {"label": "Connect", "done": 3, "total": 8}],
+      "wins": {"count": 3, "hoursSaved": 120.4, "annualizedHoursSaved": 2400, "items": [{"person": "Ada Lovelace", "summary": "cut RFI turnaround to a day", "annualizedHours": 800}]},
+      "cohortsAtRisk": [{"name": "Field engineers", "risks": ["No champion", "Quiet for 3 weeks"]}],
+      "cohortCount": 4
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_implementation_page_paints_the_scanned_plan() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_IMPLEMENTATION);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS)
+        .expect("the implementation page adopts");
+    assert_eq!(adopted, 2, "the adopt reports the attention rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        !rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)),
+        "the skeleton yields"
+    );
+    let texts = node_texts(&nodes);
+    for expected in [
+        // The section rail (React's ImplementationNav at lg).
+        "Plan",
+        "Team",
+        "Wins",
+        "Reports",
+        // The PageTitle.
+        "The shared plan for rolling Nomic out here: who owns what, when it is due, and what this instance already shows as done.",
+        // The template banner.
+        "1 new recommended task",
+        "Schedule an admin training",
+        "Add to plan",
+        "No thanks",
+        // The target card.
+        "PROGRESS",
+        "12",
+        "/ 40 tasks",
+        "31 Mar 2027",
+        "30%",
+        "107 days until Mar 31, 2027",
+        // The health card.
+        "STATUS",
+        "At risk",
+        "2 overdue",
+        "1 blocked",
+        "5 due in 14 days",
+        "Waiting on SSO approval.",
+        // The rollout calendar.
+        "Rollout timeline",
+        "Stages follow dated plan work. Sessions land on Enablement; wins on Value.",
+        "Kickoff",
+        "4/4",
+        "Connect",
+        "3/8",
+        "Nov",
+        "Dec",
+        "Today",
+        "Session",
+        "Win",
+        "Target",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the implementation page carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(
+        d.scroll_admin_native(4000.0),
+        "the overview scrolls to its lower cards"
+    );
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Needs attention",
+        "Overdue or blocked right now. Due-soon is normal and stays on the plan.",
+        "Open the plan",
+        "Task",
+        "Owner",
+        "Due",
+        "Stage",
+        "Connect SharePoint",
+        "Blocked",
+        "Ada Lovelace",
+        "Dec 1, 2026",
+        "Pick pilot cohort",
+        "Nomic team",
+        "Stages",
+        "How far each stage of the rollout has got.",
+        "4 / 4",
+        "3 / 8",
+        "What people have got out of it so far.",
+        "All wins",
+        "recorded",
+        "120",
+        "hours saved",
+        "~2,400",
+        "hours a year at scale",
+        "cut RFI turnaround to a day",
+        "(~800 hours a year at scale)",
+        "Cohorts at risk",
+        "Groups with nobody driving them, or that have gone quiet.",
+        "All cohorts",
+        "Cohort",
+        "What needs attention",
+        "Field engineers",
+        "No champion",
+        "Quiet for 3 weeks",
+        "Export a status report",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the implementation page's lower cards carry '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_implementation_page_paints_the_empty_plan_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_IMPLEMENTATION);
+    // No plan document: React's ImplementationEmptyState (today and the
+    // 16-week target default ride the viewer's clock).
+    d.apply_admin_implementation_data_native(
+        r#"{"empty": {"organizationName": "Acme Builders", "suggestedTaskCount": 32}}"#,
+        NOW_MS,
+    )
+    .expect("the empty plan adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Start an implementation plan",
+        "One checklist shared by the Nomic and Acme Builders teams: who owns which part of the rollout, when it is due, and what is already done. Tasks that can be checked against this instance — integrations, indexing, seats, spend limits, published workflows — update themselves.",
+        "Start date",
+        "14 Dec 2026",
+        "Target completion",
+        "5 Apr 2027",
+        "32 suggested tasks across four stages. Rename, reassign or dismiss anything that does not apply.",
+        "Create plan",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the empty plan carries '{expected}': {texts:?}"
+        );
+    }
+    // A plan with nothing overdue and no wins or cohorts: React's copies.
+    let quiet = r#"{"target": {"targetDate": "2026-12-01", "daysLeft": -13, "done": 0, "total": 0}, "health": {"health": "GREEN", "overridden": true, "note": null, "overdueCount": 0, "blockedCount": 0, "dueSoonCount": 0}, "attention": [], "stages": [], "wins": {"count": 0, "hoursSaved": 0, "annualizedHoursSaved": 0, "items": []}, "cohortsAtRisk": [], "cohortCount": 0}"#;
+    d.apply_admin_implementation_data_native(quiet, NOW_MS)
+        .expect("the quiet plan adopts");
+    d.scroll_admin_native(4000.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    d.scroll_admin_native(-4000.0);
+    let top_texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "On track",
+        "Set manually.",
+        "0%",
+        "13 days past Dec 1, 2026",
+    ] {
+        assert!(
+            top_texts.iter().any(|t| t == expected),
+            "the quiet plan carries '{expected}': {top_texts:?}"
+        );
+    }
+    for expected in [
+        "Nothing overdue or blocked.",
+        "Nothing recorded yet. One named person and one number is enough to start.",
+        "No cohorts defined yet.",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the quiet plan carries '{expected}': {texts:?}"
+        );
+    }
+    for malformed in ["{}", r#"{"target": {"done": 1}}"#, r#"{"empty": "Acme"}"#] {
+        assert!(
+            d.apply_admin_implementation_data_native(malformed, NOW_MS)
+                .is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+/// The gated Outcomes sub-row's y once the overview envelope carries the
+/// gate (the Analytics group's first sub-item slot).
+const ADMIN_ROW_OUTCOMES: f64 = 523.0;
+
+/// The /admin/analytics/outcomes page's scanned data: OutcomesPanel's
+/// `views` prop (period, overview, maturity) and the explorer's
+/// server-rendered headline tabs.
+fn admin_outcomes_envelope() -> String {
+    r#"{
+      "views": {
+        "period": {"start": "2026-09-14T00:00:00.000Z", "end": "2026-12-13T00:00:00.000Z"},
+        "overview": {
+          "topWorkflows": [
+            {"workflow": {"id": "w1", "name": "RFI Response"}, "creator": {"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co", "image": null}, "runs": 120, "people": 14},
+            {"workflow": {"id": "w2", "name": "Submittal Review"}, "creator": null, "runs": 40, "people": 6}
+          ],
+          "projects": {"current": 3, "total": 9},
+          "projectRows": {
+            "mostRuns": [
+              {"project": {"id": "p1", "name": "Bridge Project", "number": "BP-001"}, "members": 12, "activity": {"share": 0.42, "previousShare": 0.3}, "runs": 88, "runsByWeek": [2, 4, 8, 6, 10, 12, 4, 6, 8, 10, 6, 8, 4], "deliverables": 31, "mainWorkflow": {"workflow": {"id": "w1", "name": "RFI Response"}, "others": 2}, "daysSinceActive": 1}
+            ],
+            "widestUse": []
+          }
+        },
+        "maturity": {
+          "active": 20,
+          "levels": [
+            {"level": "active", "reached": 20, "arrived": 4},
+            {"level": "results", "reached": 12, "arrived": 3},
+            {"level": "reuse", "reached": 6, "arrived": 2},
+            {"level": "build", "reached": 3, "arrived": 1},
+            {"level": "spread", "reached": 1, "arrived": 0}
+          ],
+          "movedUp": 7,
+          "resultsMix": {"reviewed": 5, "both": 3, "created": 2},
+          "reusingByWeek": []
+        },
+        "explorer": {},
+        "insights": [],
+        "nextSteps": {}
+      },
+      "headlines": [
+        {"label": "Weekly users", "value": "18", "change": "20%", "up": true, "period": "vs the previous 13 weeks"},
+        {"label": "Workflow runs", "value": "412", "change": "8%", "up": false, "period": "vs the previous 13 weeks"}
+      ],
+      "chartTitle": "Weekly users, each week"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_outcomes_page_paints_the_scanned_views() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gate adopts");
+    open_admin_page(&mut d, ADMIN_ROW_OUTCOMES);
+    assert_eq!(state(&mut d)["admin"]["nav"], "analytics/outcomes");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_OUTCOMES_CARD),
+        "the skeleton paints before the data"
+    );
+    let adopted = d
+        .apply_admin_outcomes_data_native(&admin_outcomes_envelope())
+        .expect("the outcomes page adopts");
+    assert_eq!(adopted, 1, "the adopt reports the project rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_OUTCOMES_CARD), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Outcomes",
+        "How your organization uses Nomic, how far along the AI maturity ladder people are, and who to help next.",
+        // The panel's tabs, period, and search.
+        "Overview",
+        "Next steps",
+        "Sep 14 – Dec 13",
+        "· vs the 13 weeks before",
+        "Search",
+        // The explorer's headline tabs.
+        "Weekly users",
+        "18",
+        "20%",
+        "Workflow runs",
+        "412",
+        "8%",
+        "Weekly users, each week",
+        // The maturity ladder (highest level first).
+        "AI maturity",
+        "7 moved up in 13 weeks",
+        "Spread",
+        "Builds workflows colleagues run",
+        "5%",
+        "Build",
+        "15% or higher",
+        "Reuse",
+        "30% or higher",
+        "Gets results",
+        "60% or higher",
+        "Reviewed",
+        "Created",
+        "Both",
+        "Active",
+        "everyone active",
+        "+4 in 13 weeks",
+        "↑ 60% of active people get results",
+        "↑ 50% of those reuse a workflow",
+        "↑ 50% of those build their own",
+        "↑ 33% of those have a workflow colleagues run",
+        // Top workflows.
+        "Top workflows",
+        "People",
+        "Runs",
+        "RFI Response",
+        "120",
+        "Submittal Review",
+        "40",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the outcomes page carries '{expected}': {texts:?}"
+        );
+    }
+    let spread = texts.iter().position(|t| t == "Spread").unwrap();
+    let active = texts.iter().rposition(|t| t == "everyone active").unwrap();
+    assert!(spread < active, "the ladder climbs from the top level");
+    // The projects card sits at the fold: scroll when the page overflows.
+    d.scroll_admin_native(2000.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Projects",
+        "3 of 9 projects ran a workflow in the last 13 weeks",
+        "Most runs",
+        "Widest use",
+        "Project",
+        "Active each week",
+        "Deliverables",
+        "Main workflow",
+        "Last active",
+        "Bridge Project",
+        "BP-001 · 12 members",
+        "42%",
+        "12 pts",
+        "88",
+        "31",
+        "+2 more",
+        "yesterday",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the projects card carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_outcomes_page_paints_the_empty_copies_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gate adopts");
+    open_admin_page(&mut d, ADMIN_ROW_OUTCOMES);
+    let quiet = r#"{"views": {"period": {"start": "2026-09-14T00:00:00.000Z", "end": "2026-12-13T00:00:00.000Z"}, "overview": {"topWorkflows": [], "projects": {"current": 0, "total": 2}, "projectRows": {"mostRuns": [], "widestUse": []}}, "maturity": {"active": 0, "levels": [], "movedUp": 0, "resultsMix": {"reviewed": 0, "both": 0, "created": 0}}}}"#;
+    d.apply_admin_outcomes_data_native(quiet)
+        .expect("the quiet views adopt");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let mut texts = node_texts(&nodes);
+    if d.scroll_admin_native(2000.0) {
+        texts.extend(node_texts(&composed(
+            &mut d,
+            &representative_desktop_base(),
+        )));
+    }
+    for expected in [
+        "Nobody was active in the last 26 weeks.",
+        "0 of 2 projects ran a workflow in the last 13 weeks",
+        "No project ran a workflow in the last 13 weeks.",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the quiet views carry '{expected}': {texts:?}"
+        );
+    }
+    for malformed in ["{}", r#"{"views": {"period": {}}}"#, r#"{"views": []}"#] {
+        assert!(
+            d.apply_admin_outcomes_data_native(malformed).is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn every_admin_page_lane_leaves_the_at_rest_frame_untouched() {
+    // Every admin data lane's adopt is a data-layer change: with the admin
+    // surface closed the at-rest frame stays byte-identical, and the scroll
+    // dial is inert off the admin screen.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .unwrap();
+    d.apply_admin_action_requests_data_native(&admin_requests_envelope())
+        .unwrap();
+    d.apply_admin_budgets_data_native(&admin_budgets_envelope())
+        .unwrap();
+    d.apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_parsing_data_native(&admin_parsing_envelope())
+        .unwrap();
+    d.apply_admin_forecast_data_native(&admin_forecast_envelope())
+        .unwrap();
+    d.apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_outcomes_data_native(&admin_outcomes_envelope())
+        .unwrap();
+    assert!(
+        !d.scroll_admin_native(500.0),
+        "the scroll dial is inert off the admin screen"
+    );
+    let after = composed_nodes(&d.compose(base.clone()).expect("compose at rest"));
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays at rest with every admin page adopted"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+    // And a composed admin page is deterministic: two composes of the same
+    // state are byte-identical.
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_USAGE);
+    let first = d.compose(representative_desktop_base()).unwrap();
+    let second = d.compose(representative_desktop_base()).unwrap();
+    assert_eq!(
+        first, second,
+        "the at-rest composed page is byte-identical across composes"
+    );
+}
+
+// The admin chrome (#460's outlined-circle interim): React's AdminSidebar
+// rows carry their Phosphor icons (h-4 w-4 at the size=sm button's px-1.5,
+// the label gap-1.5 after); the SurfaceSidebarHeader's back is CaretLeft;
+// the Analytics collapsible trails CaretDown/CaretRight (h-3 w-3, right-2
+// p-1); the requests banner's BellIcon (text-primary) rides its primary
+// well and the dismiss is XIcon (size-3.5); the setup steps' states are
+// CheckCircle (fill, success) / CircleDashed (muted) / WarningCircle
+// (warning); the settings rail's SecondaryNav icons (Gear, Lock, Globe,
+// FileText, Cpu); the developer empty card's KeyIcon; the active-users
+// card's QuestionIcon. The glyphs ride the shell's own admin ink — muted
+// rows, the primary ink on the active row (the stand-ins' rule).
+
+// ── The Phosphor icon lane: the shell chrome's remaining stand-ins ──────────
+// The icon lane (#447) is the project-wide glyph source: React's own
+// Phosphor sources (@phosphor-icons/core 2.1.1, regular weight unless React
+// passes a weight) captured as vector assets with the ink baked per use.
+// These slices swap the chrome's documented stand-ins — label-only
+// interims, outlined circles, text glyphs — for the real glyph nodes at
+// React's geometry. Every painted icon id must be declared: the boot only
+// registers declared ids, and an undeclared one drops from the wire.
+
+fn icon_nodes<'a>(nodes: &'a [Value], id: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == id)
+        .collect()
+}
+fn icon_node_of<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == id)
+        .unwrap_or_else(|| panic!("the {id} glyph paints"))
+}
+fn text_node_of<'a>(nodes: &'a [Value], text: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == text)
+        .unwrap_or_else(|| panic!("the {text:?} text paints"))
+}
+fn assert_icons_declared(d: &AppInteractions, nodes: &[Value]) {
+    let declared = d.overlay_image_ids();
+    for node in nodes.iter().filter(|n| n["type"] == "image") {
+        let id = node["image_id"].as_str().unwrap_or("");
+        if id.starts_with("icon-") {
+            assert!(
+                declared.contains(&id.to_string()),
+                "{id} paints but the boot never registers it: {declared:?}"
+            );
+        }
+    }
+}
+fn num(node: &Value, key: &str) -> f64 {
+    node[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{key} on {node}"))
+}
+
+const ADMIN_NAV_GLYPHS: &[(&str, &str)] = &[
+    ("Overview", "squares-four"),
+    ("Settings", "gear"),
+    ("Members", "users"),
+    ("Requests", "bell"),
+    ("Integrations", "hard-drive"),
+    ("MCPs", "plugs-connected"),
+    ("Implementation", "clipboard-text"),
+    ("Developer", "code"),
+    ("Usage", "chart-line"),
+    ("Forecast", "trend-up"),
+    ("Analytics", "chart-bar"),
+    ("Projects", "stack"),
+    ("Workflows", "bezier-curve"),
+    ("Parsing", "book-open"),
+    ("Audit Logs", "notebook"),
+    ("Billing", "credit-card"),
+    ("Budgets", "wallet"),
+];
+
+fn admin_nav_label<'a>(nodes: &'a [Value], label: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text" && n["text"] == label && num(n, "x") > 280.0 && num(n, "x") < 512.0
+        })
+        .unwrap_or_else(|| panic!("the {label} nav row paints"))
+}
+
+fn open_admin_overview(d: &mut AppInteractions) {
+    register_test_font(d);
+    tap_menu_option(d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+}
+
+#[test]
+fn the_admin_nav_rows_paint_reacts_phosphor_glyphs() {
+    let mut d = desktop();
+    open_admin_overview(&mut d);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    for (label, glyph) in ADMIN_NAV_GLYPHS {
+        let ink = if *label == "Overview" {
+            "primary"
+        } else {
+            "muted"
+        };
+        let id = format!("icon-{glyph}-{ink}");
+        let text = admin_nav_label(&nodes, label);
+        let icon = icon_nodes(&nodes, &id)
+            .into_iter()
+            .find(|n| num(n, "y") == num(text, "y"))
+            .unwrap_or_else(|| panic!("{label} carries {id} on its row"));
+        assert_eq!(
+            num(icon, "x") + 22.0,
+            num(text, "x"),
+            "{label}: React's px-1.5 glyph, the label gap-1.5 after"
+        );
+        assert_eq!(num(icon, "width"), 16.0);
+    }
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "circle" && num(n, "cx") < 512.0 && n["radius"] == 6.0),
+        "the outlined-circle interim leaves the nav"
+    );
+    assert_icons_declared(&d, &nodes);
+
+    // The gated Outcomes sub-item carries React's TargetIcon.
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let text = admin_nav_label(&nodes, "Outcomes");
+    assert!(icon_nodes(&nodes, "icon-target-muted")
+        .into_iter()
+        .any(|n| num(n, "y") == num(text, "y")));
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_admin_chrome_paints_reacts_carets_bell_and_dismiss() {
+    let mut d = desktop();
+    open_admin_overview(&mut d);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    for stand_in in ["<", "v", ">"] {
+        assert!(
+            !texts.iter().any(|t| t == stand_in),
+            "the {stand_in:?} text stand-in leaves"
+        );
+    }
+    let title = text_node_of(&nodes, "Admin settings");
+    let back = icon_node_of(&nodes, "icon-caret-left");
+    assert!(
+        num(back, "x") < num(title, "x"),
+        "the back caret leads the title"
+    );
+    let analytics = admin_nav_label(&nodes, "Analytics");
+    let caret = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "image"
+                && (n["image_id"] == "icon-caret-down-muted"
+                    || n["image_id"] == "icon-caret-right-muted")
+                && num(n, "x") > 470.0
+        })
+        .expect("the Analytics collapsible trails its caret");
+    assert_eq!(num(caret, "width"), 12.0, "React's h-3 w-3");
+    assert!((num(caret, "y") + 6.0 - (num(analytics, "y") + 8.0)).abs() <= 1.0);
+
+    let bell = icon_node_of(&nodes, "icon-bell-primary");
+    let well = nodes
+        .iter()
+        .find(|n| n["type"] == "circle" && n["radius"] == 16.0)
+        .expect("the bell's primary well");
+    assert_eq!(num(bell, "x") + 8.0, num(well, "cx"));
+    assert_eq!(num(bell, "y") + 8.0, num(well, "cy"));
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "circle"
+            && n["radius"] == 5.0
+            && num(n, "cx") == num(well, "cx")),
+        "the glyph dot stand-in leaves"
+    );
+    let dismiss = icon_node_of(&nodes, "icon-x-muted");
+    assert_eq!(num(dismiss, "width"), 14.0, "React's size-3.5");
+    assert_eq!(num(dismiss, "x") + 7.0, 1812.0 + 12.0);
+    assert_eq!(num(dismiss, "y") + 7.0, 58.0 + 14.0);
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_admin_setup_steps_paint_reacts_state_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let envelope = admin_overview_envelope().replace(
+        r#""actions": []}
+      ],"#,
+        r#""actions": []},
+        {"id": "sso", "title": "Configure SSO", "description": "Require sign-in through your IdP.", "guideHref": null, "status": {"done": null, "summary": null, "proof": []}, "actions": []}
+      ],"#,
+    );
+    d.apply_admin_overview_data_native(&envelope)
+        .expect("the overview adopts");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    for (title, glyph) in [
+        ("Connect Slack", "icon-circle-dashed-muted"),
+        ("Invite your team", "icon-check-circle-fill-success"),
+        ("Configure SSO", "icon-warning-circle-warning"),
+    ] {
+        let text = text_node_of(&nodes, title);
+        let icon = icon_nodes(&nodes, glyph)
+            .into_iter()
+            .find(|n| num(n, "y") == num(text, "y"))
+            .unwrap_or_else(|| panic!("{title} leads with {glyph}"));
+        assert_eq!(num(icon, "x"), num(text, "x") - 28.0);
+        assert_eq!(num(icon, "width"), 16.0, "React's size-4");
+    }
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_admin_settings_tabs_and_developer_key_paint_reacts_glyphs() {
+    let mut d = desktop();
+    open_admin_overview(&mut d);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let users = text_node_of(&nodes, "Active users");
+    let question = icon_node_of(&nodes, "icon-question-muted");
+    assert!(
+        num(question, "x") > num(users, "x"),
+        "the help glyph trails the title"
+    );
+    assert!(!node_texts(&nodes).iter().any(|t| t == "?"));
+
+    assert_eq!(d.tap(380.0, 134.0).last_action(), "admin-nav:settings");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    for (label, id) in [
+        ("General", "icon-gear-primary"),
+        ("Privacy & Auth", "icon-lock-muted"),
+        ("Deployment", "icon-globe-muted"),
+        ("Indexing", "icon-file-text-muted"),
+        ("Models", "icon-cpu-muted"),
+    ] {
+        let text = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == label && num(n, "x") < 840.0)
+            .unwrap_or_else(|| panic!("the {label} tab paints"));
+        let icon = icon_nodes(&nodes, id)
+            .into_iter()
+            .find(|n| num(n, "y") == num(text, "y"))
+            .unwrap_or_else(|| panic!("{label} carries {id}"));
+        assert_eq!(num(icon, "x"), 596.0 + 16.0, "the SecondaryNav row's px-4");
+        assert_eq!(num(text, "x"), num(icon, "x") + 24.0, "gap-2");
+    }
+    assert_icons_declared(&d, &nodes);
+
+    assert_eq!(d.tap(380.0, 358.0).last_action(), "admin-nav:developer");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let key = icon_node_of(&nodes, "icon-key-muted");
+    assert_eq!(
+        (num(key, "x"), num(key, "y")),
+        (1208.0, 308.0),
+        "centered in the size-9 well"
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+/// The admin data lanes' proof driver (env-gated so CI stays a no-op): each
+/// lane's page composes with its scanned envelope adopted into scene JSON
+/// under ADMIN_LANES_PROOF_DIR — the PR's side-by-sides' render half. The
+/// long pages also compose scrolled to their lower blocks. With
+/// ADMIN_LANES_PROOF_FONT set (a local Switzer-Regular.ttf), the layout
+/// measures with the font the render draws; never committed.
+#[test]
+fn dump_admin_data_lane_proof_scenes() {
+    let Ok(out_dir) = std::env::var("ADMIN_LANES_PROOF_DIR") else {
+        return;
+    };
+    let mut d = desktop();
+    match std::env::var("ADMIN_LANES_PROOF_FONT") {
+        Ok(path) => d
+            .set_font_bytes(
+                "Switzer-Regular.ttf".to_string(),
+                std::fs::read(path).expect("the proof font reads"),
+            )
+            .expect("the proof font registers"),
+        Err(_) => register_test_font(&mut d),
+    }
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope().replace(
+        r#""enabledGates": []"#,
+        r#""enabledGates": ["admin_outcomes_panel"]"#,
+    ))
+    .expect("the overview adopts");
+    d.apply_admin_members_data_native(&admin_members_envelope())
+        .unwrap();
+    d.apply_admin_action_requests_data_native(&admin_requests_envelope())
+        .unwrap();
+    d.apply_admin_budgets_data_native(&admin_budgets_envelope())
+        .unwrap();
+    d.apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_parsing_data_native(&admin_parsing_envelope())
+        .unwrap();
+    d.apply_admin_forecast_data_native(&admin_forecast_envelope())
+        .unwrap();
+    d.apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS)
+        .unwrap();
+    d.apply_admin_outcomes_data_native(&admin_outcomes_envelope())
+        .unwrap();
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    // The gate shifts the Insights rows: the Outcomes sub-row takes the
+    // Analytics group's first slot, so the later rows ride one pitch down.
+    for (name, row_y, scroll) in [
+        ("admin-members", ADMIN_ROW_MEMBERS, None),
+        ("admin-action-requests", ADMIN_ROW_REQUESTS, None),
+        ("admin-implementation", ADMIN_ROW_IMPLEMENTATION, None),
+        (
+            "admin-implementation-scrolled",
+            ADMIN_ROW_IMPLEMENTATION,
+            Some(900.0),
+        ),
+        ("admin-usage", ADMIN_ROW_USAGE, None),
+        ("admin-usage-scrolled", ADMIN_ROW_USAGE, Some(900.0)),
+        ("admin-forecast", ADMIN_ROW_FORECAST, None),
+        ("admin-analytics", ADMIN_ROW_ANALYTICS, None),
+        ("admin-analytics-scrolled", ADMIN_ROW_ANALYTICS, Some(800.0)),
+        ("admin-analytics-outcomes", ADMIN_ROW_OUTCOMES, None),
+        ("admin-analytics-projects", ADMIN_ROW_PROJECTS + 30.0, None),
+        (
+            "admin-analytics-workflows",
+            ADMIN_ROW_WORKFLOWS + 30.0,
+            None,
+        ),
+        ("admin-analytics-parsing", ADMIN_ROW_PARSING + 30.0, None),
+        ("admin-budgets", ADMIN_ROW_BUDGETS + 30.0, None),
+    ] {
+        open_admin_page(&mut d, row_y);
+        if let Some(dy) = scroll {
+            d.scroll_admin_native(dy);
+        }
+        write_scene(&mut d, name);
+    }
+    // The requests card's History tab.
+    open_admin_page(&mut d, ADMIN_ROW_REQUESTS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let history = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "History")
+        .expect("the History trigger paints")
+        .clone();
+    d.tap(
+        history["x"].as_f64().unwrap() + 8.0,
+        history["y"].as_f64().unwrap() + 8.0,
+    );
+    write_scene(&mut d, "admin-action-requests-history");
+}
+
 // ── 3D viewer parity (PG-05): the model pane's data layer ───────────────────
 // React mounts a 3D viewer for a model file's page (the drive file explorer's
 // model branch: kind file + mimeInfo.isModel + a latestFileVersionId). The

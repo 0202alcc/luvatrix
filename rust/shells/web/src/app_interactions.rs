@@ -46,6 +46,8 @@ use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneDocument, SceneN
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
 
+mod admin_pages;
+
 /// Overlay nodes sit above the base art (the real frames' z stays ~<= 101).
 const Z_OVERLAY: i64 = 9000;
 /// Round 13: the delete dialog's z band — above every menu card (the
@@ -2978,6 +2980,9 @@ pub struct AppInteractions {
     admin_selected_step: Option<String>,
     /// The Analytics group's collapsible state (React's defaultOpen).
     admin_analytics_open: bool,
+    /// The MeasuredSuspense pages' scanned page data (the admin data
+    /// lanes); each page paints React's skeleton until its scan lands.
+    admin_pages: admin_pages::AdminPagesData,
     // ── Settings parity: the /settings pages (LPM-14; React is the spec) ────
     /// The screen flag: the settings area owns the main column the way the
     /// workflows surface does (Home and a new session return to the chat
@@ -9104,6 +9109,138 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: the wheel's scroll over a scanned admin page
+    /// (React's document scroll; the /dev page's lane): clamped at the
+    /// body's bottom and the top; true when the offset changed (the glue
+    /// re-presents only then).
+    pub fn scroll_admin(&mut self, dy: f64) -> bool {
+        self.scroll_admin_core(dy)
+    }
+
+    /// Admin data lanes: adopt /admin/members' server-rendered page data
+    /// (the bridge's getAdminMembersPageData() output — the SeatsPanel's
+    /// and the MembersManagementCard's props). Returns the listed rows; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_members_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_members_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/action-requests' server-rendered
+    /// page data (getAdminActionRequestsPageData() — the
+    /// ActionRequestsManagementCard's props). Returns the request count; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_action_requests_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_action_requests_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/budgets' server-rendered page data
+    /// (getAdminBudgetsPageData() — the BudgetPoolsPanel's overview, the
+    /// pending top-ups, the project pools). Returns the project rows; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_budgets_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_budgets_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/workflows' server-rendered page data
+    /// (getAdminWorkflowsPageData() — the stats band's counts and the
+    /// WorkflowsAdminCard's props). The last-run distances compute at
+    /// `now_ms`. Returns the row count; a malformed envelope adopts
+    /// nothing and errors.
+    pub fn apply_admin_workflows_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_admin_workflows_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/projects' server-rendered page data
+    /// (getAdminProjectsPageData() — the ProjectsAnalyticsCard's props).
+    /// The last-used distances compute at `now_ms`. Returns the row count;
+    /// a malformed envelope adopts nothing and errors.
+    pub fn apply_admin_projects_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_admin_projects_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/analytics' server-rendered page data
+    /// (getAdminAnalyticsPageData() — AnalyticsPageClient's props and the
+    /// UsageLeaderboard's users). The heatmap's year rides `now_ms`.
+    /// Returns the active-users days with activity; a malformed envelope
+    /// adopts nothing and errors.
+    pub fn apply_admin_analytics_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_admin_analytics_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/usage's server-rendered page data
+    /// (getAdminUsagePageData() — the summary, range, daily chart,
+    /// by-user, and events props). The range's quick-select rides
+    /// `now_ms`. Returns the event rows; a malformed envelope adopts
+    /// nothing and errors.
+    pub fn apply_admin_usage_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_admin_usage_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/parsing's server-rendered page data
+    /// (getAdminParsingPageData() — the period filter's props and the
+    /// Parse Spend Events rows + pager). Returns the event rows; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_parsing_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_parsing_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/forecast's server-rendered page data
+    /// (getAdminForecastPageData() — ForecastUsageDistribution's
+    /// distribution + fitted props). Returns the monthly samples; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_forecast_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_forecast_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/implementation's server-rendered
+    /// page data (getAdminImplementationPageData() — the empty state's
+    /// props, or the target/health cards, the template banner, the rollout
+    /// calendar, and the overview cards). The empty state's date defaults
+    /// ride `now_ms`. Returns the attention rows; a malformed envelope
+    /// adopts nothing and errors.
+    pub fn apply_admin_implementation_data(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_admin_implementation_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Admin data lanes: adopt /admin/analytics/outcomes' server-rendered
+    /// page data (getAdminOutcomesPageData() — OutcomesPanel's `views`
+    /// prop and the explorer's headline tabs). Returns the project rows; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_outcomes_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_outcomes_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10550,6 +10687,7 @@ impl AppInteractions {
             admin_banner_dismissed: false,
             admin_selected_step: None,
             admin_analytics_open: true,
+            admin_pages: admin_pages::AdminPagesData::default(),
             pdf_thumbs_open: false,
             pdf_thumbs_width: PDF_THUMBS_W,
             pdf_fullscreen: false,
@@ -11067,6 +11205,90 @@ impl AppInteractions {
     /// (the wasm surface's fail-closed twin).
     pub fn apply_admin_overview_data_native(&mut self, admin_json: &str) -> Result<u32, String> {
         self.apply_admin_overview_data_core(admin_json)
+    }
+
+    /// Admin data lanes: the members page's native adopt (the wasm dial's
+    /// fail-closed twin).
+    pub fn apply_admin_members_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_members_data_core(page_json)
+    }
+
+    /// Admin data lanes: the page scroll's native twin.
+    pub fn scroll_admin_native(&mut self, dy: f64) -> bool {
+        self.scroll_admin_core(dy)
+    }
+
+    /// Admin data lanes: the requests page's native adopt.
+    pub fn apply_admin_action_requests_data_native(
+        &mut self,
+        page_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_admin_action_requests_data_core(page_json)
+    }
+
+    /// Admin data lanes: the budgets page's native adopt.
+    pub fn apply_admin_budgets_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_budgets_data_core(page_json)
+    }
+
+    /// Admin data lanes: the workflows page's native adopt.
+    pub fn apply_admin_workflows_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_admin_workflows_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the projects page's native adopt.
+    pub fn apply_admin_projects_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_admin_projects_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the analytics page's native adopt.
+    pub fn apply_admin_analytics_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_admin_analytics_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the usage page's native adopt.
+    pub fn apply_admin_usage_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_admin_usage_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the parsing page's native adopt.
+    pub fn apply_admin_parsing_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_parsing_data_core(page_json)
+    }
+
+    /// Admin data lanes: the forecast page's native adopt.
+    pub fn apply_admin_forecast_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_forecast_data_core(page_json)
+    }
+
+    /// Admin data lanes: the implementation page's native adopt.
+    pub fn apply_admin_implementation_data_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_admin_implementation_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the outcomes page's native adopt.
+    pub fn apply_admin_outcomes_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_outcomes_data_core(page_json)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -17772,6 +17994,7 @@ impl AppInteractions {
         // the admin seam (React leaves the gate routes for /admin).
         self.misc_screen = None;
         self.admin_nav = Some("overview".to_string());
+        self.admin_pages.reset_page_state();
         self.admin_banner_dismissed = false;
         self.admin_selected_step = None;
         // The destinations are exclusive (React navigates away): opening
@@ -35007,8 +35230,8 @@ fn single_download_target(selected: &[String], rows: &[SearchHit]) -> Option<Str
 // React-derived (the compiled Figma snapshot carries no admin frame — the
 // call is documented per screen in the PR body): the admin Sidebar's band,
 // the Overview page's cards, and the tap geometry they publish. The icons'
-// glyphs ride the #447 icon lane; the icon slots paint as outlined circles
-// (the interim labeled-controls rule). The chart's line/area marks ride the
+// glyphs ride the icon lane (React's Phosphor sources, in the shell's admin
+// ink: muted rows, primary on the active row). The chart's line/area marks ride the
 // same interim: the scene carries no path nodes, so the series paints as
 // point markers connected by dotted segments.
 
@@ -35024,7 +35247,6 @@ type AdminUsersTotals = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
 struct AdminNavRow {
     label: &'static str,
     slug: &'static str,
-    sub: bool,
     caret: bool,
     rect: (f64, f64, f64, f64),
 }
@@ -35194,7 +35416,6 @@ impl AppInteractions {
                 nav_rows.push(AdminNavRow {
                     label: row_label,
                     slug,
-                    sub,
                     caret,
                     rect: (row_x, y, row_w, ADMIN_NAV_ROW_PITCH - 2.0),
                 });
@@ -35460,14 +35681,10 @@ impl AppInteractions {
             z_index: z(1),
         });
         // ── the SurfaceSidebarHeader: the back caret + the surface title ──
-        nodes.push(text_node(
-            "<",
-            ADMIN_NAV_X + 4.0,
-            ADMIN_HEADER_Y,
-            14.0,
-            COLOR_TEXT,
+        nodes.push(icon_node(
+            "icon-caret-left",
+            (ADMIN_NAV_X + 6.0, ADMIN_HEADER_Y + 2.0, 16.0, 16.0),
             z(2),
-            None,
         ));
         nodes.push(text_node(
             "Admin settings",
@@ -35515,21 +35732,20 @@ impl AppInteractions {
                     z(2),
                 ));
             }
-            // The icon slot: the outlined-circle interim (the icon lane's;
-            // the sub-items' icons read smaller, React's h-3.5 vs h-4).
-            nodes.push(SceneNode::Circle {
-                cx: row.rect.0 + 8.0,
-                cy: row.rect.1 + row.rect.3 / 2.0,
-                radius: if row.sub { 5.0 } else { 6.0 },
-                fill_rgba: Rgba::TRANSPARENT,
-                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
-                stroke_width: 1.5,
-                stroke_align: StrokeAlign::Inside,
-                z_index: z(3),
-            });
+            // The row's icon (React's h-4 w-4 at the size=sm button's
+            // px-1.5; sub-items too — the menu button's [&>svg]:size-4
+            // wins), the label gap-1.5 after it.
+            if let Some(glyph) = admin_nav_glyph(row.label) {
+                let ink = if active { "primary" } else { "muted" };
+                nodes.push(icon_node(
+                    &format!("icon-{glyph}-{ink}"),
+                    (row.rect.0 + 6.0, row.rect.1, 16.0, row.rect.3),
+                    z(3),
+                ));
+            }
             nodes.push(text_node(
                 row.label,
-                row.rect.0 + 24.0,
+                row.rect.0 + 28.0,
                 row.rect.1 + 6.0,
                 13.0,
                 if active { COLOR_TEXT } else { COLOR_MUTED },
@@ -35537,53 +35753,42 @@ impl AppInteractions {
                 None,
             ));
             if row.caret {
-                // The collapsible's caret (React's CaretDown/CaretRight).
-                let glyph = if self.admin_analytics_open { "v" } else { ">" };
-                nodes.push(text_node(
-                    glyph,
-                    ADMIN_NAV_RIGHT - 18.0,
-                    row.rect.1 + 7.0,
-                    11.0,
-                    COLOR_MUTED,
-                    z(3),
-                    None,
-                ));
+                // The collapsible's caret (React's h-3 w-3 CaretDown /
+                // CaretRight at right-2 p-1).
+                let glyph = if self.admin_analytics_open {
+                    "icon-caret-down-muted"
+                } else {
+                    "icon-caret-right-muted"
+                };
+                nodes.push(SceneNode::Image {
+                    image_id: glyph.to_string(),
+                    x: ADMIN_NAV_RIGHT - 24.0,
+                    y: row.rect.1 + row.rect.3 / 2.0 - 6.0,
+                    width: 12.0,
+                    height: 12.0,
+                    z_index: z(3),
+                });
             }
         }
         // ── the active page's body ──
+        self.admin_pages.begin_frame();
         let body = match self.admin_nav.as_deref().unwrap_or("overview") {
             "overview" => self.admin_overview_body(),
             "settings" => self.admin_settings_body(),
-            "members" => {
-                Self::admin_titled_page_body("Members", None, Self::admin_members_skeleton_body())
-            }
-            "budgets" => Self::admin_titled_page_body(
-                "AI usage budgets",
-                None,
-                Self::admin_members_skeleton_body(),
-            ),
-            "action-requests" => Self::admin_titled_page_body(
-                "Requests",
-                None,
-                Self::admin_workflows_table_skeleton_body(0.0),
-            ),
+            "members" => self.admin_members_body(),
+            "budgets" => self.admin_budgets_body(),
+            "action-requests" => self.admin_requests_body(),
             "integrations" => Self::admin_integrations_empty_body(),
             "mcp" => Self::admin_mcp_empty_body(),
-            "implementation" => Self::admin_implementation_fallback_body(),
+            "implementation" => self.admin_implementation_page_body(),
             "developer" => Self::admin_developer_empty_body(),
-            "usage" => Self::admin_titled_page_body("Usage", None, Self::admin_usage_skeleton_body()),
-            "forecast" => Self::admin_titled_page_body(
-                "Forecast",
-                Some(
-                    "See how AI spend is distributed across users, measured per active user-week and user-month.",
-                ),
-                Self::admin_usage_skeleton_body(),
-            ),
-            "analytics" => Self::admin_analytics_skeleton_body(),
-            "analytics/outcomes" => Self::admin_outcomes_skeleton_body(),
-            "projects" => Self::admin_projects_skeleton_body(),
-            "workflows" => Self::admin_workflows_skeleton_body(),
-            "parsing" => Self::admin_parsing_body(),
+            "usage" => self.admin_usage_page_body(),
+            "forecast" => self.admin_forecast_page_body(),
+            "analytics" => self.admin_analytics_page_body(),
+            "analytics/outcomes" => self.admin_outcomes_page_body(),
+            "projects" => self.admin_projects_page_body(),
+            "workflows" => self.admin_workflows_page_body(),
+            "parsing" => self.admin_parsing_page_body(),
             "audit-logs" => Self::admin_audit_logs_empty_body(),
             "billing" => Self::admin_billing_skeleton_body(),
             other => {
@@ -35591,6 +35796,7 @@ impl AppInteractions {
                 Vec::new()
             }
         };
+        let body = self.admin_scrolled_body(body);
         nodes.extend(body);
         nodes
     }
@@ -35630,7 +35836,8 @@ impl AppInteractions {
                 1.0,
                 z(2),
             ));
-            // The bell's stand-in: the light primary circle + the glyph dot.
+            // React's bell: the rounded-full primary/10 p-2 well and the
+            // size-4 text-primary BellIcon.
             nodes.push(SceneNode::Circle {
                 cx: bx + 32.0,
                 cy: by + bh / 2.0,
@@ -35641,16 +35848,11 @@ impl AppInteractions {
                 stroke_align: StrokeAlign::Inside,
                 z_index: z(3),
             });
-            nodes.push(SceneNode::Circle {
-                cx: bx + 32.0,
-                cy: by + bh / 2.0,
-                radius: 5.0,
-                fill_rgba: COLOR_PRIMARY,
-                stroke_rgba: Rgba::TRANSPARENT,
-                stroke_width: 0.0,
-                stroke_align: StrokeAlign::Inside,
-                z_index: z(4),
-            });
+            nodes.push(icon_node(
+                "icon-bell-primary",
+                (bx + 24.0, by, 16.0, bh),
+                z(4),
+            ));
             let count = data.banner_count.unwrap_or(0);
             let label = if count == 1 {
                 "1 pending request awaiting review".to_string()
@@ -35697,19 +35899,16 @@ impl AppInteractions {
                 z(4),
                 None,
             ));
-            // The dismiss X: the two strokes' stand-in.
+            // The dismiss: React's size-3.5 XIcon centered in its button.
             let (dx, dy, dw, dh) = ADMIN_BANNER_DISMISS;
-            let cx = dx + dw / 2.0;
-            let cy = dy + dh / 2.0;
-            nodes.push(SceneNode::Rect {
-                x: cx - 5.0,
-                y: cy - 0.75,
-                width: 10.0,
-                height: 1.5,
-                color_rgba: COLOR_MUTED,
+            nodes.push(SceneNode::Image {
+                image_id: "icon-x-muted".to_string(),
+                x: dx + dw / 2.0 - 7.0,
+                y: dy + dh / 2.0 - 7.0,
+                width: 14.0,
+                height: 14.0,
                 z_index: z(4),
             });
-            let _ = (cx, cy, dx, dy, dw, dh);
         }
         // The PageTitle.
         nodes.push(text_node(
@@ -35771,23 +35970,19 @@ impl AppInteractions {
             ));
             for (step_row, step) in layout.steps.iter().zip(data.steps.iter()) {
                 let (_, ry, _, _rh) = step_row.row;
-                // The state icon's stand-in: filled (done) / outlined
-                // (todo) / warning (unknown) circle.
-                let (fill, stroke) = match step.done {
-                    Some(true) => (COLOR_RING, Rgba::TRANSPARENT),
-                    Some(false) => (Rgba::TRANSPARENT, COLOR_MUTED),
-                    None => (Rgba::TRANSPARENT, ADMIN_COLOR_WARNING),
+                // The state icon (React's size-4): CheckCircle (fill,
+                // success) when done, the muted CircleDashed to do, the
+                // warning WarningCircle when the check is unknown.
+                let glyph = match step.done {
+                    Some(true) => "icon-check-circle-fill-success",
+                    Some(false) => "icon-circle-dashed-muted",
+                    None => "icon-warning-circle-warning",
                 };
-                nodes.push(SceneNode::Circle {
-                    cx: ADMIN_CONTENT_X + 8.0,
-                    cy: ry + 14.0,
-                    radius: 7.0,
-                    fill_rgba: fill,
-                    stroke_rgba: stroke,
-                    stroke_width: 1.5,
-                    stroke_align: StrokeAlign::Inside,
-                    z_index: z(3),
-                });
+                nodes.push(icon_node(
+                    glyph,
+                    (ADMIN_CONTENT_X, ry + 6.0, 16.0, 16.0),
+                    z(3),
+                ));
                 nodes.push(text_node(
                     &step.title,
                     ADMIN_CONTENT_X + 28.0,
@@ -35978,14 +36173,16 @@ impl AppInteractions {
             z(3),
             None,
         ));
-        nodes.push(text_node(
-            "?",
-            gx + ADMIN_CARD_INSET + 110.0,
-            gy + ADMIN_CARD_INSET + 2.0,
-            13.0,
-            COLOR_MUTED,
+        // React's size-4 muted QuestionIcon after the title.
+        nodes.push(icon_node(
+            "icon-question-muted",
+            (
+                gx + ADMIN_CARD_INSET + 110.0,
+                gy + ADMIN_CARD_INSET + 4.0,
+                16.0,
+                16.0,
+            ),
             z(3),
-            None,
         ));
         if let Some((period, _, _, _)) = data
             .users_totals
@@ -36174,20 +36371,17 @@ impl AppInteractions {
                     z(2),
                 ));
             }
-            // The icon slot (the interim outlined-circle rule).
-            nodes.push(SceneNode::Circle {
-                cx: tx + 16.0,
-                cy: ty + th / 2.0,
-                radius: 7.0,
-                fill_rgba: Rgba::TRANSPARENT,
-                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
-                stroke_width: 1.5,
-                stroke_align: StrokeAlign::Inside,
-                z_index: z(3),
-            });
+            // The SecondaryNav row's icon (size-4 at px-4), the label
+            // gap-2 after it.
+            let ink = if active { "primary" } else { "muted" };
+            nodes.push(icon_node(
+                &format!("icon-{}-{ink}", admin_settings_tab_glyph(tab)),
+                (tx + 16.0, ty, 16.0, th),
+                z(3),
+            ));
             nodes.push(text_node(
                 admin_settings_tab_label(tab),
-                tx + 32.0,
+                tx + 40.0,
                 ty + 6.0,
                 13.0,
                 if active { COLOR_TEXT } else { COLOR_MUTED },
@@ -36940,7 +37134,8 @@ impl AppInteractions {
             ));
         }
         // The Active tab's dashed empty card (the dashed border's
-        // stand-in: the plain border; the key icon's interim circle).
+        // stand-in: the plain border) with React's size-9 bg-muted well
+        // and its size-4 muted KeyIcon.
         nodes.push(rounded(
             596.0,
             276.0,
@@ -36962,6 +37157,11 @@ impl AppInteractions {
             stroke_align: StrokeAlign::Inside,
             z_index: z(3),
         });
+        nodes.push(icon_node(
+            "icon-key-muted",
+            (1208.0, 308.0, 16.0, 16.0),
+            z(4),
+        ));
         nodes.push(text_node(
             "No active keys.",
             1171.0,
@@ -37009,8 +37209,10 @@ impl AppInteractions {
                     return Some(self.outcome(1));
                 }
                 // The row navigates its page (React's router.push); a
-                // fresh page URL carries no settings ?tab.
+                // fresh page URL carries no settings ?tab, and the page
+                // remounts with its local view state at the defaults.
                 self.admin_settings_tab = None;
+                self.admin_pages.reset_page_state();
                 self.admin_nav = Some(row.slug.to_string());
                 self.last_action = format!("admin-nav:{}", row.slug);
                 return Some(self.outcome(1));
@@ -37028,6 +37230,9 @@ impl AppInteractions {
             }
             return None;
         }
+        if let Some(outcome) = self.dispatch_admin_page_tap(&nav, x, y) {
+            return Some(outcome);
+        }
         if nav != "overview" {
             return None;
         }
@@ -37037,6 +37242,7 @@ impl AppInteractions {
                 let (rx, ry, rw, rh) = ADMIN_BANNER_REVIEW;
                 if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
                     self.admin_settings_tab = None;
+                    self.admin_pages.reset_page_state();
                     self.admin_nav = Some("action-requests".to_string());
                     self.last_action = "admin-nav:action-requests".to_string();
                     return Some(self.outcome(1));
@@ -37113,8 +37319,6 @@ impl AppInteractions {
         None
     }
 }
-
-const ADMIN_COLOR_WARNING: Rgba = Rgba(176, 128, 32, 255);
 
 // ── Global-search parity: the /search page's paint ──────────────────────────
 impl AppInteractions {
@@ -41322,7 +41526,103 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-headset",
     "icon-question",
     "icon-user-minus",
+    // The admin chrome: the AdminSidebar rows (muted, the active row in
+    // the primary ink), the Analytics caret, the banner's bell and
+    // dismiss, the setup steps' states, the settings rail, the developer
+    // empty card's key.
+    "icon-squares-four-muted",
+    "icon-squares-four-primary",
+    "icon-gear-muted",
+    "icon-gear-primary",
+    "icon-users-muted",
+    "icon-users-primary",
+    "icon-bell-muted",
+    "icon-bell-primary",
+    "icon-hard-drive-muted",
+    "icon-hard-drive-primary",
+    "icon-plugs-connected-muted",
+    "icon-plugs-connected-primary",
+    "icon-clipboard-text-muted",
+    "icon-clipboard-text-primary",
+    "icon-code-muted",
+    "icon-code-primary",
+    "icon-chart-line-muted",
+    "icon-chart-line-primary",
+    "icon-trend-up-muted",
+    "icon-trend-up-primary",
+    "icon-chart-bar-muted",
+    "icon-chart-bar-primary",
+    "icon-target-muted",
+    "icon-target-primary",
+    "icon-stack-muted",
+    "icon-bezier-curve-muted",
+    "icon-bezier-curve-primary",
+    "icon-book-open-muted",
+    "icon-book-open-primary",
+    "icon-notebook-muted",
+    "icon-notebook-primary",
+    "icon-credit-card-muted",
+    "icon-credit-card-primary",
+    "icon-wallet-muted",
+    "icon-wallet-primary",
+    "icon-caret-down-muted",
+    "icon-x-muted",
+    "icon-circle-dashed-muted",
+    "icon-warning-circle-warning",
+    "icon-lock-muted",
+    "icon-globe-muted",
+    "icon-globe-primary",
+    "icon-file-text-muted",
+    "icon-file-text-primary",
+    "icon-cpu-muted",
+    "icon-cpu-primary",
+    "icon-key-muted",
+    // Declared on the icon lane by its earlier slices (onboarding, share,
+    // search), which this branch does not carry: the setup step's done
+    // state, the Analytics caret's closed state, the active-users help,
+    // and the Privacy & Auth tab's active ink.
+    "icon-check-circle-fill-success",
+    "icon-caret-right-muted",
+    "icon-question-muted",
+    "icon-lock-primary",
 ];
+
+/// The AdminSidebar row's Phosphor icon (React's admin-sidebar-client
+/// nav items), by the row's label.
+fn admin_nav_glyph(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "Overview" => "squares-four",
+        "Settings" => "gear",
+        "Members" => "users",
+        "Requests" => "bell",
+        "Integrations" => "hard-drive",
+        "MCPs" => "plugs-connected",
+        "Implementation" => "clipboard-text",
+        "Developer" => "code",
+        "Usage" => "chart-line",
+        "Forecast" => "trend-up",
+        "Analytics" => "chart-bar",
+        "Outcomes" => "target",
+        "Projects" => "stack",
+        "Workflows" => "bezier-curve",
+        "Parsing" => "book-open",
+        "Audit Logs" => "notebook",
+        "Billing" => "credit-card",
+        "Budgets" => "wallet",
+        _ => return None,
+    })
+}
+
+/// The admin settings rail's SecondaryNav icon (React's adminSettingsTabs).
+fn admin_settings_tab_glyph(tab: &str) -> &'static str {
+    match tab {
+        "privacy-auth" => "lock",
+        "deployment" => "globe",
+        "parsing" => "file-text",
+        "models" => "cpu",
+        _ => "gear",
+    }
+}
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
 // from React and says so). The trigger sits beside the search input (the
