@@ -30,6 +30,7 @@
 //! tests exercise them.
 
 pub mod app_interactions;
+pub mod dxf;
 pub mod shell;
 
 #[cfg(target_arch = "wasm32")]

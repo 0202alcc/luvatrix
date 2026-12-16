@@ -199,6 +199,23 @@ async function main() {
       return entry;
     }
 
+    // The RAW-RGBA sibling of the seam above: for pixels this process
+    // computed itself (the 3D viewer's software raster), decoding them
+    // through the image codec would be a pointless round trip and would
+    // put an encoder between the deterministic raster and the pixels the
+    // scene compares. insert_asset takes RGBA bytes directly, so this
+    // hands them over and registers the id the same way.
+    async function insertRgbaAsset(width, height, bytes, id) {
+      const existing = loadedAssets.get(id);
+      if (existing) {
+        return existing;
+      }
+      await runtime.insert_asset(id, width, height, bytes);
+      const entry = { synthetic: id, width, height };
+      loadedAssets.set(id, entry);
+      return entry;
+    }
+
     const ctx = canvas.getContext("2d");
     async function present(sceneJson) {
       await runtime.present_scene(wirePrep(sceneJson));
@@ -285,6 +302,7 @@ async function main() {
         interactions: app.interactions,
         presentComposed: app.presentComposed,
         insertImageAsset,
+        insertRgbaAsset,
       });
     }
   } catch (error) {
