@@ -194,13 +194,26 @@ export async function fetchImageAssetRgba(url) {
   return decodeImageBytesRgba(bytes);
 }
 
+// <img> sniffs raster formats (PNG/JPEG/WebP) from their magic bytes, but
+// never SVG: an untyped SVG blob fails to decode. SVG markup is typed from
+// its leading bytes; everything else stays untyped for the browser's sniff.
+function svgBlobType(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const head = new TextDecoder()
+    .decode(view.subarray(0, 64))
+    .replace(/^\uFEFF/, "")
+    .trimStart();
+  return head.startsWith("<svg") || head.startsWith("<?xml") ? "image/svg+xml" : "";
+}
+
 // Decode already-fetched image bytes to RGBA (the pdf lane's raster
 // path): Blob → objectURL → Image → canvas readback. The bytes' origin
 // is the CALLER's business — the scene resource fetches above stay
 // same-origin by design, while the pdf lane's rasters arrive cross-origin
 // (presigned urls, loaded the same way the React app loads them).
 export async function decodeImageBytesRgba(bytes) {
-  const blob = new Blob([bytes]);
+  const type = svgBlobType(bytes);
+  const blob = type ? new Blob([bytes], { type }) : new Blob([bytes]);
   const objectUrl = URL.createObjectURL(blob);
   try {
     const image = await new Promise((resolve, reject) => {
