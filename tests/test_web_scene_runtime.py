@@ -2925,54 +2925,25 @@ def test_pointer_wiring_ships_the_drag_model_hooks():
         assert marker in source, f"the shipped glue lacks {marker}"
 
 
-def _wasm_glue_exports() -> list[str]:
-    """The generated wasm-bindgen glue's exported method names the data
-    bridge dials — the seam between the two surfaces."""
-    return [
-        "open_search_screen",
-        "open_search_screen_scoped",
-        "apply_search_page",
-        "apply_search_page_native",
-        "apply_search_suggestions",
-        "apply_search_suggestions_native",
-        "apply_search_integrations",
-        "apply_search_integrations_native",
-        "apply_search_status_envelope",
-        "apply_search_status_envelope_native",
-        "apply_palette_results",
-        "apply_palette_results_native",
-        "palette_fetch_failed",
-        "search_fetch_failed",
-        "refresh_search",
-        "toggle_file_palette",
-        "toggle_search_filter",
-        "toggle_search_bar_filter",
-        "clear_search_filters",
-        "toggle_search_select_all",
-        "execute_search_menu_option",
-        "execute_search_scope_option",
-        "move_search_cursor",
-        "move_search_cursor_native",
-        "move_search_selection",
-        "dismiss_search_suggestions",
-        "cancel_search_capture",
-        "remove_search_selection_ids",
-        "leave_search_screen",
-        "open_search_screen_scoped",
-    ]
+def test_every_bridge_dial_is_a_wasm_export():
+    """The broad seam gate: every method the shipped bridge and glue dial
+    on ``interactions.`` must be exported by the generated wasm glue — the
+    glue exports only ``#[wasm_bindgen]`` impl blocks' methods, so a dial
+    whose implementation sits in a plain impl block throws (swallowed) at
+    runtime and the surface silently never adopts, with every test green
+    (the ladder's Move hand-off wound: begin_session_move and
+    fill_move_session_uploads shipped in a plain block and the
+    delete-flow's move hand-off could never run; the #453 drag trio
+    shipped the same way).
 
+    The gate binds the source's structure with a string/comment-aware
+    brace walk and reads EVERY ``#[wasm_bindgen] impl AppInteractions``
+    block, not just the first: the file carries several such blocks, and
+    a first-block-only walk reports exported dials as missing (the
+    search/palette lanes live in a later block).
 
-def test_bridge_dials_live_in_the_wasm_bindgen_impl():
-    """The seam gate: every method the bridge dials on ``interactions.``
-    must be exported by the generated wasm glue — the glue exports only
-    the ``#[wasm_bindgen]`` impl's methods, so a dial whose implementation
-    sits in a plain impl block throws (swallowed) at runtime and the lane
-    silently never adopts, with every test green (the ladder's Move
-    hand-off wound: begin_session_move and fill_move_session_uploads
-    shipped in a plain block and the delete-flow's move hand-off could
-    never run). The gate binds the source's structure with a
-    string/comment-aware brace walk: each dialed name appears as a
-    ``pub fn`` inside the ``#[wasm_bindgen]`` impl's span."""
+    Kept separate from the CAD lane's scoped gate of the same class so
+    both survive a merge: this one covers the whole dialled surface."""
     src = (
         ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
     ).read_text(encoding="utf-8")
@@ -3043,25 +3014,36 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl():
         return None
 
     marker = "#[wasm_bindgen]\nimpl AppInteractions {"
-    start = src.index(marker) + len(marker)
-    i = start
-    depth = 1
     n = len(src)
-    while i < n and depth > 0:
-        atom = skip_atom(src, i, n)
-        if atom is not None:
-            i = atom
-            continue
-        if src[i] == "{":
-            depth += 1
-        elif src[i] == "}":
-            depth -= 1
-        i += 1
-    span = src[start : i - 1]
+    spans = []
+    cursor = 0
+    while True:
+        at = src.find(marker, cursor)
+        if at < 0:
+            break
+        start = at + len(marker)
+        i = start
+        depth = 1
+        while i < n and depth > 0:
+            atom = skip_atom(src, i, n)
+            if atom is not None:
+                i = atom
+                continue
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+            i += 1
+        spans.append(src[start : i - 1])
+        cursor = i
+    assert spans, "the interactions source carries a #[wasm_bindgen] impl"
+    # Every wasm block contributes exports: the glue exports methods from all
+    # of them, so the dialled surface is the union of their spans.
+    span = "\n".join(spans)
     missing = [name for name in dialed if not re.search(rf"pub fn {name}\(", span)]
     assert not missing, (
         "the bridge dials methods the generated glue never exports "
-        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+        f"(they sit outside every #[wasm_bindgen] impl): {missing}"
     )
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")

@@ -8547,6 +8547,53 @@ impl AppInteractions {
         self.begin_session_move_core(&session_id)
             .map_err(|err| JsValue::from_str(&err))
     }
+
+    /// Pointer down: capture the source under the point (0 when none).
+    pub fn drag_begin(&mut self, x: f64, y: f64) -> u32 {
+        if self.drag.is_some() {
+            return 0;
+        }
+        let Some(source) = self.drag_sources.iter().find(|r| r.contains(x, y)) else {
+            return 0;
+        };
+        self.drag = Some(DragSession {
+            source_id: source.id.clone(),
+            x,
+            y,
+            over_id: None,
+        });
+        1
+    }
+
+    /// Pointer move: track the pointer; report the drop zone under it.
+    /// Returns 1 while over a zone, 0 otherwise (the hover clears).
+    pub fn drag_move(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.as_mut() else {
+            return 0;
+        };
+        drag.x = x;
+        drag.y = y;
+        drag.over_id = self
+            .drop_zones
+            .iter()
+            .find(|zone| zone.contains(x, y))
+            .map(|zone| zone.id.clone());
+        u32::from(drag.over_id.is_some())
+    }
+
+    /// Pointer up: drop onto the zone under the point — the
+    /// `drop:{source}:{target}` intent — and close the session; a
+    /// release nowhere cancels silently (0, no intent).
+    pub fn drag_end(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.take() else {
+            return 0;
+        };
+        let Some(zone) = self.drop_zones.iter().find(|zone| zone.contains(x, y)) else {
+            return 0;
+        };
+        self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
+        1
+    }
     /// The glue's deferred-jump lane: once a fetch-more window lands, the
     /// glue completes a step's pending intent by jumping to the now-
     /// answered page. The page must be a whole 1-based number — anything
@@ -10977,52 +11024,6 @@ impl AppInteractions {
         Some(regions)
     }
 
-    /// Pointer down: capture the source under the point (0 when none).
-    pub fn drag_begin(&mut self, x: f64, y: f64) -> u32 {
-        if self.drag.is_some() {
-            return 0;
-        }
-        let Some(source) = self.drag_sources.iter().find(|r| r.contains(x, y)) else {
-            return 0;
-        };
-        self.drag = Some(DragSession {
-            source_id: source.id.clone(),
-            x,
-            y,
-            over_id: None,
-        });
-        1
-    }
-
-    /// Pointer move: track the pointer; report the drop zone under it.
-    /// Returns 1 while over a zone, 0 otherwise (the hover clears).
-    pub fn drag_move(&mut self, x: f64, y: f64) -> u32 {
-        let Some(drag) = self.drag.as_mut() else {
-            return 0;
-        };
-        drag.x = x;
-        drag.y = y;
-        drag.over_id = self
-            .drop_zones
-            .iter()
-            .find(|zone| zone.contains(x, y))
-            .map(|zone| zone.id.clone());
-        u32::from(drag.over_id.is_some())
-    }
-
-    /// Pointer up: drop onto the zone under the point — the
-    /// `drop:{source}:{target}` intent — and close the session; a
-    /// release nowhere cancels silently (0, no intent).
-    pub fn drag_end(&mut self, x: f64, y: f64) -> u32 {
-        let Some(drag) = self.drag.take() else {
-            return 0;
-        };
-        let Some(zone) = self.drop_zones.iter().find(|zone| zone.contains(x, y)) else {
-            return 0;
-        };
-        self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
-        1
-    }
     /// The adopted results' painted rows (inside the dialog, below New
     /// chat; the group labels take their own bands between them).
     fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
