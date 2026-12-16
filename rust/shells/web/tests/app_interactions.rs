@@ -27870,7 +27870,7 @@ fn the_admin_workflows_page_paints_the_scanned_stats_and_table() {
         "Drafts responses to RFIs",
         "1,204",
         "$0.42",
-        "about 6 hours ago",
+        "about 5 hours ago",
         "Submittal Review",
         "30",
         "-",

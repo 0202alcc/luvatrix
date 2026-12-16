@@ -19,6 +19,7 @@ pub(super) struct AdminPagesData {
     members: Option<MembersPage>,
     action_requests: Option<RequestsPage>,
     budgets: Option<BudgetsPage>,
+    workflows: Option<WorkflowsPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -123,6 +124,56 @@ fn format_date(iso: &str) -> String {
             format!("{} {d}, {y}", MONTHS_SHORT[(m - 1) as usize])
         }
         None => String::new(),
+    }
+}
+
+/// date-fns formatDistanceToNow(date, { addSuffix: true }) — the
+/// distance words with React's own thresholds ("about 6 hours ago").
+fn distance_to_now(iso: &str, now_ms: f64) -> String {
+    let Some(then) = iso8601_to_epoch_ms(iso) else {
+        return String::new();
+    };
+    let past = now_ms >= then;
+    let seconds = ((now_ms - then).abs() / 1000.0).round();
+    let minutes = (seconds / 60.0).round();
+    let words = if minutes < 1.0 {
+        "less than a minute".to_string()
+    } else if minutes < 2.0 {
+        "1 minute".to_string()
+    } else if minutes < 45.0 {
+        format!("{} minutes", minutes as i64)
+    } else if minutes < 90.0 {
+        "about 1 hour".to_string()
+    } else if minutes < 1440.0 {
+        format!("about {} hours", (minutes / 60.0).round() as i64)
+    } else if minutes < 2520.0 {
+        "1 day".to_string()
+    } else if minutes < 43_200.0 {
+        format!("{} days", (minutes / 1440.0).round() as i64)
+    } else if minutes < 86_400.0 {
+        let months = (minutes / 43_200.0).round() as i64;
+        format!("about {months} month{}", if months == 1 { "" } else { "s" })
+    } else {
+        let months = (minutes / 43_200.0).floor() as i64;
+        if months < 12 {
+            format!("{months} months")
+        } else {
+            let years = months / 12;
+            let remainder = months % 12;
+            let plural = |n: i64| if n == 1 { "" } else { "s" };
+            if remainder < 3 {
+                format!("about {years} year{}", plural(years))
+            } else if remainder < 9 {
+                format!("over {years} year{}", plural(years))
+            } else {
+                format!("almost {} years", years + 1)
+            }
+        }
+    };
+    if past {
+        format!("{words} ago")
+    } else {
+        format!("in {words}")
     }
 }
 
@@ -2117,3 +2168,344 @@ impl AppInteractions {
 }
 
 const ADMIN_COLOR_WARNING_BORDER: Rgba = Rgba(161, 98, 7, 102);
+
+// ── the workflows page (workflows-admin-server.tsx) ─────────────────────────
+
+/// One AvatarStack item: a scope badge (Nomic / company / project) or a
+/// person.
+#[derive(Clone, Debug)]
+enum StackItem {
+    Badge,
+    Person(Option<String>, String),
+}
+
+#[derive(Clone, Debug)]
+struct AdminWorkflowRow {
+    name: String,
+    description: Option<String>,
+    run_count: i64,
+    avg_spend_usd: Option<f64>,
+    last_run: Option<String>,
+    visibility: Vec<StackItem>,
+}
+
+#[derive(Clone, Debug)]
+struct WorkflowsPage {
+    stats: Option<(i64, i64, i64)>,
+    rows: Vec<AdminWorkflowRow>,
+    total_filtered: i64,
+    current_page: i64,
+    page_size: i64,
+    current_search: Option<String>,
+    current_sort: Option<String>,
+    current_period: Option<String>,
+}
+
+/// WorkflowVisibilityCell's items: the Nomic mark alone, or the scope
+/// badge (company-wide / placed) ahead of the collaborators.
+fn workflow_visibility(row: &Value) -> Vec<StackItem> {
+    if bool_field(row, "isNomic") {
+        return vec![StackItem::Badge];
+    }
+    let mut items: Vec<StackItem> = Vec::new();
+    let placed = row
+        .get("placements")
+        .and_then(Value::as_array)
+        .is_some_and(|placements| !placements.is_empty())
+        || num_field(row, "hiddenPlacementCount").unwrap_or(0.0) > 0.0;
+    if bool_field(row, "isOrganizationWide") || placed {
+        items.push(StackItem::Badge);
+    }
+    for collaborator in row
+        .get("collaborators")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(email) = str_field(collaborator, "email") {
+            items.push(StackItem::Person(str_field(collaborator, "name"), email));
+        }
+    }
+    items
+}
+
+/// Parse the workflows page's scan: the table's `workflows` array
+/// (required), the pager props, and the stats band's counts (optional —
+/// its own Suspense boundary).
+fn parse_workflows_admin_page(json: &str, now_ms: f64) -> Result<WorkflowsPage, String> {
+    let object = parse_object(json, "workflows")?;
+    let rows = object
+        .get("workflows")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "workflows page data carries no workflows array".to_string())?;
+    let stats = object.get("stats").filter(|stats| stats.is_object()).and_then(|stats| {
+        Some((
+            stats.get("total").and_then(Value::as_i64)?,
+            stats.get("totalRuns").and_then(Value::as_i64)?,
+            stats.get("active").and_then(Value::as_i64)?,
+        ))
+    });
+    let page = Value::Object(object.clone());
+    Ok(WorkflowsPage {
+        stats,
+        rows: rows
+            .iter()
+            .filter_map(|row| {
+                Some(AdminWorkflowRow {
+                    name: str_field(row, "name")?,
+                    description: str_field(row, "description").filter(|d| !d.is_empty()),
+                    run_count: row.get("runCount").and_then(Value::as_i64).unwrap_or(0),
+                    avg_spend_usd: num_field(row, "avgSpendUsd"),
+                    last_run: str_field(row, "lastRunAt").map(|at| distance_to_now(&at, now_ms)),
+                    visibility: workflow_visibility(row),
+                })
+            })
+            .collect(),
+        total_filtered: page.get("totalFiltered").and_then(Value::as_i64).unwrap_or(0),
+        current_page: page.get("currentPage").and_then(Value::as_i64).unwrap_or(1).max(1),
+        page_size: page.get("pageSize").and_then(Value::as_i64).unwrap_or(25).max(1),
+        current_search: str_field(&page, "currentSearch").filter(|s| !s.is_empty()),
+        current_sort: str_field(&page, "currentSort"),
+        current_period: str_field(&page, "currentPeriod"),
+    })
+}
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_workflows_data`
+    /// (the last-run distances compute at adopt time, the sessions rows'
+    /// contract). Returns the row count.
+    pub(super) fn apply_admin_workflows_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_workflows_admin_page(page_json, now_ms)?;
+        let count = parsed.rows.len() as u32;
+        self.admin_pages.workflows = Some(parsed);
+        Ok(count)
+    }
+
+    /// QuickSelectButtonGroup (contained): the accent rail with the active
+    /// option on the surface. Returns the rail width.
+    fn admin_quick_select(&mut self, nodes: &mut Vec<SceneNode>, options: &[&str], active: Option<usize>, x: f64, y: f64) -> f64 {
+        let widths: Vec<f64> = options
+            .iter()
+            .map(|option| self.measure_width_at(option, 12.0) + 24.0)
+            .collect();
+        let rail_w = widths.iter().sum::<f64>() + 8.0;
+        nodes.push(rounded(x, y, rail_w, 36.0, 6.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+        let mut cursor = x + 4.0;
+        for (index, (option, w)) in options.iter().zip(widths.iter()).enumerate() {
+            let is_active = active == Some(index);
+            if is_active {
+                nodes.push(rounded(cursor, y + 4.0, *w, 28.0, 4.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(4)));
+            }
+            nodes.push(text_node(
+                option,
+                cursor + 12.0,
+                y + 4.0 + center_text(28.0, 12.0),
+                12.0,
+                if is_active { COLOR_TEXT } else { COLOR_MUTED },
+                z_admin(5),
+                None,
+            ));
+            cursor += w;
+        }
+        rail_w
+    }
+
+    /// AvatarStack: up to three overlapping 28px circles (badges carry the
+    /// icon slot, people their initial) and the "+N" overflow pill; an
+    /// empty stack renders the muted dash.
+    fn admin_avatar_stack(&mut self, nodes: &mut Vec<SceneNode>, items: &[StackItem], x: f64, cy: f64) {
+        if items.is_empty() {
+            nodes.push(text_node("—", x, cy - 10.0, 14.0, COLOR_MUTED, z_admin(3), None));
+            return;
+        }
+        let mut cx = x + 14.0;
+        for item in items.iter().take(3) {
+            match item {
+                StackItem::Badge => {
+                    nodes.push(SceneNode::Circle {
+                        cx,
+                        cy,
+                        radius: 14.0,
+                        fill_rgba: COLOR_WHITE,
+                        stroke_rgba: COLOR_BORDER,
+                        stroke_width: 1.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: z_admin(3),
+                    });
+                    Self::admin_icon_slot(nodes, cx, cy, 6.0, z_admin(4));
+                }
+                StackItem::Person(name, email) => {
+                    Self::admin_avatar(nodes, cx, cy, 14.0, name.as_deref(), email, z_admin(3));
+                }
+            }
+            cx += 20.0;
+        }
+        if items.len() > 3 {
+            let label = format!("+{}", items.len() - 3);
+            let w = (self.measure_width_at(&label, 12.0) + 12.0).max(28.0);
+            nodes.push(rounded(cx - 14.0, cy - 14.0, w, 28.0, 14.0, COLOR_TRACK, COLOR_WHITE, 2.0, z_admin(3)));
+            nodes.push(text_node(&label, cx - 8.0, cy - 9.0, 12.0, COLOR_TEXT, z_admin(4), None));
+        }
+    }
+
+    /// The workflows page's body: the stats band (or its skeleton while
+    /// that boundary streams) and the All Workflows card (or React's table
+    /// skeleton until the scan lands).
+    pub(super) fn admin_workflows_page_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.workflows.clone() else {
+            return Self::admin_workflows_skeleton_body();
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_header(&mut nodes, "Workflows", z_admin(2));
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let mut y = ADMIN_CARDS_TOP;
+        match page.stats {
+            Some((total, runs, active)) => {
+                nodes.push(rounded(x, y, w, 74.0, 12.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+                let mut gx = x + 16.0;
+                for (index, (label, value)) in [
+                    ("Total Workflows", grouped(total)),
+                    ("Total Runs", grouped(runs)),
+                    ("Active", grouped(active)),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    if index > 0 {
+                        Self::admin_vrule(&mut nodes, gx, y + 17.0, z_admin(3));
+                        gx += 25.0;
+                    }
+                    let gw = self.admin_stat_group(&mut nodes, label, value, gx, y + 12.0, None, z_admin(3));
+                    gx += gw + 24.0;
+                }
+                y += 74.0;
+            }
+            None => {
+                // WorkflowsStatsSkeleton (its own boundary still streaming).
+                nodes.push(rounded(x, y, w, 52.0, 12.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+                for column in 0..3 {
+                    let group_x = x + 16.0 + 128.0 * column as f64;
+                    Self::admin_skeleton_rect(&mut nodes, group_x, y + 12.0, 80.0, 12.0, z_admin(3));
+                    Self::admin_skeleton_rect(&mut nodes, group_x, y + 28.0, 40.0, 16.0, z_admin(3));
+                }
+                y += 52.0;
+            }
+        }
+        y += 16.0;
+        let top = y;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        Self::admin_icon_slot(&mut body, ix + 10.0, top + 34.0, 7.0, z_admin(3));
+        body.push(text_node_weighted("All Workflows", ix + 28.0, top + 24.0, 16.0, COLOR_TEXT, z_admin(3), None, 600));
+        body.push(text_node(
+            "View and manage workflows created in your organization",
+            ix,
+            top + 50.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        let export_w = self.admin_button_width("Export CSV");
+        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
+        let filters_y = top + 90.0;
+        Self::admin_search(&mut body, "Search workflows...", ix, filters_y, 384.0, z_admin(3));
+        let sort = match page.current_sort.as_deref().unwrap_or("runs") {
+            "recent" => "Recently Created",
+            "spend" => "Highest Avg Spend",
+            "last-run" => "Last Run",
+            "name" => "Name",
+            _ => "Most Runs",
+        };
+        let sort_x = ix + 384.0 + 16.0;
+        self.admin_select(&mut body, sort, sort_x, filters_y, 200.0, z_admin(3));
+        let periods = ["1d", "7d", "30d", "All"];
+        let active = ["1d", "7d", "30d", "all"]
+            .iter()
+            .position(|p| *p == page.current_period.as_deref().unwrap_or("all"));
+        self.admin_quick_select(&mut body, &periods, active, sort_x + 200.0 + 16.0, filters_y);
+        y = filters_y + 36.0 + 24.0;
+        if page.rows.is_empty() {
+            let copy = if page.current_search.is_some() {
+                "No workflows match your filters"
+            } else {
+                "No workflows found"
+            };
+            self.admin_empty_row(&mut body, copy, ix, iw, y - 8.0, z_admin(3));
+            y += 72.0;
+        } else {
+            let columns = admin_columns(
+                ix,
+                iw,
+                &[
+                    ("Name", None, false),
+                    ("Visibility", Some(200.0), false),
+                    ("Runs", Some(140.0), true),
+                    ("Avg Spend", Some(140.0), true),
+                    ("Last Run", Some(200.0), false),
+                    ("", Some(36.0), false),
+                ],
+            );
+            self.admin_table_header(&mut body, &columns, y, z_admin(3));
+            y += 41.0;
+            const ROW_H: f64 = 60.0;
+            for row in &page.rows {
+                if y < ADMIN_FRAME_BOTTOM {
+                    let name_col = &columns[0];
+                    match &row.description {
+                        Some(description) => {
+                            body.push(text_node_weighted(&row.name, name_col.x + 8.0, y + 10.0, 14.0, COLOR_TEXT, z_admin(3), Some(name_col.w - 16.0), 500));
+                            body.push(text_node(description, name_col.x + 8.0, y + 31.0, 12.0, COLOR_MUTED, z_admin(3), Some(name_col.w - 16.0)));
+                        }
+                        None => {
+                            body.push(text_node_weighted(&row.name, name_col.x + 8.0, y + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), Some(name_col.w - 16.0), 500));
+                        }
+                    }
+                    self.admin_avatar_stack(&mut body, &row.visibility, columns[1].x + 8.0, y + ROW_H / 2.0);
+                    let text_y = y + center_text(ROW_H, 14.0);
+                    let runs = grouped(row.run_count);
+                    let runs_x = columns[2].x + columns[2].w - 8.0 - self.measure_width_at(&runs, 14.0);
+                    body.push(text_node_weighted(&runs, runs_x, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    let spend = match row.avg_spend_usd {
+                        Some(usd) => format!("${usd:.2}"),
+                        None => "-".to_string(),
+                    };
+                    let spend_x = columns[3].x + columns[3].w - 8.0 - self.measure_width_at(&spend, 14.0);
+                    body.push(text_node_weighted(&spend, spend_x, text_y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    let last = row.last_run.clone().unwrap_or_else(|| "Never".to_string());
+                    self.admin_cell(&mut body, &columns[4], &last, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                    body.push(text_node(">", columns[5].x + 12.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                    Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
+                }
+                y += ROW_H;
+            }
+            let total_pages = (page.total_filtered + page.page_size - 1) / page.page_size;
+            if total_pages > 1 {
+                y += 16.0;
+                body.push(text_node(
+                    &format!(
+                        "Page {} of {} ({} workflows)",
+                        page.current_page, total_pages, page.total_filtered
+                    ),
+                    ix,
+                    y + center_text(32.0, 14.0),
+                    14.0,
+                    COLOR_MUTED,
+                    z_admin(3),
+                    None,
+                ));
+                let next_w = self.admin_button_width("Next") + 20.0;
+                self.admin_button(&mut body, "Next", ix + iw - next_w, y, false, z_admin(3));
+                let prev_w = self.admin_button_width("Previous") + 20.0;
+                self.admin_button(&mut body, "Previous", ix + iw - next_w - 8.0 - prev_w, y, false, z_admin(3));
+                y += 32.0;
+            }
+        }
+        y += ADMIN_UI_CARD_INSET;
+        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        nodes
+    }
+}
