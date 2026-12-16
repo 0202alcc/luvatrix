@@ -24,6 +24,7 @@ pub(super) struct AdminPagesData {
     analytics: Option<AnalyticsPage>,
     usage: Option<UsagePage>,
     parsing: Option<ParsingPage>,
+    forecast: Option<ForecastPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -4216,5 +4217,427 @@ impl AppInteractions {
         nodes.extend(body);
         self.admin_pages.content_bottom = y;
         nodes
+    }
+}
+
+// ── the forecast page (forecast-page-server.tsx) ────────────────────────────
+
+/// FORECAST_DRIVERS: the drivers' order, short labels, and colors.
+const FORECAST_DRIVERS: [(&str, Rgba); 3] = [
+    ("Assistant", Rgba(52, 120, 90, 255)),
+    ("Workflows", Rgba(37, 99, 235, 255)),
+    ("Indexing", Rgba(217, 119, 6, 255)),
+];
+
+/// A UserUsageStat: the total and its [assistant, workflow, parse] split.
+#[derive(Clone, Copy, Debug, Default)]
+struct UsageStat {
+    total: f64,
+    parts: [f64; 3],
+}
+
+fn parse_usage_stat(value: &Value) -> UsageStat {
+    let components = value.get("components").cloned().unwrap_or(Value::Null);
+    UsageStat {
+        total: num_field(value, "totalUsd").unwrap_or(0.0),
+        parts: [
+            num_field(&components, "assistantUsd").unwrap_or(0.0),
+            num_field(&components, "workflowUsd").unwrap_or(0.0),
+            num_field(&components, "parseUsd").unwrap_or(0.0),
+        ],
+    }
+}
+
+/// One CadenceDistribution's low / typical / high and sample count.
+#[derive(Clone, Copy, Debug, Default)]
+struct Cadence {
+    low: UsageStat,
+    typical: UsageStat,
+    high: UsageStat,
+    sample_count: i64,
+}
+
+/// One histogram bin (binUsageSamples): its edges and the per-driver
+/// dominant-driver head counts (the "By users" stack).
+#[derive(Clone, Debug)]
+struct UsageBin {
+    low: f64,
+    high: f64,
+    users: [f64; 3],
+}
+
+#[derive(Clone, Debug)]
+struct ForecastPage {
+    active_users: i64,
+    window_label: String,
+    monthly: Option<Cadence>,
+    weekly: Option<Cadence>,
+    daily: Option<Cadence>,
+    bins: Vec<UsageBin>,
+    sample_count: usize,
+    intensity: (f64, f64, String),
+}
+
+/// dominantDriver (ties: assistant > workflow > parse).
+fn dominant_driver(parts: &[f64; 3]) -> usize {
+    let mut best = 0;
+    for index in 1..3 {
+        if parts[index] > parts[best] {
+            best = index;
+        }
+    }
+    best
+}
+
+/// binUsageSamples at React's defaults (the log scale; sqrt-n bins
+/// clamped to 6..16; the floor keeps a $0 sample on the first bin).
+fn bin_usage_samples(samples: &[UsageStat]) -> Vec<UsageBin> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let totals: Vec<f64> = samples.iter().map(|s| s.total.max(0.0)).collect();
+    let max = totals.iter().cloned().fold(0.0_f64, f64::max);
+    if max <= 0.0 {
+        let mut bin = UsageBin { low: 0.0, high: 0.0, users: [0.0; 3] };
+        for sample in samples {
+            bin.users[dominant_driver(&sample.parts)] += 1.0;
+        }
+        return vec![bin];
+    }
+    let count = ((samples.len() as f64).sqrt().round() as usize).clamp(6, 16);
+    let min_positive = totals.iter().cloned().filter(|t| *t > 0.0).fold(f64::INFINITY, f64::min);
+    let lo = 0.01_f64.max(min_positive).log10();
+    let hi = max.log10();
+    let span = if hi - lo == 0.0 { 1.0 } else { hi - lo };
+    let edges: Vec<f64> = (0..=count).map(|i| 10f64.powf(lo + span * i as f64 / count as f64)).collect();
+    let mut bins: Vec<UsageBin> = (0..count)
+        .map(|i| UsageBin { low: edges[i], high: edges[i + 1], users: [0.0; 3] })
+        .collect();
+    for sample in samples {
+        let total = sample.total.max(0.0);
+        let mut index = 0;
+        while index < count - 1 && total > edges[index + 1] {
+            index += 1;
+        }
+        bins[index].users[dominant_driver(&sample.parts)] += 1.0;
+    }
+    bins
+}
+
+/// Parse the forecast page's scan: the distribution (with its cadences
+/// array) is required; the fitted intensity rides along.
+fn parse_forecast_page(json: &str) -> Result<ForecastPage, String> {
+    let object = parse_object(json, "forecast")?;
+    let distribution = object
+        .get("distribution")
+        .filter(|distribution| distribution.is_object())
+        .ok_or_else(|| "forecast page data carries no distribution".to_string())?;
+    let cadences = distribution
+        .get("cadences")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "the forecast distribution carries no cadences".to_string())?;
+    let cadence = |name: &str| {
+        cadences
+            .iter()
+            .find(|c| c.get("cadence").and_then(Value::as_str) == Some(name))
+            .map(|c| Cadence {
+                low: parse_usage_stat(c.get("low").unwrap_or(&Value::Null)),
+                typical: parse_usage_stat(c.get("typical").unwrap_or(&Value::Null)),
+                high: parse_usage_stat(c.get("high").unwrap_or(&Value::Null)),
+                sample_count: c.get("sampleCount").and_then(Value::as_i64).unwrap_or(0),
+            })
+    };
+    let samples: Vec<UsageStat> = distribution
+        .get("monthlySamples")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(parse_usage_stat)
+        .collect();
+    let intensity = object
+        .get("fitted")
+        .and_then(|fitted| fitted.get("intensity"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok(ForecastPage {
+        active_users: distribution.get("activeUsers").and_then(Value::as_i64).unwrap_or(0),
+        window_label: str_field(distribution, "windowLabel").unwrap_or_default(),
+        monthly: cadence("monthly"),
+        weekly: cadence("weekly"),
+        daily: cadence("daily"),
+        bins: bin_usage_samples(&samples),
+        sample_count: samples.len(),
+        intensity: (
+            num_field(&intensity, "lowUsd").unwrap_or(0.0),
+            num_field(&intensity, "highUsd").unwrap_or(0.0),
+            str_field(&intensity, "source").unwrap_or_else(|| "assumption".to_string()),
+        ),
+    })
+}
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_forecast_data`.
+    /// Returns the monthly sample count.
+    pub(super) fn apply_admin_forecast_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_forecast_page(page_json)?;
+        let count = parsed.sample_count as u32;
+        self.admin_pages.forecast = Some(parsed);
+        self.admin_pages.generation += 1;
+        Ok(count)
+    }
+
+    /// The ComponentBar: the stat's driver split as one rounded bar.
+    fn admin_component_bar(nodes: &mut Vec<SceneNode>, stat: &UsageStat, x: f64, y: f64, w: f64) {
+        nodes.push(rounded(x, y, w, 8.0, 4.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+        let total: f64 = stat.parts.iter().sum();
+        if total <= 0.0 {
+            return;
+        }
+        let mut cursor = x;
+        for (index, part) in stat.parts.iter().enumerate() {
+            if *part <= 0.0 {
+                continue;
+            }
+            let seg = w * part / total;
+            nodes.push(SceneNode::Rect {
+                x: cursor,
+                y,
+                width: seg,
+                height: 8.0,
+                color_rgba: FORECAST_DRIVERS[index].1,
+                z_index: z_admin(4),
+            });
+            cursor += seg;
+        }
+    }
+
+    /// The forecast page's body: ForecastUsageDistribution's card (the
+    /// profiles, the monthly histogram with its markers, the fitted
+    /// intensity) under the PageTitle; React's UsagePageSkeleton until the
+    /// scan lands.
+    pub(super) fn admin_forecast_page_body(&mut self) -> Vec<SceneNode> {
+        const DESCRIPTION: &str =
+            "See how AI spend is distributed across users, measured per active user-week and user-month.";
+        let Some(page) = self.admin_pages.forecast.clone() else {
+            return Self::admin_titled_page_body("Forecast", Some(DESCRIPTION), Self::admin_usage_skeleton_body());
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_title(&mut nodes, "Forecast", Some(DESCRIPTION), z_admin(2));
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let top = ADMIN_CARDS_TOP;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        body.push(text_node_weighted("Historical usage across users", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+        Self::admin_icon_slot(&mut body, ix + self.measure_width_at("Historical usage across users", 18.0) + 14.0, top + 37.0, 6.0, z_admin(3));
+        let description = format!(
+            "Based on {} active user{} in the {}. Low / typical / high are the 10th / median / 90th percentile active user-periods.",
+            page.active_users,
+            if page.active_users == 1 { "" } else { "s" },
+            page.window_label
+        );
+        body.push(text_node(&description, ix, top + 56.0, 14.0, COLOR_MUTED, z_admin(3), Some(iw)));
+        let mut y = top + 56.0 + 20.0 + 24.0;
+        let has_data = page.monthly.is_some_and(|monthly| monthly.sample_count > 0);
+        if let (true, Some(monthly), Some(weekly), Some(daily)) = (has_data, page.monthly, page.weekly, page.daily) {
+            // The three ProfileCards.
+            let card_w = (iw - 32.0) / 3.0;
+            let profiles = [
+                ("Low-usage user", "10th percentile", monthly.low, weekly.low, daily.low),
+                ("Typical user", "median", monthly.typical, weekly.typical, daily.typical),
+                ("High-usage user", "90th percentile", monthly.high, weekly.high, daily.high),
+            ];
+            for (index, (title, percentile, month, week, day)) in profiles.iter().enumerate() {
+                let cx = ix + (card_w + 16.0) * index as f64;
+                body.push(rounded(cx, y, card_w, 150.0, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+                let px = cx + 16.0;
+                let pw = card_w - 32.0;
+                body.push(text_node_weighted(title, px, y + 16.0, 14.0, COLOR_TEXT, z_admin(4), None, 500));
+                let pct_w = self.measure_width_at(percentile, 12.0);
+                body.push(text_node(percentile, px + pw - pct_w, y + 18.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                body.push(text_node_weighted(&format_usd(month.total), px, y + 44.0, 24.0, COLOR_TEXT, z_admin(4), None, 600));
+                body.push(text_node("per active user-month", px, y + 76.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                Self::admin_component_bar(&mut body, month, px, y + 102.0, pw);
+                body.push(text_node(&format!("Weekly {}", format_usd(week.total)), px, y + 118.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                let daily_text = format!("Daily {}", format_usd(day.total));
+                let daily_w = self.measure_width_at(&daily_text, 12.0);
+                body.push(text_node(&daily_text, px + pw - daily_w, y + 118.0, 12.0, COLOR_MUTED, z_admin(4), None));
+            }
+            y += 150.0 + 24.0;
+            // The histogram header: the title + its toggles, the legend.
+            body.push(text_node_weighted("Monthly spend distribution across users", ix, y + 4.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+            Self::admin_icon_slot(&mut body, ix + self.measure_width_at("Monthly spend distribution across users", 14.0) + 12.0, y + 14.0, 5.0, z_admin(3));
+            let scale_w = ["Log", "Linear"].iter().map(|o| self.measure_width_at(o, 12.0) + 24.0).sum::<f64>() + 8.0;
+            let metric_w = ["By users", "By spend"].iter().map(|o| self.measure_width_at(o, 12.0) + 24.0).sum::<f64>() + 8.0;
+            self.admin_quick_select(&mut body, &["Log", "Linear"], Some(0), ix + iw - scale_w, y - 4.0);
+            self.admin_quick_select(&mut body, &["By users", "By spend"], Some(0), ix + iw - scale_w - 8.0 - metric_w, y - 4.0);
+            y += 32.0 + 8.0;
+            let mut lx = ix;
+            for (label, color) in FORECAST_DRIVERS {
+                body.push(SceneNode::Circle {
+                    cx: lx + 4.0,
+                    cy: y + 8.0,
+                    radius: 4.0,
+                    fill_rgba: color,
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: z_admin(3),
+                });
+                body.push(text_node(label, lx + 14.0, y, 12.0, COLOR_MUTED, z_admin(3), None));
+                lx += 14.0 + self.measure_width_at(label, 12.0) + 16.0;
+            }
+            y += 16.0 + 8.0;
+            y = self.admin_usage_histogram(&mut body, &page, &monthly, ix, y, iw);
+            // The fitted intensity footer.
+            y += 24.0;
+            body.push(SceneNode::Rect {
+                x: ix,
+                y,
+                width: iw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            y += 16.0;
+            let range = format!("{}–{}", currency_rounded(page.intensity.0), currency_rounded(page.intensity.1));
+            let source = match page.intensity.2.as_str() {
+                "history" => ("Learned from your usage", BadgeVariant::Secondary),
+                "blended" => ("Learning", BadgeVariant::Outline),
+                _ => ("Estimate", BadgeVariant::Outline),
+            };
+            let mut fx = ix;
+            for (text, color, weight) in [
+                ("Forecast intensity assumption:", COLOR_MUTED, 400),
+                (range.as_str(), COLOR_TEXT, 500),
+                ("per active user-week", COLOR_MUTED, 400),
+            ] {
+                body.push(text_node_weighted(text, fx, y + 1.0, 14.0, color, z_admin(3), None, weight));
+                fx += self.measure_width_at(text, 14.0) + 5.0;
+            }
+            fx += 4.0;
+            fx += self.admin_badge(&mut body, source.0, fx, y, source.1, z_admin(3)) + 8.0;
+            body.push(text_node(
+                &format!("— fitted from this distribution ({} active user-weeks).", weekly.sample_count),
+                fx,
+                y + 1.0,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            y += 22.0;
+        } else {
+            body.push(text_node(
+                &format!(
+                    "No per-user usage recorded yet in the {}. The distribution will populate as users start spending.",
+                    page.window_label
+                ),
+                ix,
+                y,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                Some(iw),
+            ));
+            y += 20.0;
+        }
+        y += ADMIN_UI_CARD_INSET;
+        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        self.admin_pages.content_bottom = y;
+        nodes
+    }
+
+    /// UsageHistogram ("By users", log scale): the bins' dominant-driver
+    /// stacks over the log axis, the P10 / Median / P90 markers. Returns
+    /// the plot's bottom.
+    fn admin_usage_histogram(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        page: &ForecastPage,
+        monthly: &Cadence,
+        x: f64,
+        y: f64,
+        w: f64,
+    ) -> f64 {
+        const HEIGHT: f64 = 240.0;
+        const MARGIN_LEFT: f64 = 48.0;
+        const MARGIN_BOTTOM: f64 = 40.0;
+        const MARGIN_TOP: f64 = 48.0;
+        let left = x + MARGIN_LEFT;
+        let span = w - MARGIN_LEFT - 16.0;
+        let base = y + HEIGHT - MARGIN_BOTTOM;
+        let plot_h = HEIGHT - MARGIN_BOTTOM - MARGIN_TOP;
+        let (Some(first), Some(last)) = (page.bins.first(), page.bins.last()) else {
+            return y + HEIGHT;
+        };
+        let lo = first.low.max(0.01).log10();
+        let hi = last.high.max(0.01).log10();
+        let width = if hi - lo == 0.0 { 1.0 } else { hi - lo };
+        let to_x = |usd: f64| left + span * ((usd.max(0.01).log10() - lo) / width).clamp(0.0, 1.0);
+        let max_users = page
+            .bins
+            .iter()
+            .map(|bin| bin.users.iter().sum::<f64>())
+            .fold(0.0_f64, f64::max)
+            .max(1.0);
+        let ticks = max_users.min(4.0) as i64;
+        for tick in 0..=ticks {
+            let value = max_users * tick as f64 / ticks.max(1) as f64;
+            let ty = base - plot_h * value / max_users;
+            nodes.push(SceneNode::Rect {
+                x: left,
+                y: ty,
+                width: span,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            let label = format!("{}", value.round() as i64);
+            let lw = self.measure_width_at(&label, 12.0);
+            nodes.push(text_node(&label, left - 8.0 - lw, ty - 8.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        }
+        for bin in &page.bins {
+            let bx = to_x(bin.low) + 0.5;
+            let bw = (to_x(bin.high) - to_x(bin.low) - 1.0).max(1.0);
+            let mut stacked = 0.0;
+            for (driver, users) in bin.users.iter().enumerate() {
+                if *users <= 0.0 {
+                    continue;
+                }
+                let top_y = base - plot_h * (stacked + users) / max_users;
+                nodes.push(SceneNode::Rect {
+                    x: bx,
+                    y: top_y,
+                    width: bw,
+                    height: plot_h * users / max_users,
+                    color_rgba: FORECAST_DRIVERS[driver].1,
+                    z_index: z_admin(4),
+                });
+                stacked += users;
+            }
+        }
+        // The percentile markers (the staggered labels' dy).
+        for (label, value, dy) in [
+            ("P10", monthly.low.total, 2.0),
+            ("Median", monthly.typical.total, 16.0),
+            ("P90", monthly.high.total, 30.0),
+        ] {
+            let mx = to_x(value);
+            nodes.push(SceneNode::Rect {
+                x: mx,
+                y: y + MARGIN_TOP - 4.0,
+                width: 1.0,
+                height: base - (y + MARGIN_TOP - 4.0),
+                color_rgba: COLOR_TEXT,
+                z_index: z_admin(5),
+            });
+            nodes.push(text_node(&format!("{label} {}", format_usd(value)), mx + 4.0, y + dy, 11.0, COLOR_TEXT, z_admin(5), None));
+        }
+        nodes.push(text_node("Monthly spend per active user (USD) →", left, base + 20.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        nodes.push(text_node("Active user-months", x, y + MARGIN_TOP - 24.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        y + HEIGHT
     }
 }

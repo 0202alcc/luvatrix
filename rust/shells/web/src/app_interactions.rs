@@ -8988,6 +8988,15 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/forecast's server-rendered page data
+    /// (getAdminForecastPageData() — ForecastUsageDistribution's
+    /// distribution + fitted props). Returns the monthly samples; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_forecast_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_forecast_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10925,6 +10934,11 @@ impl AppInteractions {
     /// Admin data lanes: the parsing page's native adopt.
     pub fn apply_admin_parsing_data_native(&mut self, page_json: &str) -> Result<u32, String> {
         self.apply_admin_parsing_data_core(page_json)
+    }
+
+    /// Admin data lanes: the forecast page's native adopt.
+    pub fn apply_admin_forecast_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_forecast_data_core(page_json)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33361,13 +33375,7 @@ impl AppInteractions {
             "implementation" => Self::admin_implementation_fallback_body(),
             "developer" => Self::admin_developer_empty_body(),
             "usage" => self.admin_usage_page_body(),
-            "forecast" => Self::admin_titled_page_body(
-                "Forecast",
-                Some(
-                    "See how AI spend is distributed across users, measured per active user-week and user-month.",
-                ),
-                Self::admin_usage_skeleton_body(),
-            ),
+            "forecast" => self.admin_forecast_page_body(),
             "analytics" => self.admin_analytics_page_body(),
             "analytics/outcomes" => Self::admin_outcomes_skeleton_body(),
             "projects" => self.admin_projects_page_body(),
