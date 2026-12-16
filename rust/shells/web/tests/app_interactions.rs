@@ -27496,3 +27496,26 @@ fn the_workflows_page_paints_reacts_plus_and_search_glyphs() {
     );
     assert_icons_declared(&d, &nodes);
 }
+
+// The assistant pickers' glyphs (#476 paints the sites): the foreground
+// Globe / Gavel / MagnifyingGlass / Plus (the -ink suffix only where a
+// legacy non-ink asset owns the bare name), the muted Info / Plugs /
+// CaretDown / PencilSimple, and the destructive Warning.
+#[test]
+fn overlay_image_ids_carries_the_assistant_picker_glyphs() {
+    let d = desktop();
+    let ids = d.overlay_image_ids();
+    for id in [
+        "icon-globe",
+        "icon-gavel",
+        "icon-magnifying-glass-ink",
+        "icon-plus-ink",
+        "icon-info-muted",
+        "icon-warning-destructive",
+        "icon-plugs-muted",
+        "icon-caret-down-muted",
+        "icon-pencil-simple-muted",
+    ] {
+        assert!(ids.contains(&id.to_string()), "the {id} glyph is declared: {ids:?}");
+    }
+}

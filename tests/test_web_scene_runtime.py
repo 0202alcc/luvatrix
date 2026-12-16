@@ -4687,3 +4687,27 @@ def test_codes_ink_variants_carry_reacts_tailwind_inks_and_sizes():
         text = path.read_text(encoding="utf-8")
         assert f'fill="{fill}"' in text, f"{icon_id} carries React's ink {fill}"
         assert f'width="{size}" height="{size}"' in text, f"{icon_id} rasters at {size}px"
+
+
+def test_assistant_picker_glyphs_carry_their_inks():
+    """The assistant pickers' glyphs under the register's convention: a
+    bare name is the foreground ink (#262b27; ``-ink`` only where a legacy
+    non-ink asset owns the bare name), ``-muted`` the register's muted, and
+    ``-destructive`` React's --destructive (drive-next's red-600,
+    oklch(50.5% 0.19 28), Chrome-painted #b91d1a)."""
+    icons_dir = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    expected = {
+        "icon-globe": "#262b27",
+        "icon-gavel": "#262b27",
+        "icon-magnifying-glass-ink": "#262b27",
+        "icon-plus-ink": "#262b27",
+        "icon-info-muted": "#a3a39a",
+        "icon-warning-destructive": "#b91d1a",
+        "icon-plugs-muted": "#a3a39a",
+        "icon-caret-down-muted": "#a3a39a",
+        "icon-pencil-simple-muted": "#a3a39a",
+    }
+    for icon_id, fill in expected.items():
+        path = icons_dir / f"{icon_id}.svg"
+        assert path.is_file(), f"{icon_id} ships its asset"
+        assert f'fill="{fill}"' in path.read_text(encoding="utf-8"), f"{icon_id} carries {fill}"
