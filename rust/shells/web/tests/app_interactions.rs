@@ -27274,3 +27274,99 @@ fn dump_admin_proof_scenes() {
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
 }
+
+// ── Projects capture-spec pass: the projects rows answer the paint ──────────
+// The projects list and the project detail paint their rows through the
+// compiled row donors (first title y 372, pitch 29 on the mapped desktop
+// frame), one label band BELOW the rows control's static grid (y 333). Once
+// compose has captured the donors, a tap targets the row that PAINTED under
+// the pointer — the sessions rows' painted-truth rule — so the "Projects"
+// label band is not a row and the trailing "+ New project" answers where it
+// paints.
+
+/// A tap point on painted band `index` of the projects region (the mapped
+/// desktop frame's own geometry: first title y 372, pitch 29).
+fn painted_projects_point(index: usize) -> (f64, f64) {
+    (120.0, 372.0 + index as f64 * 29.0 + 14.0)
+}
+fn projects_list_composed() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    d
+}
+#[test]
+fn a_painted_project_row_answers_the_tap_that_lands_on_it() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-project-row:0",
+        "the first painted project row selects the first project"
+    );
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+
+    let (x, y) = painted_projects_point(1);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-project-row:1");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}
+#[test]
+fn the_projects_label_band_selects_no_project() {
+    let mut d = projects_list_composed();
+    let before = state(&mut d)["lastAction"].clone();
+    // The woven "Projects" label paints at the compiled label's y (343).
+    d.tap(120.0, 352.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["selectedProjectId"],
+        Value::Null,
+        "the label band is not a row"
+    );
+    assert_eq!(s["lastAction"], before, "the label band dispatches nothing");
+}
+#[test]
+fn the_new_project_affordance_opens_the_capture_where_it_paints() {
+    let mut d = projects_list_composed();
+    // Two rows loaded: "+ New project" paints on the third band.
+    let (x, y) = painted_projects_point(2);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    assert_eq!(state(&mut d)["projectCreate"]["draft"], "");
+
+    // The band after the affordance is dead.
+    let mut d = projects_list_composed();
+    let before = state(&mut d)["lastAction"].clone();
+    let (x, y) = painted_projects_point(3);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before);
+    assert_eq!(s["projectCreate"], Value::Null);
+}
+#[test]
+fn a_painted_project_session_row_opens_the_session_that_painted_there() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert!(d.open_project_detail("p-1".to_string()));
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    let (x, y) = painted_projects_point(0);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-project-session:0");
+    assert_eq!(
+        state(&mut d)["selectedProjectSessionId"],
+        "s-1",
+        "the first painted session opens, not the one below it"
+    );
+}
