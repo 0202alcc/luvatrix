@@ -10096,11 +10096,10 @@ impl AppInteractions {
             {
                 continue;
             }
-            if tags_area_owns_rows
-                || drive_area_owns_rows
-                    && session_donors
-                        .as_ref()
-                        .is_some_and(|donors| same_node(node, &donors.label))
+            if (tags_area_owns_rows || drive_area_owns_rows)
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| same_node(node, &donors.label))
             {
                 continue;
             }
