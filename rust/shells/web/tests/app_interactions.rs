@@ -27370,3 +27370,27 @@ fn a_painted_project_session_row_opens_the_session_that_painted_there() {
         "the first painted session opens, not the one below it"
     );
 }
+#[test]
+fn the_detail_slot_after_its_sessions_never_reaches_the_list_affordance() {
+    // Two sessions on the detail, two projects on the hidden list: the slot
+    // after the sessions is the LIST's create slot index — the detail owns
+    // the region, so that slot is dead on both grids.
+    let (mut d, _base) = open_project_detail();
+    let before = state(&mut d)["lastAction"].clone();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "the control grid's slot is dead");
+    assert_eq!(s["projectCreate"], Value::Null);
+    assert_eq!(s["screen"], "project-detail");
+
+    let (mut d, base) = open_project_detail();
+    d.compose(base).expect("the mapped frame composes");
+    let before = state(&mut d)["lastAction"].clone();
+    let (x, y) = painted_projects_point(2);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "the painted slot is dead");
+    assert_eq!(s["projectCreate"], Value::Null);
+    assert_eq!(s["screen"], "project-detail");
+}
