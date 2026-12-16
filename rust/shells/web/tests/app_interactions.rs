@@ -27794,3 +27794,44 @@ fn the_drive_move_picker_rows_answer_where_they_paint() {
         "the painted folder row selects the destination"
     );
 }
+#[test]
+fn a_long_press_over_the_drive_rows_never_opens_the_sessions_row_menu() {
+    // The sessions rows yield the region to the drive surfaces; a
+    // context-menu press there must never open a hidden session's menu
+    // (Share / Rename / Add to project / Delete on a row nobody sees).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    tap(&mut d, "drive");
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let (x, y) = painted_region_point(1);
+    d.row_menu(x, y);
+    assert!(
+        state(&mut d)["rowMenu"].is_null(),
+        "no sessions row menu opens over the drive rows"
+    );
+}
+#[test]
+fn a_long_press_on_a_drive_search_hit_opens_no_drive_row_menu() {
+    // The search hits replace the list rows while the capture is open
+    // (React's suggestion dropdown carries no row menu); a press on a hit
+    // never opens the menu of the list row hidden beneath it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let (x, y) = painted_region_point(0);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 0);
+    assert!(state(&mut d)["driveRowMenu"].is_null());
+}

@@ -4520,3 +4520,92 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl_misc_lane():
     )
 
 
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_glue_routes_a_drive_long_press_to_the_drive_row_menu():
+    """Lane PG-02: the glue's long-press (held >= 450ms, < 8px drift) and
+    right-click dispatch EXECUTE against a recording AppInteractions — on
+    the drive list (screen "drive") they reach the drive surface's own row
+    menu (drive_row_menu, React's FileListRowActionMenu), never the
+    sessions row menu; every other surface keeps row_menu."""
+    glue = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    script = f"""
+const calls = [];
+const element = () => ({{
+  style: {{}}, value: "", setAttribute() {{}}, addEventListener() {{}},
+  focus() {{}}, blur() {{}}, select() {{}},
+}});
+globalThis.window = {{ addEventListener() {{}} }};
+globalThis.document = {{
+  getElementById: () => null, createElement: element,
+  body: {{ appendChild() {{}} }}, addEventListener() {{}},
+  activeElement: null, fullscreenElement: null,
+}};
+let screen = "drive";
+const uiState = () => JSON.stringify({{ screen, geometry: {{ frame: {{ width: 1920 }} }} }});
+let now = 0;
+Date.now = () => now;
+const outcome = {{ executed: () => 1, last_action: () => "" }};
+class RecordingInteractions {{
+  constructor() {{
+    return new Proxy(this, {{
+      get(_target, prop) {{
+        if (prop === "ui_state_json") return uiState;
+        if (prop === "drag_begin") return () => 0;
+        if (prop === "then") return undefined;
+        return (...args) => {{
+          calls.push(String(prop));
+          return outcome;
+        }};
+      }},
+    }});
+  }}
+}}
+const listeners = {{}};
+const canvas = {{
+  addEventListener(type, handler) {{ listeners[type] = handler; }},
+  getBoundingClientRect: () => ({{ left: 0, top: 0, width: 1920, height: 1080 }}),
+}};
+const {{ attachAppInteractions }} = await import({json.dumps(glue.as_uri())});
+attachAppInteractions({{
+  wasm: {{ AppInteractions: RecordingInteractions }}, frame: "desktop", canvas,
+  getBaseJson: () => "{{}}", repaint: async () => {{}},
+}});
+const setScreen = (next) => {{
+  screen = next;
+  globalThis.__luvatrixAppUIState = JSON.parse(uiState());
+}};
+const menuCalls = () => {{
+  const seen = calls.filter((name) => name === "row_menu" || name === "drive_row_menu");
+  calls.length = 0;
+  return seen;
+}};
+const longPress = (x, y) => {{
+  now = 1000;
+  listeners.pointerdown({{ button: 0, clientX: x, clientY: y }});
+  now = 1600;
+  listeners.pointerup({{ button: 0, clientX: x, clientY: y, preventDefault() {{}} }});
+  return menuCalls();
+}};
+const rightClick = (x, y) => {{
+  listeners.contextmenu({{ clientX: x, clientY: y, preventDefault() {{}} }});
+  return menuCalls();
+}};
+const result = {{}};
+setScreen("drive");
+result.driveLongPress = longPress(120, 415);
+result.driveRightClick = rightClick(120, 415);
+setScreen("chat");
+result.chatLongPress = longPress(120, 415);
+result.chatRightClick = rightClick(120, 415);
+setScreen("projects");
+result.projectsLongPress = longPress(120, 415);
+console.log(JSON.stringify(result));
+"""
+    result = _run_node_module_script(script)
+    assert result["driveLongPress"] == ["drive_row_menu"], result
+    assert result["driveRightClick"] == ["drive_row_menu"], result
+    assert result["chatLongPress"] == ["row_menu"], result
+    assert result["chatRightClick"] == ["row_menu"], result
+    assert result["projectsLongPress"] == ["row_menu"], result
