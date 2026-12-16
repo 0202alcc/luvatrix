@@ -27481,3 +27481,120 @@ fn the_projects_hero_paints_reacts_stack_tile_above_the_headline() {
     let nodes = composed(&mut m, &mapped_mobile_base());
     assert!(icon_nodes(&nodes, "icon-stack-primary").is_empty());
 }
+
+// The search dialog (round 17's reported glyphs): React's SearchChatsDialog
+// is a cmdk palette — CommandInput's MagnifyingGlass (pl-3, size-4), the
+// leading New chat item's PlusIcon and each result's ChatTextIcon (the
+// item's px-2, size-4, gap-2 to the label, muted by CommandItem's svg
+// rule), the Searching… state's SpinnerIcon before its label (gap-2), and
+// DialogContent's close X (top-4 right-4 of the input band; the input's
+// pr-10 keeps its room). The shell's dialog insets its bands 12px, so
+// React's offsets ride each band's own rect.
+
+fn one_search_result() -> String {
+    r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}]"#
+        .to_string()
+}
+
+#[test]
+fn the_search_dialog_paints_reacts_command_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    assert_eq!(d.apply_search_results(one_search_result()), 1);
+    let s = state(&mut d);
+    let dialog = s["searchDialog"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+
+    let input = &dialog["input"];
+    let glass = icon_node_of(&nodes, "icon-magnifying-glass");
+    assert_eq!(num(glass, "x"), num(input, "x") + 12.0, "CommandInput's pl-3");
+    assert_eq!(
+        num(glass, "y"),
+        num(input, "y") + (num(input, "height") - 16.0) / 2.0
+    );
+    assert_eq!(
+        num(text_node_of(&nodes, "Search chats..."), "x"),
+        num(input, "x") + 36.0,
+        "the query rides after the glyph + gap-2"
+    );
+
+    let new_chat = &dialog["newChat"];
+    let plus = icon_node_of(&nodes, "icon-plus-muted");
+    assert_eq!(num(plus, "x"), num(new_chat, "x") + 8.0, "the item's px-2");
+    assert_eq!(
+        num(plus, "y"),
+        num(new_chat, "y") + (num(new_chat, "height") - 16.0) / 2.0
+    );
+    assert_eq!(num(plus, "width"), 16.0);
+    assert_eq!(
+        num(text_node_of(&nodes, "New chat"), "x"),
+        num(new_chat, "x") + 32.0
+    );
+
+    let row = &dialog["results"][0];
+    let chats = icon_nodes(&nodes, "icon-chat-text-muted");
+    assert_eq!(chats.len(), 1, "one ChatTextIcon per result row");
+    assert_eq!(num(chats[0], "x"), num(row, "x") + 8.0);
+    assert_eq!(
+        num(chats[0], "y"),
+        num(row, "y") + (num(row, "height") - 16.0) / 2.0
+    );
+    assert_eq!(
+        num(text_node_of(&nodes, "Quarterly planning"), "x"),
+        num(row, "x") + 32.0
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_search_dialog_spinner_leads_the_searching_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    d.set_search_loading(true);
+    let dialog = state(&mut d)["searchDialog"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let spinner = icon_node_of(&nodes, "icon-spinner-muted");
+    let label = text_node_of(&nodes, "Searching…");
+    assert_eq!(
+        num(label, "x"),
+        num(spinner, "x") + 24.0,
+        "the label follows the glyph + gap-2"
+    );
+    assert!(
+        num(spinner, "x") > num(&dialog, "x") + num(&dialog, "width") / 4.0,
+        "React centers the spinner + label group (justify-center): {spinner}"
+    );
+    assert_icons_declared(&d, &nodes);
+
+    d.set_search_loading(false);
+    d.apply_search_results("[]".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        icon_nodes(&nodes, "icon-spinner-muted").is_empty(),
+        "the spinner leaves with the loading state"
+    );
+}
+
+#[test]
+fn the_search_dialog_close_glyph_closes_like_react() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    let input = state(&mut d)["searchDialog"]["input"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let close = icon_node_of(&nodes, "icon-x");
+    assert_eq!(
+        num(close, "x"),
+        num(&input, "x") + num(&input, "width") - 32.0,
+        "DialogContent's right-4 (16px glyph)"
+    );
+    assert_eq!(num(close, "y"), num(&input, "y") + 16.0, "top-4");
+    assert_icons_declared(&d, &nodes);
+    let outcome = d.tap(num(close, "x") + 8.0, num(close, "y") + 8.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-close");
+    assert!(s["searchDialog"].is_null(), "the X closes the dialog");
+}
