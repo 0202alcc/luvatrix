@@ -26549,7 +26549,12 @@ fn dump_codes_proof_scenes() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("the proof dir creates");
-    for page in ["explorer", "documents", "model-codes", "model-codes-fire-code"] {
+    for page in [
+        "explorer",
+        "documents",
+        "model-codes",
+        "model-codes-fire-code",
+    ] {
         let mut d = desktop();
         match std::env::var("CODES_PROOF_FONT") {
             Ok(path) => {
