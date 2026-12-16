@@ -3601,6 +3601,47 @@ fn the_share_dialog_opens_with_react_s_framing_and_choices() {
     );
 }
 #[test]
+fn the_share_footer_sits_below_the_trigger_inside_the_dialog() {
+    // React's footer row (Copy link + Done) follows the General access
+    // select. share_footer_rects read the trigger rect's HEIGHT as its
+    // bottom: without the private-files notice the buttons painted — and
+    // answered taps — at an absolute y of 68 + 16 = 84, above the card.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    let dialog = state(&mut d)["shareDialog"].clone();
+    let trigger = &dialog["trigger"];
+    let trigger_bottom = trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap();
+    for key in ["copyLink", "done"] {
+        assert_eq!(
+            dialog[key]["y"].as_f64().unwrap(),
+            trigger_bottom + 16.0,
+            "{key} follows the trigger"
+        );
+    }
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9091))
+        .expect("the dialog card paints")
+        .clone();
+    let card_top = card["y"].as_f64().unwrap();
+    let card_bottom = card_top + card["height"].as_f64().unwrap();
+    for label in ["Copy link", "Done"] {
+        let node = styled_text_nodes(&nodes, label)[0].clone();
+        let y = node["y"].as_f64().unwrap();
+        assert!(
+            y > trigger_bottom && y < card_bottom,
+            "{label} paints inside the card below the trigger (y {y}, card {card_top}..{card_bottom})"
+        );
+    }
+    let copy = dialog["copyLink"].clone();
+    assert_eq!(tap_value_rect(&mut d, &copy), "share-copy:agent-2");
+}
+#[test]
 fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
     let mut d = desktop();
     register_test_font(&mut d);
