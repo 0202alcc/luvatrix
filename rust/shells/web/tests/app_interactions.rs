@@ -9787,10 +9787,12 @@ fn the_projects_list_offers_the_new_project_affordance_where_react_puts_it() {
         "the create affordance paints as the trailing row: {texts:?}"
     );
 
-    // Tapping the create row (the slot after the last project) emits the
-    // intent — and opens the name capture.
+    // Tapping the create row (the painted slot after the last project)
+    // emits the intent — and opens the name capture. The compose above
+    // captured the donors, so the tap follows the paint (first title y 372,
+    // pitch 29), not the rows control's grid one label band above it.
     let rect = d.control_rect("past-rows".to_string()).unwrap();
-    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
+    let create_y = 372.0 + 14.0 + 2.0 * 29.0;
     let outcome = d.tap(rect[0] + 40.0, create_y);
     assert_eq!(outcome.last_action(), "project-create-intent");
     let s = state(&mut d);
@@ -9811,7 +9813,7 @@ fn the_projects_list_offers_the_new_project_affordance_where_react_puts_it() {
     // A dead slot beyond the affordance is a no-op for the REGION — and
     // with the capture open, any tap (this one included) cancels the
     // capture first and swallows itself.
-    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
+    let outcome = d.tap(rect[0] + 40.0, 372.0 + 14.0 + 4.0 * 29.0);
     assert_eq!(
         outcome.last_action(),
         "project-create-cancel",
@@ -27369,6 +27371,37 @@ fn a_painted_project_session_row_opens_the_session_that_painted_there() {
         "s-1",
         "the first painted session opens, not the one below it"
     );
+}
+#[test]
+fn the_empty_filter_row_is_not_the_create_affordance() {
+    // A query that filters every row out paints React's inert "No projects
+    // found." cell on the first band; no "+ New project" paints, so no band
+    // opens the create capture.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the search control");
+    d.tap(sx, sy);
+    d.insert_text("no such project".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects found."));
+    assert!(!texts.iter().any(|t| t == "+ New project"));
+
+    let (x, y) = painted_projects_point(0);
+    let outcome = d.tap(x, y);
+    assert_ne!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreate"],
+        Value::Null,
+        "the empty-filter cell is inert"
+    );
+    assert_eq!(s["selectedProjectId"], Value::Null);
 }
 #[test]
 fn the_detail_slot_after_its_sessions_never_reaches_the_list_affordance() {
