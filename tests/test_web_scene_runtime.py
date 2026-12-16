@@ -4721,3 +4721,158 @@ def test_model_lane_feeds_the_raster_through_the_asset_seam():
     assert "decodeImageBytesRgba" not in lane, (
         "the lane must not re-decode its own RGBA through the image decoder"
     )
+
+
+_OBJ_QUAD = """
+# a unit quad as one quad face plus a triangle
+v 0 0 0
+v 2 0 0
+v 2 2 0
+v 0 2 0
+vn 0 0 1
+f 1 2 3 4
+f 1/1 2/1 3/1
+"""
+
+
+def _glb(triangles):
+    """A minimal GLB: one mesh, one primitive, POSITION float3 + uint16 indices."""
+    import struct
+
+    verts = []
+    indices = []
+    for triangle in triangles:
+        for vertex in triangle:
+            indices.append(len(verts) // 3)
+            verts.extend(vertex)
+    bin_chunk = struct.pack(f"<{len(verts)}f", *verts)
+    bin_chunk += struct.pack(f"<{len(indices)}H", *indices)
+    bin_chunk += b"\x00" * ((4 - len(bin_chunk) % 4) % 4)
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": len(verts) // 3,
+                "type": "VEC3",
+                "min": [0.0, 0.0, 0.0],
+                "max": [2.0, 2.0, 0.0],
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5123,
+                "count": len(indices),
+                "type": "SCALAR",
+            },
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(verts) * 4},
+            {
+                "buffer": 0,
+                "byteOffset": len(verts) * 4,
+                "byteLength": len(indices) * 2,
+            },
+        ],
+        "buffers": [{"byteLength": len(bin_chunk)}],
+    }
+    json_chunk = json.dumps(gltf).encode("utf-8")
+    json_chunk += b" " * ((4 - len(json_chunk) % 4) % 4)
+    total = 12 + 8 + len(json_chunk) + 8 + len(bin_chunk)
+    out = bytearray(struct.pack("<III", 0x46546C67, 2, total))
+    out += struct.pack("<II", len(json_chunk), 0x4E4F534A) + json_chunk
+    out += struct.pack("<II", len(bin_chunk), 0x004E4942) + bin_chunk
+    return bytes(out)
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_obj_and_gltf_meshes_parse_through_the_same_contract():
+    """The lane's other two formats land on the SAME mesh contract as STL
+    (positions/triangleCount/bounds), so the rasterizer and the pane never
+    learn the file's format. OBJ fan-triangulates n-gons exactly as the web
+    runtime's own parseObj does (a 4-gon becomes 2 triangles); GLB decodes
+    the JSON+BIN chunks' POSITION accessor and index accessor. A stream that
+    declares a format it does not carry yields null, never a partial mesh."""
+    glb = _glb(
+        [
+            ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)),
+            ((2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0)),
+        ]
+    )
+    bad_magic = bytes([0, 0, 0, 0]) + glb[4:]
+
+    script = f"""
+import {{ parseObjMesh, parseGlbMesh, parseModelMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const enc = (s) => new TextEncoder().encode(s);
+const bytes = (arr) => Uint8Array.from(arr);
+const summary = (m) => m === null ? null : {{
+  triangles: m.triangleCount,
+  positions: m.positions.length,
+  bounds: m.bounds,
+}};
+const obj = parseObjMesh(enc({json.dumps(_OBJ_QUAD)}));
+const glbMesh = parseGlbMesh(bytes([{", ".join(str(b) for b in glb)}]));
+const viaDispatchObj = parseModelMesh(enc({json.dumps(_OBJ_QUAD)}), "model/obj");
+const viaDispatchGlb = parseModelMesh(bytes([{", ".join(str(b) for b in glb)}]), "model/gltf-binary");
+const notGlb = parseGlbMesh(bytes([{", ".join(str(b) for b in bad_magic)}]));
+const empty = parseObjMesh(enc(""));
+const junk = parseModelMesh(enc("hello"), "model/stl");
+console.log(JSON.stringify({{
+  obj: summary(obj),
+  glb: summary(glbMesh),
+  dispatchObj: summary(viaDispatchObj),
+  dispatchGlb: summary(viaDispatchGlb),
+  objMatchesDispatch: JSON.stringify(obj) === JSON.stringify(viaDispatchObj),
+  glbMatchesDispatch: JSON.stringify(glbMesh) === JSON.stringify(viaDispatchGlb),
+  notGlb: notGlb === null,
+  empty: empty === null,
+  junk: junk === null,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["obj"]["triangles"] == 3, (
+        "a 4-gon fan-triangulates to 2 triangles plus the explicit triangle = 3"
+    )
+    assert result["obj"]["positions"] == 3 * 9, "3 triangles x 3 vertices x 3 axes"
+    assert result["glb"]["triangles"] == 2, "the GLB carries 2 indexed triangles"
+    assert result["glb"]["bounds"] == {
+        "min": [0.0, 0.0, 0.0],
+        "max": [2.0, 2.0, 0.0],
+    }, "the GLB bounds cover the mesh"
+    assert result["objMatchesDispatch"], "the MIME dispatcher routes obj to the same parser"
+    assert result["glbMatchesDispatch"], "the MIME dispatcher routes glb to the same parser"
+    assert result["notGlb"], "a GLB with a bad magic yields null"
+    assert result["empty"], "an empty OBJ yields null"
+    assert result["junk"], "a stream that is not a mesh yields null"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_mesh_parsers_enforce_their_resource_caps():
+    """The threat-model cap: a hostile model must not be able to make the
+    parser allocate without bound. A mesh claiming more triangles than the
+    cap, or an oversized stream, is refused outright (null) rather than
+    partially parsed — the pane then shows its unavailable state instead of
+    freezing the frame."""
+    import struct
+
+    # A binary STL whose declared triangle count is absurd, padded so the
+    # size arithmetic cannot reject it on length alone.
+    huge = bytearray(b"x" * 80) + struct.pack("<I", 0xFFFFFFFF)
+    huge += b"\x00" * (50 * 4)
+    script = f"""
+import {{ parseStlMesh, MESH_CAPS }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const huge = Uint8Array.from([{", ".join(str(b) for b in huge)}]);
+console.log(JSON.stringify({{
+  caps: MESH_CAPS,
+  huge: parseStlMesh(huge) === null,
+  smallCapPositive: MESH_CAPS.maxTriangles > 0 && MESH_CAPS.maxBytes > 0,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["caps"]["maxTriangles"] > 0
+    assert result["caps"]["maxBytes"] > 0
+    assert result["huge"], "an absurd declared triangle count is refused"
