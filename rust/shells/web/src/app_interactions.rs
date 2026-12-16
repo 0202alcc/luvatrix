@@ -65,6 +65,25 @@ const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
 /// not invented ones.
 const COLOR_PRIMARY: Rgba = Rgba(105, 154, 137, 255);
 const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
+
+// ── Developer parity: the /dev screen's paint tokens (React's own light
+// theme, apps/drive-next globals.css; the v3 Figma snapshot carries no
+// Developer-area frames, so the page paint is React-derived — the
+// standing call) ─────────────────────────────────────────────────────────────
+/// --background = gray-50 oklch(98.5% 0.001 106) → sRGB.
+const DEV_BG: Rgba = Rgba(250, 250, 249, 255);
+/// --accent = gray-100 oklch(95.6% 0.009 107) — the Skeleton's own fill.
+const DEV_SKELETON: Rgba = Rgba(241, 241, 234, 255);
+/// --muted-foreground = gray-600 @ 60% over the card's white (the cards'
+/// muted text; the projects slice measured the same composite).
+const DEV_MUTED: Rgba = Rgba(130, 133, 131, 255);
+/// --border = #E1E1E1.
+const DEV_BORDER: Rgba = Rgba(225, 225, 225, 255);
+/// The overlay z-band the dev page paints in (above every screen band).
+const DEV_Z_BASE: i64 = 400;
+/// The shell's 14px line box (the runtime's own metric, size × 1.45) —
+/// the height the wrapped description stacks by.
+const DEV_LINE_14: f64 = 14.0 * 1.45;
 // The painted placeholder's own style, measured from the real frames'
 // scenes (both frames identical): 14px Switzer, dark text at 60% alpha,
 // 20px line height, vertically centered in a 135x20 box. The focused /
@@ -82,14 +101,363 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
+/// React's DEV_TOOL_LINKS (dev-tools-chrome.tsx), in its exact order —
+/// the chrome link rail; the sandbox-gated analytics link rides first
+/// when the page is sandbox.
+const DEV_ANALYTICS_LINK: (&str, &str) = ("Self-serve Analytics", "/dev/analytics");
+const DEV_RAIL_LINKS: &[(&str, &str)] = &[
+    ("Drive Explorer", "/dev/drive"),
+    ("Operations", "/dev/operations"),
+    ("Index Operations", "/dev/index"),
+    ("Background Tasks", "/dev/tasks"),
+    ("Index File Requests", "/dev/index-file-requests"),
+    ("Assistant Sessions", "/dev/assistant"),
+    ("Agent Traces", "/dev/agent-traces"),
+    ("Trace Replay", "/dev/trace-replay"),
+    ("Workflows", "/dev/workflows"),
+    ("Skills", "/dev/skills"),
+    ("Agent Role Play", "/dev/agent/role-play"),
+    ("Artifacts", "/dev/artifacts"),
+    ("Drive Syncs", "/dev/drive-syncs"),
+    ("Temporary Files", "/dev/temporary-files"),
+    ("Permissions", "/dev/permissions"),
+    ("Projects", "/dev/projects"),
+    ("Organizations", "/dev/organizations"),
+    ("Billing Debug", "/dev/admin/billing"),
+    ("Test Spend", "/dev/spend"),
+    ("Spend Pools", "/dev/pools"),
+    ("Contracts", "/dev/contract"),
+    ("Stripe", "/dev/stripe"),
+    ("Integrations", "/dev/integrations"),
+    ("MCP Usage", "/dev/mcp"),
+    ("Usage", "/dev/usage"),
+    ("Onboarding", "/dev/onboarding"),
+    ("Announcements", "/dev/announcements"),
+];
+
+/// One landing card (page.tsx's render order): the title, the
+/// description, the count key (None = the glyph slot React renders for
+/// the cards with no DB count), the slot's own text, the button label,
+/// and the route. The sandbox-gated analytics card rides first when the
+/// scanned page is sandbox.
+struct DevCard {
+    title: &'static str,
+    description: &'static str,
+    count_key: Option<&'static str>,
+    slot: &'static str,
+    button: &'static str,
+    href: &'static str,
+    sandbox_only: bool,
+}
+
+const DEV_CARDS: &[DevCard] = &[
+    DevCard {
+        title: "Drive Explorer",
+        description: "Navigate the file system just like the main app, but with development info, file IDs, processing status, and debug tools.",
+        count_key: Some("folderCount"),
+        slot: "",
+        button: "Explore Drive",
+        href: "/dev/drive",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "MCP Usage",
+        description: "See who has configured MCPs, which servers they use, and recorded tool-call activity.",
+        count_key: Some("mcpConnectionCount"),
+        slot: "",
+        button: "View MCP Usage",
+        href: "/dev/mcp",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Operations Explorer",
+        description: "Explore how long operations take per file version, including size and page counts.",
+        count_key: None,
+        slot: "\u{23f1}\u{fe0f}",
+        button: "Open Explorer",
+        href: "/dev/operations",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "PDF Load Test",
+        description: "Fire a configurable burst of pdf-jobs-queue operations across render-pages, page-count, full-file and page-with-bounding-box pdftotext, and page-dimensions to validate queue scaling and throughput.",
+        count_key: None,
+        slot: "\u{26a1}",
+        button: "Open Load Test",
+        href: "/dev/pdf-load-test",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Drive Syncs",
+        description: "Manage integration drive syncs. View sync status, timestamps, and perform actions like resetting or deleting syncs.",
+        count_key: Some("driveSyncCount"),
+        slot: "",
+        button: "Manage Syncs",
+        href: "/dev/drive-syncs",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Folder Syncs",
+        description: "Sync folders from any integration to upload integration. Files are copied every 10 minutes with all metadata preserved.",
+        count_key: None,
+        slot: "\u{1f504}",
+        button: "Manage Folder Syncs",
+        href: "/dev/folderSyncs",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Index File Requests",
+        description: "View all index file requests, their runs, and processing status. Track file operations and debug indexing issues.",
+        count_key: Some("indexFileRequestCount"),
+        slot: "",
+        button: "View Requests",
+        href: "/dev/index-file-requests",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Permission Sets",
+        description: "Explore how permissions are structured across files, groups, and users. View permission sets and their relationships.",
+        count_key: Some("permissionSetCount"),
+        slot: "",
+        button: "Explore Permissions",
+        href: "/dev/permissions",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Workflows",
+        description: "Inspect the Workflow + WorkflowVersion tables. Read-only view into versions, attached resources, and permission roles.",
+        count_key: Some("workflowCount"),
+        slot: "",
+        button: "Browse Workflows",
+        href: "/dev/workflows",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Artifacts",
+        description: "Manage artifacts - markdown documents and templates that can be seeded to assistants or used standalone.",
+        count_key: Some("artifactCount"),
+        slot: "",
+        button: "Manage Artifacts",
+        href: "/dev/artifacts",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Tags",
+        description: "Manage file tags, add/remove files from tags, and toggle indexed status for tag-based indexing.",
+        count_key: Some("tagCount"),
+        slot: "",
+        button: "Manage Tags",
+        href: "/dev/tags",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Projects",
+        description: "Manage projects to organize files, tags, and assistant sessions with shared permissions.",
+        count_key: Some("projectCount"),
+        slot: "",
+        button: "Manage Projects",
+        href: "/dev/projects",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Integrations",
+        description: "View configured integrations, their status, and connected users. Manage SharePoint, Egnyte, and other service connections.",
+        count_key: Some("integrationCount"),
+        slot: "",
+        button: "View Integrations",
+        href: "/dev/integrations",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Spend Events",
+        description: "Track spend events by model, user, assistant, and project. View per-request cost breakdowns.",
+        count_key: Some("spendEventCount"),
+        slot: "",
+        button: "View Usage",
+        href: "/dev/usage",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Spend Pools",
+        description: "Inspect pool hierarchy, permissions, balances, and immutable funding history across this instance.",
+        count_key: Some("poolCount"),
+        slot: "",
+        button: "Browse Pools",
+        href: "/dev/pools",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Onboarding",
+        description: "Inspect sandbox signup metadata, run Exa company/people/deep/agent enrichment against the current user, and jump straight to any onboarding tour step without walking the whole checklist.",
+        count_key: None,
+        slot: "\u{1f393}",
+        button: "Control Steps",
+        href: "/dev/onboarding",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Announcements",
+        description: "See why each modal, chat banner, changelog card, and hint dot would or wouldn't show for you, preview it, and reset its seen state.",
+        count_key: None,
+        slot: "\u{1f4e3}",
+        button: "Manage",
+        href: "/dev/announcements",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Platform Upsell",
+        description: "Preview the Business / Enterprise upsell modal shown when users hit gated features.",
+        count_key: None,
+        slot: "\u{2191}",
+        button: "Open Preview",
+        href: "/dev/upsell",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Sandbox Setup",
+        description: "Preview the self-serve user collection modal shown to new sandbox users.",
+        count_key: None,
+        slot: "\u{25ce}",
+        button: "Open Preview",
+        href: "/dev/sandbox-setup",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Free-plan Billing",
+        description: "Preview the sandbox billing page for Free users: usage card plus Free / Individual / Business / Enterprise plan options.",
+        count_key: None,
+        slot: "Free",
+        button: "Open Preview",
+        href: "/dev/billing-preview",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Self-serve Stripe",
+        description: "Unified Stripe HTTP client, env/config health, and the billing call sites that share the transport.",
+        count_key: None,
+        slot: "$",
+        button: "Open Stripe Map",
+        href: "/dev/stripe",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Self-serve Analytics",
+        description: "PLG dashboard for sandbox accounts: activation funnel, monetization, growth trends, and users grouped by company.",
+        count_key: None,
+        slot: "\u{2197}",
+        button: "Open Dashboard",
+        href: "/dev/analytics",
+        sandbox_only: true,
+    },
+];
+
+/// One rail link's laid-out rect (the paint and the tap dispatch share
+/// the layout).
+struct DevRailLink {
+    label: &'static str,
+    href: String,
+    x: f64,
+    y: f64,
+    w: f64,
+}
+
+/// One card button's laid-out rect.
+struct DevCardButton {
+    href: &'static str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// One card's laid-out frame (the paint's geometry bundle).
+struct DevCardFrame {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    z: i64,
+}
+
+/// The dev page's shared layout: the rail's link rects, the grid's
+/// start, the card buttons' rects, and the content's bottom edge (the
+/// scroll clamp's input). The paint and the tap dispatch consume the
+/// same computation, so a painted target is exactly a tappable one.
+struct DevLayout {
+    rail: Vec<DevRailLink>,
+    grid_y: f64,
+    buttons: Vec<DevCardButton>,
+    content_bottom: f64,
+}
+
+/// The Development Tools card's three columns (page.tsx's own copy).
+const DEV_TOOLS_CARD_COLUMNS: &[(&str, &[&str])] = &[
+    (
+        "Drive Explorer",
+        &[
+            "Navigate folders like the main app",
+            "View file IDs and version IDs",
+            "Copy IDs to clipboard",
+            "Quick links to debug tools",
+        ],
+    ),
+    (
+        "File Management",
+        &[
+            "View all uploaded files and their versions",
+            "Check processing status (lance, parsing, embedding)",
+            "Preview documents with chunk bbox overlays",
+            "Inspect page texts and metadata",
+        ],
+    ),
+    (
+        "Database Exploration",
+        &[
+            "Browse Lance tables with pagination",
+            "View table schemas and indices",
+            "Inspect row data with smart formatting",
+            "Handle vectors, objects, and large text fields",
+        ],
+    ),
+];
+
+/// The Build Information card's rows: the bold label + the scanned value.
+const DEV_BUILD_ROWS: &[(&str, &str)] = &[
+    ("Namespace:", "namespace"),
+    ("Build Source:", "buildSource"),
+    ("Git Commit SHA:", "gitCommitSha"),
+    ("Environment:", "environment"),
+];
+
+/// The three variable cards' own headers (their SSR state: the loading
+/// skeleton — the client fetch lands with the variables lane).
+const DEV_VARIABLE_CARDS: &[(&str, &str)] = &[
+    (
+        "Organization Settings",
+        "Manage configuration variables scoped to a single organization",
+    ),
+    ("General Settings", "Manage general configuration variables"),
+    ("Dev configuration", "Manage configuration variables"),
+];
+
 const HOME_OPTIONS: &[&str] = &[
     "Home",
     "Projects",
     "Notifications",
     "Workflows",
     "Tags",
+    "Tags",
+    "Codes",
+    "Developer",
+    "Admin",
     "Parse",
 ];
+/// The desktop profile strip's menu (React's sidebar user menu mapped onto
+/// the shell's carried destinations: the Personal Settings entry opens the
+/// settings area, Log out rides the bridge's sign-out watcher; the org
+/// switchers, Help, Changelog, and the platform-surface upsells are the
+/// account area's follow-ups).
+const PROFILE_OPTIONS: &[&str] = &["Personal Settings", "Log out"];
 // ── Parse parity: React's provider constants (parse-settings-provider.tsx) ──
 /// React's DEFAULT_SETTINGS.layoutModel.
 const PARSE_DEFAULT_LAYOUT_MODEL: &str = "nomic-layout-20251215";
@@ -343,6 +711,20 @@ const DESKTOP_CONTROLS: &[Control] = &[
         main_column: false,
     },
     Control {
+        id: "onboarding-callout",
+        kind: Kind::Item,
+        // The Figma callout instance (240x110) at the sidebar footer's
+        // slot, above the profile row; it overlaps the rows region's
+        // bottom, so it sits BEFORE past-rows — the first-hit control
+        // wins the overlap while it paints.
+        x: 8.0,
+        y: 910.0,
+        w: 240.0,
+        h: 110.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
         id: "past-rows",
         kind: Kind::Rows(29.0),
         x: 0.0,
@@ -354,7 +736,7 @@ const DESKTOP_CONTROLS: &[Control] = &[
     },
     Control {
         id: "profile",
-        kind: Kind::Item,
+        kind: Kind::Menu(PROFILE_OPTIONS),
         x: 12.0,
         y: 1040.0,
         w: 232.0,
@@ -434,6 +816,49 @@ const DESKTOP_CONTROLS: &[Control] = &[
         y: 64.0,
         w: 384.0,
         h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
+    // Projects second pass: the filters trigger (React's toolbar button,
+    // the 8px gap after the search input) and the drawer's two input rows
+    // + the clear button. Active only while their surface owns the region.
+    Control {
+        id: "projects-filters",
+        kind: Kind::Item,
+        x: 672.0,
+        y: 64.0,
+        w: 104.0,
+        h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "projects-type-select",
+        kind: Kind::Item,
+        x: 432.0,
+        y: 198.0,
+        w: 328.0,
+        h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "projects-date-input",
+        kind: Kind::Item,
+        x: 432.0,
+        y: 272.0,
+        w: 328.0,
+        h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "projects-clear-filters",
+        kind: Kind::Item,
+        x: 666.0,
+        y: 324.0,
+        w: 94.0,
+        h: 32.0,
         in_card: false,
         main_column: true,
     },
@@ -611,6 +1036,7 @@ impl SharePanel {
         let Some((target, _, _)) = &self.row_menu else {
             return Vec::new();
         };
+
         if target == "org" {
             if self.pending_org.is_some() {
                 return vec!["Cancel".to_string(), "Continue".to_string()];
@@ -773,6 +1199,35 @@ enum DeleteDialogAction {
     Cancel,
     Continue,
 }
+/// Round 23: one draggable source and one drop zone, registered in
+/// frame coordinates by the surface that owns them (the queue panel's
+/// rows are the first consumer; this PR ships the model and nothing on
+/// top).
+#[derive(Clone, PartialEq)]
+struct DragRegion {
+    id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Round 23: the active drag session — the captured source, the
+/// pointer's last position, and the zone currently under it.
+#[derive(Clone)]
+struct DragSession {
+    source_id: String,
+    x: f64,
+    y: f64,
+    over_id: Option<String>,
+}
+
+impl DragRegion {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
+    }
+}
+
 /// Round 17: the chat search dialog's state — React's SearchChatsDialog:
 /// the typed query, the adopted results (searchSessionsAction), and the
 /// loading flag the glue reports while a search is in flight.
@@ -791,6 +1246,49 @@ enum SearchLayoutItem {
     Label(&'static str),
     Row(usize),
 }
+/// Round 20: one pending row of the session's server-side message queue
+/// (React's QueuedAssistantMessage over the AssistantMessageQueue row;
+/// the preview text is the wire content's user.query payload).
+#[derive(Clone)]
+struct QueuedItem {
+    id: String,
+    text: String,
+    row_version: i64,
+    position: i64,
+}
+
+/// Round 20: a tap's routed queue-row action.
+enum QueueHit {
+    Edit(usize),
+    Remove(usize),
+    Send(usize),
+}
+
+/// Round 20: the queue row's inline edit (the rename idiom): the draft,
+/// and the rowVersion captured at edit start — React's
+/// optimistic-concurrency contract (the live version must not ride the
+/// save).
+#[derive(Clone)]
+struct QueueEdit {
+    item_id: String,
+    draft: String,
+    row_version: i64,
+}
+
+/// Round 22: one served model-picker row (React's PickerModel, the
+/// fields the shell consumes).
+#[derive(Clone, PartialEq)]
+struct ModelRow {
+    label: String,
+    value: String,
+    supports_effort: bool,
+}
+
+/// Round 22: the thinking-effort vocabulary (React's
+/// THINKING_EFFORT_VALUES); the default rides DEFAULT_ASSISTANT_MODE.
+const THINKING_EFFORT_VALUES: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const DEFAULT_THINKING_EFFORT: &str = "medium";
+
 /// One adopted search result, with the updatedAt instant the buckets,
 /// stamps, and React's NaN-falls-to-Older rule read (an unparseable
 /// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
@@ -1683,6 +2181,40 @@ struct PdfLayout {
     download: (f64, f64, f64, f64),
 }
 
+// ── CAD viewers parity: the drawing pane's chrome ───────────────────────────
+// The pane is FileViewerContainer (packages/components/src/
+// file-viewer-container.tsx) with the DwgFreeViewer viewportClassName:
+// the same 36px header band (h-9) with px-3 (12px) side insets, but the
+// viewport's own class is px-0 overflow-hidden pt-[35px] — the drawing
+// area is full-bleed under a 35px top inset (the pdf pane's pt-12/px-4
+// does not apply here). The header actions are the React size-xs row
+// (h-7, 28px): the Save button (rendered only when canSave grants) and
+// the shell's labeled Close (the React tab strip's X mapped the pdf
+// lane's way), 8px apart (the pdf lane's action gap). The xs buttons
+// carry fixed widths (the pdf lane's measured-vs-fixed tradeoff: the
+// fixed widths keep the tap targets testable without a font).
+const CAD_HEADER_H: f64 = 36.0;
+const CAD_HEADER_INSET: f64 = 12.0;
+const CAD_VIEWPORT_TOP: f64 = 35.0;
+const CAD_ACTION_GAP: f64 = 8.0;
+const CAD_BUTTON_H: f64 = 28.0;
+const CAD_CLOSE_W: f64 = 88.0;
+const CAD_SAVE_W: f64 = 88.0;
+/// The disabled Save's surface-disabled wash (React's
+/// `disabled:bg-surface-disabled`): the muted gray at half alpha over the
+/// white header, with the border transparent (the disabled outline's own
+/// override) and the muted text (text-disabled).
+const COLOR_SAVE_DISABLED_WASH: Rgba = Rgba(163, 163, 154, 128);
+
+/// The CAD pane's shared layout (the paint and the tap hit-testing's one
+/// source): the full-bleed panel rect, the Save affordance when canSave
+/// grants, and the Close control.
+struct CadLayout {
+    panel: (f64, f64, f64, f64),
+    save: Option<(f64, f64, f64, f64)>,
+    close: (f64, f64, f64, f64),
+}
+
 /// One stacked page card in frame coordinates: (page, x, y, width,
 /// height), scroll-applied.
 type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
@@ -1746,6 +2278,23 @@ pub struct AppInteractions {
     /// Round 17: the chat search surface — React's SearchChatsDialog (a
     /// centered command palette; the sidebar's search button opens it).
     search_dialog: Option<SearchDialog>,
+    /// Round 23: the drag-gestures model — the registered sources and
+    /// drop zones, and the active drag session.
+    drag_sources: Vec<DragRegion>,
+    drop_zones: Vec<DragRegion>,
+    drag: Option<DragSession>,
+    /// Round 20: the active session's pending-message queue (React's
+    /// QueuedListPanel data, server-owned state).
+    queue: Vec<QueuedItem>,
+    queue_ready: bool,
+    /// React's isQueuePaused — true only while pending rows exist.
+    queue_paused: bool,
+    /// The multi-row panel's collapsed state (React's collapsible).
+    queue_collapsed: bool,
+    /// The open inline edit on a queue row.
+    queue_edit: Option<QueueEdit>,
+    /// The last committed queue edit (id, draft, rowVersion-at-start).
+    queue_edit_committed: Option<(String, String, i64)>,
     /// Round 18: the search clock — now and the viewer's LOCAL midnight
     /// (the glue feeds both; React groups days in the viewer's zone).
     search_now_ms: f64,
@@ -1786,9 +2335,64 @@ pub struct AppInteractions {
     /// Tags slice 3: the adopted tag detail — Some while the detail
     /// sub-screen is open (the screen opens when its data lands).
     tag_detail: Option<TagDetail>,
+    /// Codes parity: the shell's screen — the home-pill's Codes
+    /// destination opens the codes family (the four /codes pages
+    /// React serves under one layout); Home and a new session return
+    /// to the chat surface. State first; the paint follows (desktop
+    /// first, like the workflows page).
+    codes_screen: bool,
+    /// Codes parity: the family's open page (React's route: the
+    /// layout's own nav tabs and the pages' links navigate between
+    /// them; the destination opens on the Explorer, the route's
+    /// default).
+    codes_page: CodesPage,
+    /// Codes parity: the explorer page's scanned props (the
+    /// /codes?params page's flight scan — the CodesQueryExplorer
+    /// client component's own props). None until the first scan
+    /// lands; the paint renders the chrome either way.
+    codes_explorer: Option<CodesExplorerData>,
+    /// Codes parity: the documents page's scanned props (the
+    /// /codes/documents page's flight scan — DocumentsFilter's props).
+    codes_documents: Option<CodesDocumentsData>,
+    /// Codes parity: the model-codes page's scanned props (the
+    /// /codes/model-codes page's flight scan — ModelCodesList's
+    /// props).
+    codes_model_codes: Option<CodesModelCodesData>,
+    /// Codes parity: the explorer select's open menu (React's Select's
+    /// dropdown: jurisdiction, code year, code family) — the anchor
+    /// keeps the opened select.
+    codes_select_open: Option<&'static str>,
+    /// Codes parity: the documents page's jurisdiction filter (React's
+    /// client state — no refetch; None is the "All jurisdictions"
+    /// placeholder value).
+    codes_documents_jurisdiction: Option<String>,
+    /// Codes parity: the documents filter select's open state.
+    codes_documents_select_open: bool,
+    /// Codes parity: the model-codes family multi-select's open state
+    /// and its inner search draft (React's MultiSelect: a search input
+    /// inside the dropdown, the same input-capture contract the rename
+    /// and project-create contexts ride).
+    codes_families_open: bool,
+    codes_family_search: Option<String>,
+    /// Codes parity: the family multi-select's checked families (React's
+    /// selectedFamilies — the codes list filters to them; empty is all).
+    codes_family_selected: Vec<String>,
+    /// Codes parity: the explorer's selection request counter (the
+    /// one-shot the glue refetches the /codes?params scan on; React's
+    /// router.push rides the URL).
+    codes_selection_request_seq: u64,
+    /// Codes parity: the model-codes accordion's open year entries
+    /// (React's single-collapsible accordion, keyed per code's
+    /// shortTitle + year).
+    codes_accordions_open: Vec<String>,
+    /// Codes parity: the processed-items copy's one-shot observable
+    /// (a seq counter — the glue writes React's clipboard payload and
+    /// dedupes on the seq, the same shape the fetch triggers ride).
+    codes_copy_seq: u64,
     /// Workflows parity: the scanned /workflows page rows (the bridge's
     /// `getWorkflowsPageData()` output), last-used order as scanned.
     workflows: Vec<WorkflowRow>,
+    nomic_templates: Vec<WorkflowRow>,
     /// Workflows parity: the shell's screen — the sidebar's Workflows
     /// destination opens the workflows browse surface (the list; a
     /// workflow's run surface follows); Home and a new session return
@@ -1890,12 +2494,34 @@ pub struct AppInteractions {
     /// consumed by the next submit; the glue creates the project and
     /// refetches the list).
     project_create_committed: Option<String>,
+    /// Projects second pass: the create capture's carried file ids
+    /// (React's wizard pre-selecting Drive's Create-project-from-files
+    /// selection — fileIds=). The plain creates carry none; the commit
+    /// keeps them published beside the one-shot commit (the bridge reads
+    /// both), the cancel and every screen leave drop them.
+    project_create_files: Option<Vec<String>>,
     /// Projects slice 4: the projects list's search query (React's input
     /// value) and its focus. The query persists across an outside tap
     /// (React keeps the input's value on blur) and resets when the screen
     /// is left (React unmounts the input).
     projects_search: String,
     projects_search_focus: bool,
+    /// Projects second pass: the filters drawer's state — React's
+    /// ProjectFilters (the type sentinel 'nomic' matches the
+    /// null-integration rows; the created-on string is the ISO date
+    /// prefix), the drawer's open anchor, the type options' open menu,
+    /// and the date capture's draft (an input context like the create
+    /// capture).
+    projects_filter_type: Option<String>,
+    projects_filter_created_on: Option<String>,
+    projects_filter_menu: Option<(f64, f64)>,
+    projects_type_menu_open: bool,
+    projects_date_capture: Option<String>,
+    /// Projects second pass: the viewer's pinned project ids (the home
+    /// pins payload's project entries — listPins' home scope carries both
+    /// kinds). Drives the list's pinned-first sort and the published
+    /// flag; a dropped pin unpins on the next adopt.
+    pinned_project_ids: Vec<String>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -1939,6 +2565,12 @@ pub struct AppInteractions {
     /// from the invoker's getPersonalUploadsFolderId read (the React
     /// provider's own mount-time fetch); an empty id clears.
     personal_uploads_folder_id: Option<String>,
+    /// Projects second pass: the viewer's user id (React's auth context's
+    /// userId) — the Create-project-from-files gate's owner comparisons
+    /// read it (willMoveIntoProject's owner clause). The bridge adopts it
+    /// from the invoker's getViewerId read; an empty id clears, and an
+    /// unknown id keeps the gate fail-closed.
+    viewer_id: Option<String>,
     /// Drive slice 2: the open drive row menu (the file id + the anchor
     /// point + the delete-confirm step).
     drive_row_menu: Option<DriveRowMenu>,
@@ -1984,6 +2616,16 @@ pub struct AppInteractions {
     drive_rename_committed: Option<(String, String)>,
     pdf_request: Option<PdfRequest>,
     pdf_seq: u64,
+    /// CAD viewers parity: the pending drawing request (the pdfRequest
+    /// seq pattern) and the open drawing pane's data (None until a
+    /// file-info adopt names one).
+    cad_request: Option<CadRequest>,
+    cad_seq: u64,
+    cad: Option<CadDocument>,
+    /// The file whose file-info resolved with NO version id (the lane's
+    /// not-ready adopt): the file page paints React's not-ready copy for
+    /// it until the same file's adopt names a version.
+    cad_not_ready: Option<String>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -2004,20 +2646,44 @@ pub struct AppInteractions {
     /// coordinates, when that label painted.
     footer_more_rect: Option<(f64, f64, f64, f64)>,
     footer_less_rect: Option<(f64, f64, f64, f64)>,
-    /// Round 8: the server-provided model picker rows — (label, value)
-    /// pairs; the label paints, the value rides the launch paths. None
-    /// keeps the compiled demo rows (the fail-soft default while the
-    /// invoker is unserved).
-    model_options: Option<Vec<(String, String)>>,
+    /// Round 8: the server-provided model picker rows; the label paints,
+    /// the value rides the launch paths, and (round 22) the row carries
+    /// React's supportsThinkingEffort gate. None keeps the compiled demo
+    /// rows (the fail-soft default while the invoker is unserved).
+    model_options: Option<Vec<ModelRow>>,
+    /// Round 22: the recommended list — the picker's first screen, each
+    /// row the effort clicking it applies (React's recommended).
+    model_recommended: Vec<(String, String)>,
     /// Round 8: the picker's selection — "auto" or a served model name.
     /// The launch paths carry it (interactive settingsMessages.model /
     /// v0 launch body.model).
     selected_model: String,
+    /// Round 22: the thinking effort — low/medium/high/xhigh, default
+    /// medium; the picker pick and the sticky restore resolve it through
+    /// React's supportsThinkingEffort gate.
+    selected_effort: String,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
     /// adopted from the served flight stream (dedicated until it lands).
     self_serve: bool,
+    // ── Developer parity: the /dev tools screen (React's spec) ───────────────
+    /// The screen flag: drive-next's /dev route group is the sysadmin
+    /// tools surface, a full-bleed layout with NO dashboard sidebar and
+    /// no composer — while it is open the compiled app chrome yields the
+    /// whole frame (the paint follows). Home and a new session return to
+    /// the chat surface.
+    dev_screen: bool,
+    /// The scanned /dev landing state (the bridge's getDevPageData()
+    /// output): the sandbox gate, the twelve rendered counts (None = the
+    /// scan read nothing — a visible gap, never a guessed zero), and the
+    /// build info strings. The screen's loading shape (React's own
+    /// Suspense skeleton) paints until this lands.
+    dev_page: Option<DevPageData>,
+    /// The dev page's scroll offset (React's document scroll: the wheel
+    /// moves the ~2500px page under a fixed viewport, clamped at both
+    /// ends; a fresh open resets it — React's remount rule).
+    dev_scroll: f64,
     // ── Global-search parity: the /search results page (the drive-search
     // submit intent's consumer; React is the spec) ───────────────────────────
     /// The screen flag: the /search results page owns the main column the
@@ -2096,6 +2762,25 @@ pub struct AppInteractions {
     search_integrations: Vec<SearchIntegration>,
     /// The integration Select's open menu (React's SelectContent).
     search_scope_menu_open: bool,
+    /// The header action bar's create-folder capture (React's
+    /// NewFolderDialog through the shell's edit-card idiom over the band).
+    search_create_draft: Option<String>,
+    /// The create commit's one-shot observable (the drive root as the
+    /// parent, the name) — the bridge's createFolder + the page refetch.
+    search_create_committed: Option<(String, String)>,
+    /// The ⌘K global file palette (React's GlobalFileSearchDialog hosted by
+    /// GlobalSearchShortcut): the open flag, the live query, the results,
+    /// and the keyboard highlight. Open resets both (React's rule).
+    file_palette: Option<FilePalette>,
+    /// The rows' live status overlay (the /api/files/watch envelopes):
+    /// per-file per-operation (fileId, operation, status, updatedAt)
+    /// entries the last-writer-wins merge keeps, re-derived into the row's
+    /// status at publish time.
+    search_status_overlay: Vec<(String, String, String, Option<String>, String)>,
+    /// The watch's published subscription key (the visible ids,
+    /// deduped-sorted-joined — React's key rule); the bridge opens the SSE
+    /// on it and clears when it publishes null.
+    search_status_watch: Option<String>,
     // ── Parse parity: the /developer/parse playground (React is the spec;
     // no Figma frame carries the surface — the frozen v3 snapshot's frames
     // are the Assistant chat pages only) ────────────────────────────────────
@@ -2187,6 +2872,20 @@ pub struct AppInteractions {
     parse_pages: Vec<RenderedPage>,
     parse_viewer_scroll: f64,
     parse_pages_request: Option<(String, u64)>,
+    // ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────
+    /// The screen flag: the /onboarding hub owns the main column the way
+    /// the results page does (destinations-exclusive with every screen).
+    onboarding_screen: bool,
+    /// The adopted settings (the server action's GettingStartedSettings;
+    /// None until the bridge's first adopt).
+    onboarding_settings: Option<OnboardingSettings>,
+    /// React's localStorage pref (`getting-started-sidebar-visible`,
+    /// default true; the bridge's lane publishes it).
+    onboarding_sidebar_pref: bool,
+    /// The one-shot write observables (the bridge calls the real actions
+    /// and refetches; the workflowDelete precedent).
+    onboarding_task_started: Option<String>,
+    onboarding_task_committed: Option<String>,
     /// PDF viewer phase 3 (Lane A): the open document and its rendered
     /// pages (None until a file-info adopt names one).
     pdf: Option<PdfDocument>,
@@ -2209,6 +2908,84 @@ pub struct AppInteractions {
     /// Misc parity: the full-frame screen owner (the React routes served
     /// outside the dashboard layout). None = the dashboard owns the frame.
     misc_screen: Option<MiscScreen>,
+    // ── Admin parity (LPM-15): the admin route group's surfaces ─────────────
+    /// The screen flag: the admin route group owns the main column
+    /// topmost of the screen chain (React's (admin) group replaces the
+    /// app chrome; the destinations-exclusive entry).
+    admin_screen: bool,
+    /// The active admin page (React's pathname inside the group). The
+    /// Overview's page body paints the adopted cards; the other pages
+    /// paint their React-derived bodies (the data blocks render React's
+    /// own while-streaming shapes — the server-component data has no
+    /// shell lane yet).
+    admin_nav: Option<String>,
+    /// The settings page's active tab (React's ?tab= param; None is the
+    /// bare URL's General default).
+    admin_settings_tab: Option<String>,
+    /// The /admin Overview's server-rendered page data (the invoker's
+    /// extractAdminOverviewPageData shape): the setup steps, the usage
+    /// metrics, the active-users chart block, the banner count, and the
+    /// nav gates. None until the bridge's lane lands the page scan.
+    admin_data: Option<AdminOverviewData>,
+    /// The banner's session dismissal (React's local dismissed state).
+    admin_banner_dismissed: bool,
+    /// The expanded setup step (React's selectedId; defaults to the first
+    /// non-done step when the data lands).
+    admin_selected_step: Option<String>,
+    /// The Analytics group's collapsible state (React's defaultOpen).
+    admin_analytics_open: bool,
+    // ── Settings parity: the /settings pages (LPM-14; React is the spec) ────
+    /// The screen flag: the settings area owns the main column the way the
+    /// workflows surface does (Home and a new session return to the chat
+    /// surface). Entered from the hamburger's Settings destination (the
+    /// React drawer's map of the sidebar user menu's Personal Settings).
+    settings_screen: bool,
+    /// The open settings page (React's route under /settings; the rail's
+    /// own destination switches it).
+    settings_page: SettingsPage,
+    /// The overview page's scanned six cards (the bridge's
+    /// getNomicSettingsOverview output; null until a scan lands).
+    settings_overview: Option<SettingsOverview>,
+    /// The notifications page's scanned preference rows ({group, enabled};
+    /// the shell's bounds drop rows outside the schema's groups).
+    settings_notifications: Option<Vec<SettingsNotificationPref>>,
+    /// The onboarding page's scanned settings (the card's full shape).
+    settings_onboarding: Option<SettingsOnboarding>,
+    /// The onboarding page's reset confirmation (React's
+    /// ConfirmationDialog stands between Reset progress and the commit).
+    settings_reset_confirm: bool,
+    /// The integrations page's branch (the org render's per-service rows
+    /// or the sandbox upsell's marker).
+    settings_integrations: Option<SettingsIntegrations>,
+    /// The MCP page's scanned catalog rows (the raw McpPlugin objects;
+    /// the member policy's derivations ride the shell).
+    settings_mcp_plugins: Option<Vec<Value>>,
+    /// The General page's account identity (the /api/docs-session lane
+    /// the bridge feeds; null until it lands).
+    settings_profile: Option<SettingsProfile>,
+    /// The appearance state React binds to localStorage: the theme
+    /// (next-themes' `theme` key; the None default paints System) and
+    /// the getting-started guide's sidebar visibility
+    /// (readShowGuideInSidebar; the None default paints ON).
+    settings_theme: Option<String>,
+    settings_guide_sidebar: Option<bool>,
+    /// The theme select's open menu (React's SelectContent popup).
+    settings_theme_menu: bool,
+    /// The usage page's scanned window (the range shell's range plus the
+    /// summary tiles' props).
+    settings_usage: Option<SettingsUsage>,
+    /// The usage breakdown card's selected slice family (React's local
+    /// useState('source'); None is Source).
+    settings_usage_breakdown: Option<String>,
+    /// The write lanes' one-shot observables (the glue invokes the
+    /// actions and refetches the page's scan; the shell flips the
+    /// optimistic state first, React's useOptimistic rule).
+    settings_email_committed: Option<(String, bool)>,
+    settings_onboarding_reset_committed: Option<u64>,
+    /// The Open guide button's one-shot (React's handleOpenGuide: the
+    /// bridge ensures the guide is enabled, then opens it).
+    settings_guide_open_committed: Option<u64>,
+    settings_seq: u64,
     /// The thumbnails rail (the React ThumbnailsToggle's state) and its
     /// width (the Resizer's drag).
     pdf_thumbs_open: bool,
@@ -2248,6 +3025,44 @@ pub struct AppInteractions {
     pdf_download_busy: bool,
 }
 
+/// One setup step (React's SetupStep, normalized by the invoker's
+/// extractor): the title/description, the live-check status, and the
+/// step's action buttons.
+#[derive(Clone, Debug)]
+struct AdminSetupStep {
+    id: String,
+    title: String,
+    description: Option<String>,
+    guide_href: Option<String>,
+    done: Option<bool>,
+    summary: Option<String>,
+    actions: Vec<(String, String)>,
+}
+
+/// One usage-limit metric card (React's UsageLimitMetric).
+#[derive(Clone, Debug)]
+struct AdminUsageMetric {
+    label: String,
+    used: f64,
+    total: Option<f64>,
+    percent: Option<f64>,
+    badge: Option<String>,
+    detail: Option<String>,
+    show_dollar_sign: bool,
+    show_contact_link: bool,
+}
+
+/// The /admin Overview's page data (the invoker's overview shape).
+#[derive(Clone, Debug, Default)]
+struct AdminOverviewData {
+    steps: Vec<AdminSetupStep>,
+    metrics: Vec<AdminUsageMetric>,
+    users_data: Vec<(String, f64)>,
+    users_totals: Option<AdminUsersTotals>,
+    banner_count: Option<u64>,
+    enabled_gates: Vec<String>,
+}
+
 /// The pill's pointer tools (React's `choosePointerTool`); Select is the
 /// viewer's default mode.
 #[derive(Clone, Copy, PartialEq)]
@@ -2275,6 +3090,14 @@ struct SearchHit {
     status_label: &'static str,
     crumbs: Vec<(String, String)>,
     session_id: Option<String>,
+    /// The snapshot's own CHUNK_V2 membership (the live overlay's indexed
+    /// input — React's isFileIndexed reads the server snapshot, the
+    /// overlay only drives the aggregate status).
+    indexed_snapshot: bool,
+    /// The snapshot's own ProcessChunksV2 operation (status, updatedAt) —
+    /// the overlay's comparison point (React's effectiveDocumentOperations
+    /// overlays over the server snapshot).
+    snapshot_op: Option<(String, String)>,
 }
 
 /// The bridge's fetch trigger (React's performSearch parameters).
@@ -2284,6 +3107,7 @@ struct SearchRequest {
     file_types: String,
     statuses: String,
     integration_id: Option<String>,
+    limit: u32,
     offset: u32,
     append: bool,
     seq: u64,
@@ -2310,6 +3134,21 @@ struct SearchRenameEdit {
 struct SearchIntegration {
     id: String,
     service: String,
+}
+
+/// The ⌘K global file palette's state (React's GlobalFileSearchDialog):
+/// open resets the query and the results; the pick closes and navigates.
+#[derive(Clone)]
+struct FilePalette {
+    query: String,
+    rows: Vec<SearchHit>,
+    cursor: Option<usize>,
+    request: Option<SearchRequest>,
+    seq: u64,
+    /// The latest ADOPTED results' query — a newer typed query that has no
+    /// response yet reads as Searching… (React's isSearching rule).
+    applied_query: String,
+    open_session: Option<(String, u64)>,
 }
 
 /// The parse playground's right-panel tab (React's 'settings' | 'result').
@@ -2418,6 +3257,23 @@ impl AppInteractions {
             }
             return self.outcome(0);
         }
+        // Developer parity: the /dev page owns the whole frame while it
+        // is open (React's own layout — no dashboard chrome under it).
+        // Its affordances dispatch first; every other tap absorbs (the
+        // covered chrome must not respond through the page). The open
+        // menu routes first (the destinations' option select; an outside
+        // tap closes it and counts as executed, the house dismissal).
+        if self.dev_screen {
+            if let Some(menu_index) = self.menu {
+                if let Some(option) = self.menu_option_at(menu_index, x, y) {
+                    self.select_menu_option(menu_index, &option);
+                    return self.outcome(1);
+                }
+                self.menu = None;
+                return self.outcome(1);
+            }
+            return self.dev_surface_tap(x, y);
+        }
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
             if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
@@ -2515,11 +3371,33 @@ impl AppInteractions {
             self.cancel_project_create();
             return self.outcome(1);
         }
+
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
         // real-iPhone bug).
         let mut dismissed = false;
+        // Projects second pass: the open type-options card routes like the
+        // other menus — an option hit selects, an outside tap closes and
+        // keeps dispatching.
+        if self.projects_type_menu_open {
+            if let Some(index) = self.projects_type_option_at(x, y) {
+                let options = self.project_type_options();
+                if let Some((value, _)) = options.get(index) {
+                    self.apply_projects_filter_type(value.clone());
+                }
+                self.projects_type_menu_open = false;
+                return self.outcome(1);
+            }
+            self.projects_type_menu_open = false;
+            dismissed = true;
+        }
+        // Projects second pass: an open date capture swallows the next tap
+        // the same way (an abandoned capture keeps the standing filter).
+        if self.projects_date_capture.is_some() {
+            self.cancel_projects_date_capture();
+            return self.outcome(1);
+        }
         if let Some(menu_index) = self.menu {
             if let Some(option) = self.menu_option_at(menu_index, x, y) {
                 self.select_menu_option(menu_index, &option);
@@ -2709,6 +3587,52 @@ impl AppInteractions {
             dismissed = true;
             return self.outcome(if dismissed { 1 } else { 0 });
         }
+        // Round 20: the queued panel's rows route before the controls —
+        // the header toggles the collapse, a row's rail action emits its
+        // intent, and an inside tap is swallowed.
+        if self.queue_panel_visible() {
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            if x >= hx && x <= hx + hw && y >= hy && y <= hy + hh {
+                if self.queue.len() > 1 {
+                    self.queue_collapsed = !self.queue_collapsed;
+                    self.last_action = if self.queue_collapsed {
+                        "queue-collapse".to_string()
+                    } else {
+                        "queue-expand".to_string()
+                    };
+                    return self.outcome(1);
+                }
+                return self.outcome(1);
+            }
+            if let Some(hit) = self.queue_hit(x, y) {
+                match hit {
+                    QueueHit::Send(index) => {
+                        let id = self.queue[index].id.clone();
+                        self.last_action = format!("queue-steer:{id}");
+                    }
+                    QueueHit::Remove(index) => {
+                        let id = self.queue[index].id.clone();
+                        self.last_action = format!("queue-cancel:{id}");
+                    }
+                    QueueHit::Edit(index) => {
+                        let item = self.queue[index].clone();
+                        self.queue_edit = Some(QueueEdit {
+                            item_id: item.id.clone(),
+                            draft: item.text.clone(),
+                            row_version: item.row_version,
+                        });
+                        self.focus = true;
+                        self.caret_on = true;
+                        self.last_action = format!("queue-edit:{}", item.id);
+                    }
+                }
+                return self.outcome(1);
+            }
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                return self.outcome(1);
+            }
+        }
         // Round 13: the open delete dialog is the topmost surface — a
         // choice row selects, the footer buttons confirm or cancel, an
         // outside tap closes (React's outside dismissal), and nothing
@@ -2764,6 +3688,44 @@ impl AppInteractions {
         // menu's options, a tab chip, the search bar, the row's Run
         // pill, a table row; an outside tap keeps dispatching.
         if self.workflows_screen && self.spec.name == "desktop" {
+            // The gallery tab: the cards' rects own the main column —
+            // the image block and the Run button both name the run (the
+            // run view is the next slice), Clone & Edit names its own
+            // intent (the copy action is unbridged).
+            if self.workflows_visibility == Some(WorkflowsVisibility::Nomic) {
+                for section in self.workflows_gallery_sections() {
+                    for card in &section.cards {
+                        let (rx, ry, rw, rh) = card.run;
+                        if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                            self.set_selection(
+                                "gallery-card".to_string(),
+                                Value::from(card.row_id.clone()),
+                            );
+                            self.selected_workflow = Some(card.row_id.clone());
+                            self.last_action = format!("workflow-run-intent:{}", card.row_id);
+                            return self.outcome(1);
+                        }
+                        let (cx, cy, cw, ch) = card.clone;
+                        if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                            self.last_action = format!("workflow-clone-intent:{}", card.row_id);
+                            return self.outcome(1);
+                        }
+                        if x >= card.x
+                            && x <= card.x + card.w
+                            && y >= card.y
+                            && y <= card.y + NOMIC_CARD_IMAGE_H
+                        {
+                            self.set_selection(
+                                "gallery-card".to_string(),
+                                Value::from(card.row_id.clone()),
+                            );
+                            self.selected_workflow = Some(card.row_id.clone());
+                            self.last_action = format!("workflow-run-intent:{}", card.row_id);
+                            return self.outcome(1);
+                        }
+                    }
+                }
+            }
             if self.workflows_delete_confirm.is_some() {
                 if let Some(label) = self.workflows_confirm_button_at(x, y) {
                     self.execute_workflows_confirm_button(&label);
@@ -2860,6 +3822,44 @@ impl AppInteractions {
                         format!("select-workflow-row:{index}")
                     };
                 }
+            }
+        }
+        // CAD viewers parity: the open drawing pane owns the area it
+        // covers (the pdf pane's rule) — the Close control closes (the
+        // pane's own exit), the disabled Save executes nothing (React's
+        // disabled button), and every other covered tap is swallowed.
+        // Outside the pane (the desktop sidebar) the shell's own
+        // controls keep working, like the React split view.
+        if self.cad.as_ref().is_some_and(|cad| cad.open) {
+            if let Some(layout) = self.cad_layout() {
+                let (px, py, pw, ph) = layout.panel;
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    let hits = |rect: (f64, f64, f64, f64)| {
+                        let (rx, ry, rw, rh) = rect;
+                        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    };
+                    if hits(layout.close) {
+                        return self.close_cad();
+                    }
+                    if let Some(save) = layout.save {
+                        if hits(save) {
+                            return self.outcome(0);
+                        }
+                    }
+                    return self.outcome(0);
+                }
+            }
+        }
+
+        // Codes parity: the destination's own chrome routes before the
+        // frame's controls — the layout's nav tabs, the pages' selects
+        // and their open option menus, the stat cards' View All links,
+        // the jurisdictions' year badges, the model-codes list's
+        // accordion triggers and copy affordance; an outside tap keeps
+        // dispatching (the menus' own dismissal rule).
+        if self.codes_screen && self.spec.name == "desktop" {
+            if let Some(page) = self.codes_dispatch(x, y) {
+                return page;
             }
         }
         // PDF phase 3 (Lane A): the open pages screen owns the area it
@@ -3324,14 +4324,34 @@ impl AppInteractions {
             self.dispatch(index, x, y, is_double, modifiers);
             return self.outcome(1);
         }
+        // Global-search parity: the ⌘K palette is app-wide — its card takes
+        // the taps while it is open (the modal, React's DialogContent).
+        if self.file_palette.is_some() {
+            if let Some(outcome) = self.dispatch_palette_tap(x, y) {
+                return outcome;
+            }
+        }
         // Global-search parity: the results page's own regions answer taps
         // while the screen owns the main column.
+        if let Some(outcome) = self.dispatch_settings_tap(x, y) {
+            return outcome;
+        }
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
+            return outcome;
+        }
+        // Admin parity: the admin surface's own regions answer taps while
+        // it owns the main column (the band, the banner, the cards).
+        if let Some(outcome) = self.dispatch_admin_tap(x, y, is_double, modifiers) {
             return outcome;
         }
         // Parse parity: the playground's own regions answer taps while the
         // screen owns the main column (the sidebar's controls stay live).
         if let Some(outcome) = self.dispatch_parse_tap(x, y, is_double, modifiers) {
+            return outcome;
+        }
+        // Onboarding parity: the hub's own regions answer while the page
+        // owns the main column (the else-body chain rule).
+        if let Some(outcome) = self.dispatch_onboarding_hub_tap(x, y) {
             return outcome;
         }
         // A complete miss dismisses the open search field too.
@@ -3403,6 +4423,10 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.queue_edit.as_mut() {
+            // Round 20: the queue row's inline editor takes the typing.
+            edit.draft.push_str(&text);
+            self.last_action = "queue-type".to_string();
         } else if self.tag_create.is_some() {
             let draft = self.tag_create.get_or_insert_with(String::new);
             draft.push_str(&text);
@@ -3449,6 +4473,10 @@ impl AppInteractions {
             let draft = self.project_create.get_or_insert_with(String::new);
             draft.push_str(&text);
             self.last_action = "project-create-type".to_string();
+        } else if self.projects_date_capture.is_some() {
+            let draft = self.projects_date_capture.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = "projects-date-type".to_string();
         } else if self.projects_search_focus {
             self.projects_search.push_str(&text);
             self.last_action = "projects-search-type".to_string();
@@ -3475,6 +4503,12 @@ impl AppInteractions {
                     self.last_action = "parse-edit-type:yaml".to_string();
                 }
             }
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            // Codes parity: the multi-select's search filters live
+            // (React's MultiSelect search input).
+            let draft = self.codes_family_search.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = format!("codes-family-search:{}", draft);
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -3487,6 +4521,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.queue_edit.as_mut() {
+            edit.draft = text;
+            self.last_action = "queue-type".to_string();
         } else if self.tag_create.is_some() {
             self.tag_create = Some(text);
             self.last_action = "tag-create-type".to_string();
@@ -3495,6 +4532,35 @@ impl AppInteractions {
             // input while it is open.
             rename.draft = text;
             self.last_action = "search-rename-type".to_string();
+        } else if let Some(draft) = self.search_create_draft.as_mut() {
+            // The band's create-folder capture takes the text (the rename's
+            // idiom).
+            *draft = text;
+            self.last_action = "search-create-type".to_string();
+        } else if let Some(palette) = self.file_palette.as_mut() {
+            // The ⌘K palette's field is the active one (React's autoFocus
+            // CommandInput): the query edits live and the typeahead
+            // triggers.
+            palette.query = text;
+            let trimmed = palette.query.trim().to_string();
+            if trimmed.is_empty() {
+                palette.rows.clear();
+                palette.cursor = None;
+                palette.request = None;
+            } else {
+                palette.seq += 1;
+                palette.request = Some(SearchRequest {
+                    query: trimmed,
+                    file_types: String::new(),
+                    statuses: String::new(),
+                    integration_id: None,
+                    limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
+                    offset: 0,
+                    append: false,
+                    seq: palette.seq,
+                });
+            }
+            self.last_action = format!("palette-type:{}", palette.query);
         } else if self.search_bar_open {
             // React's FileSearchBar binds the input to the live query state;
             // the typeahead trigger rides every change.
@@ -3548,6 +4614,9 @@ impl AppInteractions {
         } else if self.project_create.is_some() {
             self.project_create = Some(text);
             self.last_action = "project-create-type".to_string();
+        } else if self.projects_date_capture.is_some() {
+            self.projects_date_capture = Some(text);
+            self.last_action = "projects-date-type".to_string();
         } else if self.projects_search_focus {
             self.projects_search = text;
             self.last_action = "projects-search-type".to_string();
@@ -3571,6 +4640,12 @@ impl AppInteractions {
                     self.last_action = "parse-edit-type:yaml".to_string();
                 }
             }
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            self.codes_family_search = Some(text);
+            self.last_action = format!(
+                "codes-family-search:{}",
+                self.codes_family_search.clone().unwrap_or_default()
+            );
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -3588,6 +4663,32 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Round 20: an open queue edit owns Enter — React's save path.
+        // An empty draft stays editing (React toasts and keeps the
+        // editor); an unchanged draft just exits; otherwise the commit
+        // carries the rowVersion captured at edit start.
+        if let Some(edit) = self.queue_edit.clone() {
+            let next = edit.draft.trim().to_string();
+            if next.is_empty() {
+                self.last_action = "queue-commit-blocked-empty".to_string();
+                return self.outcome(1);
+            }
+            let preview = self
+                .queue
+                .iter()
+                .find(|row| row.id == edit.item_id)
+                .map(|row| row.text.clone())
+                .unwrap_or_default();
+            self.queue_edit = None;
+            self.focus = false;
+            if next == preview {
+                self.last_action = format!("queue-edit-exit:{}", edit.item_id);
+                return self.outcome(1);
+            }
+            self.queue_edit_committed = Some((edit.item_id.clone(), next, edit.row_version));
+            self.last_action = format!("queue-commit:{}", edit.item_id);
+            return self.outcome(1);
         }
         // Tags slice 3: the previous tag-create commit is consumed by the
         // next submit (one-shot semantics for the glue's observer).
@@ -3611,6 +4712,24 @@ impl AppInteractions {
         // Projects slice 1: the previous project-create commit is consumed
         // by the next submit (one-shot semantics for the glue's observer).
         self.project_create_committed.take();
+        // Projects second pass: an open date capture owns Enter first —
+        // the commit sets the Created-on filter (an empty draft clears it,
+        // the field's own clear semantics); never a send.
+        if let Some(draft) = self.projects_date_capture.take() {
+            let value = draft.trim().to_string();
+            self.focus = false;
+            self.projects_filter_created_on = if value.is_empty() {
+                None
+            } else {
+                Some(value.clone())
+            };
+            self.last_action = if value.is_empty() {
+                "projects-date-clear".to_string()
+            } else {
+                "projects-date-commit".to_string()
+            };
+            return self.outcome(1);
+        }
         // Projects slice 1: an open project-create owns Enter the same way
         // — the commit (an empty draft cancels, the rename's own rule),
         // never a send.
@@ -3618,10 +4737,16 @@ impl AppInteractions {
             let name = draft.trim().to_string();
             if name.is_empty() {
                 // An empty draft cancels — a blank name never commits.
+                // The carried files drop with the capture (the abandoned
+                // wizard leaves nothing behind).
+                self.project_create_files = None;
                 self.focus = false;
                 self.last_action = "project-create-cancel".to_string();
                 return self.outcome(1);
             }
+            // The commit KEEPS the carried files published (the bridge's
+            // one-shot observer reads the name and the ids together);
+            // the next capture or cancel resets them.
             self.project_create_committed = Some(name);
             self.focus = false;
             self.last_action = "project-create-commit".to_string();
@@ -3707,22 +4832,8 @@ impl AppInteractions {
         // Drive slice 7: the list-level create capture owns Enter the same
         // way — the commit (an empty draft cancels), the one-shot
         // observable carrying the viewed folder as the parent.
-        self.drive_create_committed.take();
-        if let Some(draft) = self.drive_create_draft.take() {
-            let name = draft.trim().to_string();
-            self.focus = false;
-            if name.is_empty() {
-                self.last_action = "drive-create-cancel".to_string();
-                return self.outcome(1);
-            }
-            let parent = self
-                .drive_target
-                .as_ref()
-                .map(|target| target.id.clone())
-                .unwrap_or_default();
-            self.drive_create_committed = Some((parent, name));
-            self.last_action = "drive-create-commit".to_string();
-            return self.outcome(1);
+        if self.drive_create_draft.is_some() {
+            return self.commit_drive_create();
         }
         // Drive slice 3: the share panel's invite capture owns Enter the
         // same way — the commit (an empty draft cancels), the one-shot
@@ -3789,6 +4900,34 @@ impl AppInteractions {
                 return self.outcome(1);
             }
             return self.outcome(1);
+        }
+        // Global-search parity: the band's create-folder capture owns Enter
+        // the same way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the drive root as the parent.
+        if let Some(draft) = self.search_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.search_bar_open = false;
+            if name.is_empty() {
+                self.last_action = "search-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.search_create_committed = Some((String::new(), name.clone()));
+            self.last_action = "search-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Global-search parity: the ⌘K palette owns Enter when open — the
+        // highlighted hit opens (React's cmdk selection); no highlight and
+        // Enter executes nothing.
+        if self.file_palette.is_some() {
+            if let Some(palette) = self.file_palette.as_ref() {
+                if let Some(cursor) = palette.cursor {
+                    if let Some(action) = self.open_palette_hit(cursor) {
+                        self.last_action = action;
+                        return self.outcome(1);
+                    }
+                }
+            }
+            return self.outcome(0);
         }
         // Global-search parity: the header bar's capture owns Enter — a
         // highlighted suggestion opens (React's combobox rule), otherwise
@@ -3859,6 +4998,13 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        // Settings parity: the settings pages carry no row menus — a
+        // long-press on the covered main column dispatches nothing (the
+        // covered chat rows must not open through the pages); the
+        // sidebar's own rows keep their menus (React's sidebar persists).
+        if self.settings_screen && self.spec.name == "desktop" && x >= 276.0 {
+            return self.outcome(0);
+        }
         // Global-search parity: the page's rename capture swallows the press
         // first, then its own row menu routes like the session one.
         if self.search_rename.is_some() {
@@ -3876,8 +5022,10 @@ impl AppInteractions {
             self.last_action = "search-row-menu-close".to_string();
             return self.outcome(1);
         }
-        if self.search_screen && self.spec.name == "desktop" && y >= SEARCH_ROWS_TOP {
-            let row = ((y - SEARCH_ROWS_TOP) / SEARCH_ROW_PITCH).floor() as usize;
+        let search_shift = self.search_content_shift();
+        if self.search_screen && self.spec.name == "desktop" && y >= SEARCH_ROWS_TOP + search_shift
+        {
+            let row = ((y - SEARCH_ROWS_TOP - search_shift) / SEARCH_ROW_PITCH).floor() as usize;
             if row < self.search_rows.len() && !self.search_row_menu_options_for(row).is_empty() {
                 self.search_row_menu = Some(SearchRowMenu {
                     file_id: self.search_rows[row].id.clone(),
@@ -4149,6 +5297,19 @@ impl AppInteractions {
         utc_absolute_date(updated_ms)
     }
 
+    /// Round 21: the streaming reveal's primitive — replace the
+    /// in-flight assistant bubble's text with the smoothed prefix (the
+    /// glue's reveal controller drives it; React's useStreamingText is
+    /// the behavior being matched). Returns 1 when an in-flight
+    /// assistant row took the text, 0 when none exists (fail soft).
+    pub fn set_streaming_text(&mut self, text: String) -> u32 {
+        let Some(index) = self.thread.iter().rposition(|m| m.role == "assistant") else {
+            return 0;
+        };
+        self.thread[index].text = text;
+        1
+    }
+
     /// Round 17: the glue's search-in-flight flag — React shows
     /// "Searching…" while a request runs with no results yet.
     pub fn set_search_loading(&mut self, loading: bool) -> bool {
@@ -4158,6 +5319,178 @@ impl AppInteractions {
         let changed = dialog.loading != loading;
         dialog.loading = loading;
         changed
+    }
+
+    // ── Round 20 (LPM-11): the queued-list panel — React's
+    // QueuedListPanel over the server's AssistantMessageQueue. ──────────
+
+    /// Adopt `GET /api/assistant/{sessionId}/queue`'s result: pending
+    /// rows only, in `position` order. Sets the queue ready. Returns the
+    /// pending count; fail-closed: garbage adopts nothing.
+    pub fn apply_queue_snapshot(&mut self, items_json: String) -> u32 {
+        let Ok(value) = serde_json::from_str::<Value>(&items_json) else {
+            return 0;
+        };
+        let Some(items) = value.get("items").and_then(Value::as_array) else {
+            return 0;
+        };
+        let parsed: Vec<QueuedItem> = items
+            .iter()
+            .filter_map(|item| {
+                if item.get("status").and_then(Value::as_str) != Some("pending") {
+                    return None;
+                }
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let text = Self::queued_preview_text(item.get("content"));
+                let row_version = item.get("rowVersion").and_then(Value::as_i64).unwrap_or(0);
+                let position = item.get("position").and_then(Value::as_i64).unwrap_or(0);
+                Some(QueuedItem {
+                    id,
+                    text,
+                    row_version,
+                    position,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        let mut ordered = parsed;
+        ordered.sort_by_key(|row| row.position);
+        self.queue = ordered;
+        self.queue_ready = true;
+        self.queue_paused = !self.queue.is_empty() && self.queue_paused_or_default();
+        count
+    }
+
+    /// React's extractPreviewText: the wire content's `user.query`
+    /// payload's `query` string, with the defensive fallback.
+    fn queued_preview_text(content: Option<&Value>) -> String {
+        let Some(content) = content else {
+            return "Queued message".to_string();
+        };
+        if content.get("type").and_then(Value::as_str) == Some("user.query") {
+            if let Some(query) = content.get("query").and_then(Value::as_str) {
+                let trimmed = query.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        "Queued message".to_string()
+    }
+
+    fn queue_paused_or_default(&self) -> bool {
+        self.queue_paused
+    }
+
+    /// Round 20: the queue's paused flag (React's isQueuePaused — the
+    /// paused notice shows only while pending rows exist). Returns
+    /// whether it changed.
+    pub fn set_queue_paused(&mut self, paused: bool) -> bool {
+        let changed = self.queue_paused != paused;
+        self.queue_paused = paused;
+        changed
+    }
+
+    /// Adopt the session SSE stream's queue events (the server owns the
+    /// canonical state; the panel mirrors it):
+    /// - `queue.added` `{item}` — a new pending row, inserted in
+    ///   position order;
+    /// - `queue.updated` `{item}` — the row's text/version replace;
+    /// - `queue.cancelled` `{id}` — the row leaves the panel;
+    /// - `queue.reserved` `{id}` — the steered row leaves the visible
+    ///   pending list (React's handler does the same);
+    /// - `queue.reordered` `{items: [ids]}` — the panel reorders.
+    /// Returns how many rows the panel changed; unknown events adopt
+    /// nothing.
+    pub fn apply_queue_frame(&mut self, event: String, data_json: String) -> u32 {
+        let Ok(data) = serde_json::from_str::<Value>(&data_json) else {
+            return 0;
+        };
+        match event.as_str() {
+            "queue.added" | "queue.updated" => {
+                let Some(item) = data
+                    .get("item")
+                    .or_else(|| data.get("queuedMessage"))
+                    .or_else(|| data.get("message"))
+                else {
+                    return 0;
+                };
+                if item.get("status").and_then(Value::as_str) != Some("pending") {
+                    return 0;
+                }
+                let Some(id) = item.get("id").and_then(Value::as_str) else {
+                    return 0;
+                };
+                let parsed = QueuedItem {
+                    id: id.trim().to_string(),
+                    text: Self::queued_preview_text(item.get("content")),
+                    row_version: item.get("rowVersion").and_then(Value::as_i64).unwrap_or(0),
+                    position: item.get("position").and_then(Value::as_i64).unwrap_or(0),
+                };
+                if parsed.id.is_empty() {
+                    return 0;
+                }
+                let replaced = self
+                    .queue
+                    .iter()
+                    .position(|row| row.id == parsed.id)
+                    .map(|at| {
+                        self.queue[at] = parsed.clone();
+                    })
+                    .is_some();
+                if !replaced {
+                    self.queue.push(parsed);
+                    self.queue.sort_by_key(|row| row.position);
+                }
+                self.queue_paused = !self.queue.is_empty();
+                1
+            }
+            "queue.cancelled" | "queue.reserved" => {
+                let Some(id) = data
+                    .get("id")
+                    .or_else(|| data.get("itemId"))
+                    .and_then(Value::as_str)
+                else {
+                    return 0;
+                };
+                let before = self.queue.len();
+                self.queue.retain(|row| row.id != id.trim());
+                if self.queue.len() != before {
+                    self.queue_paused = !self.queue.is_empty();
+                    1
+                } else {
+                    0
+                }
+            }
+            "queue.reordered" => {
+                let Some(ids) = data.get("items").and_then(Value::as_array) else {
+                    return 0;
+                };
+                let id_order: Vec<&str> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .collect();
+                if id_order.is_empty() {
+                    return 0;
+                }
+                let mut changed = 0;
+                for (position, id) in id_order.iter().enumerate() {
+                    if let Some(row) = self.queue.iter_mut().find(|row| row.id == *id) {
+                        if row.position != position as i64 {
+                            row.position = position as i64;
+                            changed += 1;
+                        }
+                    }
+                }
+                self.queue.sort_by_key(|row| row.position);
+                changed
+            }
+            _ => 0,
+        }
     }
 
     /// Flag 2 — adopt `listPins` results (session pins only; the compile
@@ -4171,6 +5504,21 @@ impl AppInteractions {
         let Some(array) = items.as_array() else {
             return 0;
         };
+        // Projects second pass: the same payload's project entries feed the
+        // projects list's pinned-first sort (PinnedProject = {itemType:
+        // 'project', itemId, name, updatedAt}); a dropped pin unpins on
+        // the next adopt.
+        self.pinned_project_ids = array
+            .iter()
+            .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("project"))
+            .filter_map(|item| {
+                let id = item.get("itemId")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                Some(id)
+            })
+            .collect();
         let mut parsed: Vec<PinRow> = array
             .iter()
             .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("session"))
@@ -4330,10 +5678,15 @@ impl AppInteractions {
         let Some(models) = value.get("models").and_then(Value::as_array) else {
             return false;
         };
-        let mut rows: Vec<(String, String)> = vec![("Auto".to_string(), "auto".to_string())];
+        let mut rows: Vec<ModelRow> = vec![ModelRow {
+            label: "Auto".to_string(),
+            value: "auto".to_string(),
+            supports_effort: false,
+        }];
         for model in models {
             // The served row: `value` is the ModelName the launch paths
-            // send back; `label` is the display row (fallback to value).
+            // send back; `label` is the display row (fallback to value);
+            // round 22 carries React's supportsThinkingEffort gate.
             let Some(row_value) = model
                 .get("value")
                 .or_else(|| model.get("name"))
@@ -4351,15 +5704,37 @@ impl AppInteractions {
                 .filter(|l| !l.is_empty())
                 .unwrap_or(row_value.as_str())
                 .to_string();
-            if !rows.iter().any(|(_, v)| *v == row_value) {
-                rows.push((label, row_value));
+            let supports_effort = model
+                .get("supportsThinkingEffort")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !rows.iter().any(|row| row.value == row_value) {
+                rows.push(ModelRow {
+                    label,
+                    value: row_value,
+                    supports_effort,
+                });
             }
         }
         if rows.len() < 2 {
             return false;
         }
+        let recommended: Vec<(String, String)> = value
+            .get("recommended")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let model = row.get("model").and_then(Value::as_str)?.to_string();
+                        let effort = row.get("effort").and_then(Value::as_str)?.to_string();
+                        Some((model, effort))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let changed = self.model_options.as_ref() != Some(&rows);
         self.model_options = Some(rows);
+        self.model_recommended = recommended;
         changed
     }
 
@@ -4508,6 +5883,36 @@ impl AppInteractions {
         changed
     }
 
+    /// Round 22: restore the sticky thinking effort — React's
+    /// pickerThinkingEffort gate: the vocabulary validates
+    /// (low/medium/high/xhigh), and the effort only sticks on the
+    /// CURRENT model when it supports the knob (a non-supporting model
+    /// or Auto resolves to the default). Returns whether the effort
+    /// changed.
+    pub fn set_selected_effort(&mut self, effort: String) -> bool {
+        let effort = effort.trim().to_string();
+        if !THINKING_EFFORT_VALUES.contains(&effort.as_str()) {
+            return false;
+        }
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == self.selected_model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        let resolved = if self.selected_model == "auto" || !supports {
+            DEFAULT_THINKING_EFFORT.to_string()
+        } else {
+            effort
+        };
+        let changed = self.selected_effort != resolved;
+        self.selected_effort = resolved;
+        changed
+    }
+
     /// Round 19: restore the sticky composer model — the glue reads the
     /// persisted preference (React's model-preference-storage keys) and
     /// hands the VALUE here; React's isPickable gate decides: "auto" is
@@ -4525,16 +5930,31 @@ impl AppInteractions {
         } else {
             self.model_options.as_ref().and_then(|rows| {
                 rows.iter()
-                    .find(|(_, value)| *value == model)
-                    .map(|(label, _)| label.clone())
+                    .find(|row| row.value == model)
+                    .map(|row| row.label.clone())
             })
         };
         let Some(label) = label else {
             return false;
         };
         let changed = self.selected_model != model;
-        self.selected_model = model;
+        self.selected_model = model.clone();
         self.chip_label = Some(label);
+        // Round 22: the restore runs the same gate the pick path runs —
+        // the effort only sticks on a model that supports the knob; a
+        // non-supporting model (or Auto) resolves to the default.
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        if model == "auto" || !supports {
+            self.selected_effort = DEFAULT_THINKING_EFFORT.to_string();
+        }
         changed
     }
 
@@ -4695,13 +6115,27 @@ impl AppInteractions {
         merged
     }
 
+    /// Cancel the open date capture (Escape / a tap away). The standing
+    /// filter stays whatever it was; nothing publishes. A no-op when
+    /// nothing captures.
+    pub fn cancel_projects_date_capture(&mut self) -> TapOutcome {
+        if self.projects_date_capture.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "projects-date-cancel".to_string();
+        self.outcome(1)
+    }
+
     /// Cancel the open project-create capture (Escape / blur / a tap away
     /// / an empty commit). Nothing is created; the commit observable stays
-    /// null. A no-op when nothing captures.
+    /// null. The carried files drop with the capture — React's abandoned
+    /// wizard leaves nothing behind. A no-op when nothing captures.
     pub fn cancel_project_create(&mut self) -> TapOutcome {
         if self.project_create.take().is_none() {
             return self.outcome(0);
         }
+        self.project_create_files = None;
         self.focus = false;
         self.last_action = "project-create-cancel".to_string();
         self.outcome(1)
@@ -4732,6 +6166,10 @@ impl AppInteractions {
         // layout, so while one owns the frame the chain reports it first.
         let misc_screen_key: &str = if let Some(misc) = &self.misc_screen {
             misc.key()
+        } else if self.admin_screen {
+            "admin"
+        } else if self.dev_screen {
+            "dev"
         } else if self.workflows_screen {
             "workflows"
         } else if self.share_panel.is_some() {
@@ -4750,10 +6188,16 @@ impl AppInteractions {
             "tag-detail"
         } else if self.tags_screen {
             "tags"
+        } else if self.codes_screen {
+            "codes"
         } else if self.search_screen {
             "search"
+        } else if self.settings_screen {
+            "settings"
         } else if self.parse_screen {
             "parse"
+        } else if self.onboarding_screen {
+            "onboarding"
         } else {
             "chat"
         };
@@ -4770,6 +6214,9 @@ impl AppInteractions {
             Value::from("project-create")
         } else if self.projects_search_focus {
             Value::from("projects-search")
+        } else if self.queue_edit.is_some() {
+            // Round 20: the queue row's inline editor takes the keyboard.
+            Value::from("queue-edit")
         } else if self.search_dialog.is_some() {
             // Round 17: the dialog's input autofocuses (React's
             // autoFocus).
@@ -4778,6 +6225,10 @@ impl AppInteractions {
             Value::from("pdf-edit")
         } else if self.parse_edit.is_some() {
             Value::from("parse-edit")
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            // Codes parity: the multi-select's inner search owns the
+            // input while it is open (React's MultiSelect search field).
+            Value::from("codes-family-search")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -4880,6 +6331,11 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+
+        // Codes parity: the destination's published block (the tab
+        // rects need the font measures, so it builds before the big
+        // literal).
+        let codes_json = self.codes_ui_state();
 
         // The delete confirmation's value, built outside the big state
         // macro (the nested json! depth would blow the recursion limit).
@@ -5052,6 +6508,54 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        // The queued panel's value, built outside the big state macro
+        // (the recursion limit again).
+        let queue_json = if self.queue_panel_visible() {
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            let items = self
+                .queue_row_rects()
+                .into_iter()
+                .zip(self.queue.iter())
+                .map(|((_, (x, y, w, h)), row)| {
+                    let (edit, remove, send) = self.queue_action_rects((x, y, w, h));
+                    let (ex, ey, ew, eh) = edit;
+                    let (mx, my, mw, mh) = remove;
+                    let (sx, sy, sw, sh) = send;
+                    json!({
+                        "id": row.id,
+                        "text": row.text,
+                        "rowVersion": row.row_version,
+                        "position": row.position,
+                        "x": x,
+                        "y": y,
+                        "width": w,
+                        "height": h,
+                        "actions": {
+                            "edit": {"x": ex, "y": ey, "width": ew, "height": eh},
+                            "remove": {"x": mx, "y": my, "width": mw, "height": mh},
+                            "send": {"x": sx, "y": sy, "width": sw, "height": sh},
+                        },
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "ready": self.queue_ready,
+                "paused": self.queue_paused,
+                "collapsed": self.queue_collapsed,
+                "panel": {"x": px, "y": py, "width": pw, "height": ph},
+                "header": {
+                    "x": hx,
+                    "y": hy,
+                    "width": hw,
+                    "height": hh,
+                    "collapsible": self.queue.len() > 1,
+                },
+                "items": items,
+            })
+        } else {
+            Value::Null
+        };
         // The search dialog's value, built outside the big state macro
         // (the recursion limit again).
         let search_dialog_json = match &self.search_dialog {
@@ -5091,6 +6595,55 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        // Onboarding parity: the getting-started surfaces' state — the
+        // adopted settings, the derived next task, the percent, the
+        // callout's painted rect (null while unpainted), the progress
+        // rows' shared geometry, the sidebar pref, and the two write
+        // one-shots (the bridge turns them into the real action calls
+        // and refetches the truth).
+        let onboarding_next = self.onboarding_next_task();
+        let onboarding_settings_json = match &self.onboarding_settings {
+            Some(settings) => json!({
+                "enabled": settings.enabled,
+                "completedTasks": settings.completed_tasks,
+                "currentTaskId": settings.current_task_id,
+                "completedCount": settings.completed_count,
+                "totalTasks": settings.total_tasks,
+                "isComplete": settings.is_complete,
+            }),
+            None => Value::Null,
+        };
+        let onboarding_next_json = onboarding_next.map(|task| {
+            json!({
+                "id": task.id,
+                "title": task.title,
+                "description": task.description,
+            })
+        });
+        let onboarding_percent_value = self
+            .onboarding_settings
+            .as_ref()
+            .map(|settings| onboarding_percent(settings.completed_count))
+            .unwrap_or(0);
+        let onboarding_callout_json = if self.onboarding_callout_painted() {
+            let (x, y, w, h) = ONBOARDING_CALLOUT;
+            json!({ "x": x, "y": y, "w": w, "h": h })
+        } else {
+            Value::Null
+        };
+        let onboarding_rows_json = self.onboarding_row_geometries();
+        let onboarding_block = json!({
+            "screen": self.onboarding_screen,
+            "settings": onboarding_settings_json,
+            "nextTask": onboarding_next_json,
+            "percent": onboarding_percent_value,
+            "sidebarPref": self.onboarding_sidebar_pref,
+            "callout": onboarding_callout_json,
+            "rows": onboarding_rows_json,
+            "taskStarted": self.onboarding_task_started,
+            "taskCommitted": self.onboarding_task_committed,
+        });
+        let workflows_gallery_json = self.workflows_gallery_json_value();
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -5102,7 +6655,27 @@ impl AppInteractions {
             "menu": self.menu.map(|i| self.spec.controls[i].id),
             "menuOptions": self.menu_options_json(),
             "selection": selection,
+            "drag": match &self.drag {
+                Some(drag) => json!({
+                    "sourceId": drag.source_id,
+                    "x": drag.x,
+                    "y": drag.y,
+                    "overId": drag.over_id,
+                }),
+                None => Value::Null,
+            },
             "searchDialog": search_dialog_json,
+            "queue": queue_json,
+            "queueEdit": match &self.queue_edit {
+                Some(edit) => json!({"id": edit.item_id, "draft": edit.draft}),
+                None => Value::Null,
+            },
+            "queueEditCommitted": match &self.queue_edit_committed {
+                Some((id, draft, row_version)) => {
+                    json!({"id": id, "draft": draft, "rowVersion": row_version})
+                }
+                None => Value::Null,
+            },
             "collapsed": self.collapsed,
             "chip": self.chip_label,
             "thread": self
@@ -5245,6 +6818,7 @@ impl AppInteractions {
             "workflowsArchivedLoading": self.workflows_archived_loading(),
             "workflowUnarchiveCommitted": self.workflow_unarchive_committed,
             "workflowsTabs": workflows_tabs_json,
+            "workflowsGallery": workflows_gallery_json,
             // Workflows parity: the page's search bar rect (the query
             // field's tap target), null while the page is closed.
             "workflowsSearch": if self.workflows_screen && self.spec.name == "desktop" {
@@ -5405,7 +6979,15 @@ impl AppInteractions {
             },
             "driveCreateCommitted": match &self.drive_create_committed {
                 Some((parent, name)) => json!({
-                    "parentId": parent,
+                    // The empty parent = the drive root (the /search
+                    // band's dialog passes no parent — React's rule);
+                    // it publishes as null so the bridge dials
+                    // createFolder(null, name).
+                    "parentId": if parent.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::from(parent.clone())
+                    },
                     "name": name,
                 }),
                 None => Value::Null,
@@ -5487,6 +7069,14 @@ impl AppInteractions {
                 Some(id) => Value::from(id.clone()),
                 None => Value::Null,
             },
+            // Projects second pass: the viewer's user id (React's auth
+            // context's userId; the bridge's getViewerId adoption). The
+            // gates' owner comparisons read it; an unknown id fails
+            // closed.
+            "viewerId": match &self.viewer_id {
+                Some(id) => Value::from(id.clone()),
+                None => Value::Null,
+            },
             "driveSync": match &self.drive_sync {
                 Some(sync) => json!({ "phase": sync.phase }),
                 None => Value::Null,
@@ -5500,6 +7090,82 @@ impl AppInteractions {
             // object carries every screen's adopted fields beside its
             // key (null while no screen is open).
             "misc": misc_page_state,
+            "onboarding": onboarding_block,
+            // The destinations-exclusive rule's own observable: the chain
+            // above resolves the admin slot first, so `screen` alone can
+            // never prove a screen left — the underlying booleans do.
+            "tagsScreen": Value::Bool(self.tags_screen),
+            // Developer parity: the scanned /dev landing state (the
+            // cards' counts, the sandbox gate, the build info) — null
+            // until a scan lands (the screen's loading shape paints
+            // React's own Suspense skeleton until then).
+            "devPage": match &self.dev_page {
+                Some(page) => {
+                    let count = |value: Option<f64>| match value {
+                        // A prisma count renders as an integer; keep the
+                        // published number integral so consumers read 41,
+                        // never 41.0 (a fractional count keeps its fraction).
+                        Some(number) if number.fract() == 0.0 => json!(number as u64),
+                        Some(number) => json!(number),
+                        None => Value::Null,
+                    };
+                    let text = |value: &Option<String>| match value {
+                        Some(text) => Value::from(text.clone()),
+                        None => Value::Null,
+                    };
+                    json!({
+                        "sandbox": page.sandbox,
+                        "counts": {
+                            "folderCount": count(page.counts.folder_count),
+                            "mcpConnectionCount": count(page.counts.mcp_connection_count),
+                            "driveSyncCount": count(page.counts.drive_sync_count),
+                            "indexFileRequestCount": count(page.counts.index_file_request_count),
+                            "permissionSetCount": count(page.counts.permission_set_count),
+                            "workflowCount": count(page.counts.workflow_count),
+                            "artifactCount": count(page.counts.artifact_count),
+                            "tagCount": count(page.counts.tag_count),
+                            "projectCount": count(page.counts.project_count),
+                            "integrationCount": count(page.counts.integration_count),
+                            "spendEventCount": count(page.counts.spend_event_count),
+                            "poolCount": count(page.counts.pool_count),
+                        },
+                        "build": {
+                            "namespace": text(&page.build.namespace),
+                            "buildSource": text(&page.build.build_source),
+                            "gitCommitSha": text(&page.build.git_commit_sha),
+                            "environment": text(&page.build.environment),
+                        },
+                    })
+                }
+                None => Value::Null,
+            },
+            // Developer parity: the page's own affordances' rects (the
+            // publish-the-rects contract): the rail's links and the
+            // cards' buttons, each with its route — the harness surface
+            // of the intents the tap dispatch publishes.
+            "devTargets": if self.dev_screen {
+                let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+                let layout = self.dev_layout(page_sandbox);
+                json!({
+                    "rail": layout.rail.iter().map(|link| json!({
+                        "label": link.label,
+                        "href": link.href,
+                        "x": link.x,
+                        "y": link.y,
+                        "width": link.w,
+                        "height": 24.0,
+                    })).collect::<Vec<_>>(),
+                    "buttons": layout.buttons.iter().map(|button| json!({
+                        "href": button.href,
+                        "x": button.x,
+                        "y": button.y,
+                        "width": button.w,
+                        "height": button.h,
+                    })).collect::<Vec<_>>(),
+                })
+            } else {
+                Value::Null
+            },
             "driveNav": match &self.drive_nav {
                 Some(nav) => {
                     let mut json = json!({ "seq": nav.seq });
@@ -5768,6 +7434,34 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // CAD viewers parity: the pending drawing request (the
+            // pdfRequest seq pattern; the bridge dedups on fileId:seq and
+            // a failed fetch leaves it published) and the open drawing
+            // pane's data (None until a file-info adopt names one).
+            "cadRequest": match &self.cad_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "cad": self.cad.as_ref().map(|cad| {
+                json!({
+                    "fileId": cad.file_id,
+                    "fileName": cad.file_name,
+                    "fileVersionId": cad.file_version_id,
+                    "open": cad.open,
+                    "phase": cad.phase.as_str(),
+                    "canSave": cad.can_save,
+                    "preview": cad.preview.as_ref().map(|preview| {
+                        json!({
+                            "assetId": preview.asset_id,
+                            "width": preview.width,
+                            "height": preview.height,
+                        })
+                    }),
+                })
+            }),
             // Drive slice 2: the open drive row menu (the file id + the
             // gated option rects, the harness's click targets).
             "driveRowMenu": match &self.drive_row_menu {
@@ -5819,8 +7513,8 @@ impl AppInteractions {
             // row's name + relative stamp render; the rest publishes for
             // the detail surface).
             "projects": self
-                .projects
-                .iter()
+                .ordered_projects()
+                .into_iter()
                 .map(|p| {
                     let visible = self.project_is_visible(p);
                     let mut row = json!({
@@ -5829,6 +7523,7 @@ impl AppInteractions {
                         "updatedStamp": p.updated_stamp,
                         "memberCount": p.member_count,
                         "visible": visible,
+                        "pinned": self.pinned_project_ids.contains(&p.id),
                     });
                     if let Some(description) = &p.description {
                         row["description"] = Value::from(description.clone());
@@ -5903,9 +7598,32 @@ impl AppInteractions {
                 Some(name) => Value::from(name.clone()),
                 None => Value::Null,
             },
+            // Codes parity: the /codes destination's pages (the open
+            // page, the layout's tabs, and each page's adopted data +
+            // derived surfaces; the pre-built block stays outside the
+            // big literal like the workflows rows).
+            "codes": codes_json,
             // Projects slice 4: the list's search query (React's input
             // value).
             "projectsQuery": self.projects_search,
+            // Projects second pass: the filters drawer's live state.
+            "projectsFilters": json!({
+                "projectType": self.projects_filter_type,
+                "createdOn": self.projects_filter_created_on,
+            }),
+            "projectsFilterMenuOpen": self.projects_filter_menu.is_some(),
+            "projectsTypeMenuOpen": self.projects_type_menu_open,
+            "projectsDateCapture": match &self.projects_date_capture {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
+            // Projects second pass: the pinned project ids (the sort's
+            // source, published for the harnesses).
+            "pinnedProjectIds": self
+                .pinned_project_ids
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect::<Vec<_>>(),
             // Projects slice 1: the tapped project row's id (the detail
             // surface's affordance).
             "selectedProjectId": self.selected_project,
@@ -5917,6 +7635,17 @@ impl AppInteractions {
             },
             "projectCreateCommitted": match &self.project_create_committed {
                 Some(name) => Value::from(name.clone()),
+                None => Value::Null,
+            },
+            // Projects second pass: the create capture's carried file ids
+            // (React's wizard pre-selection; the bridge's create lane
+            // moves them into the created project's root folder).
+            "projectCreateFiles": match &self.project_create_files {
+                Some(ids) => Value::from(
+                    ids.iter()
+                        .map(|id| Value::from(id.clone()))
+                        .collect::<Vec<_>>(),
+                ),
                 None => Value::Null,
             },
             // Projects slice 2: the tapped project-session row's id (the
@@ -6001,7 +7730,11 @@ impl AppInteractions {
             "modelOptions": self
                 .model_options
                 .as_ref()
-                .map(|rows| rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>())
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| row.label.clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_else(|| {
                     ["Auto"]
                         .iter()
@@ -6010,6 +7743,7 @@ impl AppInteractions {
                         .collect()
                 }),
             "selectedModel": self.selected_model,
+            "selectedEffort": self.selected_effort,
             "shareDialog": share_dialog_json,
             // Round 8: the active session's kind — the glue routes
             // submits and stops by it (interactive vs v0 background).
@@ -6072,10 +7806,61 @@ impl AppInteractions {
             // readable for the bridge. Keyed `searchPage` — the chat
             // search's own `searchDialog` state keeps its keys.
             "searchPage": self.search_state_json(),
+            // Admin parity: the admin surface's state (the nav, the
+            // banner, the expanded step). The block publishes even while
+            // the screen is closed (null nav) so the keys stay stable.
+            "admin": {
+                "nav": match &self.admin_nav {
+                    Some(nav) => Value::from(nav.clone()),
+                    None => Value::Null,
+                },
+                "bannerCount": match self.admin_data.as_ref().and_then(|data| data.banner_count) {
+                    Some(count) => Value::from(count),
+                    None => Value::Null,
+                },
+                "bannerDismissed": Value::Bool(self.admin_banner_dismissed),
+                "selectedStep": match &self.admin_selected_step {
+                    Some(id) => Value::from(id.clone()),
+                    None => Value::Null,
+                },
+                "selectedTab": match &self.admin_settings_tab {
+                    Some(tab) => Value::from(tab.clone()),
+                    None => Value::Null,
+                },
+            },
+            "filePalette": match &self.file_palette {
+                Some(palette) => json!({
+                    "open": true,
+                    "query": palette.query,
+                    "rows": palette.rows.iter().map(|hit| json!({
+                        "id": hit.id,
+                        "name": hit.name,
+                        "kind": hit.kind,
+                        "mimeType": hit.mime_type,
+                        "sessionId": hit.session_id,
+                        "crumbs": hit.crumbs.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                    "cursor": palette.cursor,
+                    "request": palette.request.as_ref().map(|request| json!({
+                        "query": request.query,
+                        "limit": request.limit,
+                        "seq": request.seq,
+                    })),
+                    "appliedQuery": palette.applied_query,
+                    "openSession": match &palette.open_session {
+                        Some((session_id, seq)) => json!({"sessionId": session_id, "seq": seq}),
+                        None => Value::Null,
+                    },
+                }),
+                None => Value::Null,
+            },
             // Parse parity: the /developer/parse playground's state (the
             // home-pill Parse destination's surface; React is the spec).
             // The block publishes even while the screen is closed so the
             // one-shot intents stay readable for the bridge.
+            // Settings parity: the /settings pages' state (the page, the
+            // rail's rects, the scans' data, the write lanes' observables).
+            "settings": self.settings_state_json(),
             "parse": self.parse_state_json(),
             "geometry": self.geometry_json(&bubbles),
         });
@@ -6137,6 +7922,21 @@ impl AppInteractions {
         changed
     }
 
+    /// Store the viewer's user id (the Create-project-from-files gate's
+    /// owner comparisons). Returns whether the stored id changed; an
+    /// empty id means no data and clears.
+    pub fn set_viewer_id(&mut self, id: String) -> bool {
+        let trimmed = id.trim().to_string();
+        if trimmed.is_empty() {
+            return self.viewer_id.take().is_some();
+        }
+        let changed = self.viewer_id.as_deref() != Some(trimmed.as_str());
+        if changed {
+            self.viewer_id = Some(trimmed);
+        }
+        changed
+    }
+
     /// Replace the session list from the v0 `list_agents` envelope
     /// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Returns
     /// the number of rows adopted. The next compose replaces the painted
@@ -6154,6 +7954,38 @@ impl AppInteractions {
     pub fn apply_tags_page_data(&mut self, tags_json: String) -> Result<u32, JsValue> {
         self.apply_tags_page_data_core(&tags_json)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the getting-started settings (the bridge's
+    /// `getGettingStartedSettings` output — React's GettingStartedSettings
+    /// envelope). A disabled guide closes the hub (React's redirect);
+    /// returns 1 when the adoption changed the rendered truth, 0 on an
+    /// identical re-adopt. A malformed envelope adopts nothing and errors.
+    pub fn apply_getting_started_settings(
+        &mut self,
+        settings_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_getting_started_settings_core(&settings_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The sidebar pref (React's localStorage lane's writer — the callout
+    /// unmounts while it is off, exactly like the hidden component).
+    /// Returns whether the painted truth changed. A wasm-bindgen dial:
+    /// the generated glue exports only this impl's methods, so the
+    /// bridge's pref lane dies silently if the writer sits in a plain
+    /// impl block (the 12-dial wound class).
+    pub fn set_onboarding_sidebar_pref(&mut self, visible: bool) -> bool {
+        if self.onboarding_sidebar_pref == visible {
+            return false;
+        }
+        self.onboarding_sidebar_pref = visible;
+        self.last_action = if visible {
+            "onboarding-pref-on".to_string()
+        } else {
+            "onboarding-pref-off".to_string()
+        };
+        true
     }
 
     /// Adopt one tag's detail (the bridge's `getTagDetail(tagId)`
@@ -6414,6 +8246,87 @@ impl AppInteractions {
         }
     }
 
+    /// Request the drawing pane (the CAD lane's producer contract): the
+    /// request publishes as `cadRequest` {fileId, seq} — the pdfRequest
+    /// seq pattern, never touching lastAction, erroring only on a blank
+    /// file id. Returns the request's seq.
+    pub fn request_cad(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_cad_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the CAD drawing slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the source lane
+    /// keys on and the name the chrome paints. The adopt IS the open
+    /// intent; a new version clears the bound preview. Returns 1 when
+    /// the document changed, 0 when identical.
+    pub fn apply_cad_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_cad_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one source-lane outcome for the open drawing (React's
+    /// DwgFreeViewer load states): `ready` (a presigned source url
+    /// resolved), `unavailable` (the action returned null), `error` (the
+    /// action threw). A response for a version other than the open
+    /// document's is a stale race and errors.
+    pub fn apply_cad_source(
+        &mut self,
+        file_version_id: String,
+        status: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_cad_source_core(&file_version_id, &status)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the drawing's save gate (the bridge's getCadCanSave lane):
+    /// keyed to the open file; another file's read is a stale race.
+    pub fn apply_cad_can_save(&mut self, file_id: String, allowed: bool) -> Result<u32, JsValue> {
+        self.apply_cad_can_save_core(&file_id, allowed)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt a versionless file-info resolution (the bridge's drawing
+    /// lane: the file React's mount would read `latestFileVersionId`
+    /// from carried none): the file page paints React's not-ready copy
+    /// ("This file is not ready to view yet") for this file until the
+    /// same file's file-info adopt names a version. No pane opens —
+    /// React mounts no viewer here — and the pending drawing request
+    /// the resolution answered is fulfilled. Returns 1 when the marker
+    /// changed, 0 when the file was already marked.
+    pub fn apply_cad_not_ready(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.apply_cad_not_ready_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one decoded preview raster (the bridge's asset-table entry)
+    /// to the open drawing: the paint emits the asset's image node,
+    /// aspect-fit into the viewport, and the loading label yields. A
+    /// bind for another version is a stale race and errors.
+    pub fn bind_cad_preview(
+        &mut self,
+        file_version_id: String,
+        asset_id: String,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_cad_preview_core(&file_version_id, &asset_id, width, height)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open drawing pane (the pane's Close affordance, and the
+    /// shell's navigation paths as they land). The document's DATA stays
+    /// published (open=false) so a producer re-open shows the already
+    /// bound preview — never a blank slate.
+    pub fn close_cad(&mut self) -> TapOutcome {
+        if self.close_cad_core() {
+            self.last_action = "cad-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
     /// Open the page-number edit (the readout's tap — the house input
     /// pattern): the edit context takes the hidden input, seeded with
     /// the page in view.
@@ -6449,86 +8362,12 @@ impl AppInteractions {
         }
     }
 
-    /// The bridge reports the pipeline's phase (the React ViewerStatus
-    /// analog): loading (a fetch in flight), ready (the pages adopted),
-    /// failed (the resolve or the render failed). An unknown value never
-    /// enters the state.
-    pub fn set_pdf_load_state(&mut self, state: String) {
-        if !matches!(state.as_str(), "loading" | "ready" | "failed") {
-            return;
-        }
-        if let Some(pdf) = self.pdf.as_mut() {
-            pdf.load_state = state;
-        }
-    }
-
-    /// The glue's fullscreenchange listener sets the pane's fullscreen
-    /// state (the React pressed-look source; the harnesses observe it).
-    pub fn set_pdf_fullscreen(&mut self, fullscreen: bool) {
-        if self.pdf_fullscreen != fullscreen {
-            self.pdf_fullscreen = fullscreen;
-        }
-    }
-
-    /// The Escape path over the pane's overlays (the glue's Escape
-    /// chain's first pdf branch): the shortcuts dialog first, then the
-    /// tools menu; nothing open is a no-op (the React dialogs' Escape
-    /// rules).
-    pub fn pdf_close_overlay(&mut self) -> TapOutcome {
-        if self.pdf_close_overlay_core() {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// The wheel over the open tools menu (the React dropdown's
-    /// overflow-y-auto); a closed menu never scrolls.
-    pub fn pdf_menu_scroll(&mut self, dy: f64) -> TapOutcome {
-        if self.pdf_menu_scroll_core(dy) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
     /// Choose the pane's active tool (the pill's taps, the menu's rows,
     /// and the hotkey lane's shared core): a MarkupTool id sets the
     /// markup tool; `select`/`pan` take the pointer mode; unknown ids
     /// are blocked dispatches.
     pub fn pdf_tool(&mut self, tool: String) -> TapOutcome {
         if self.pdf_tool_core(&tool) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// Begin a markup draw (the glue's pointerdown with a markup tool
-    /// active); a press off every page card or on the pane's chrome is
-    /// not a draw.
-    pub fn pdf_markup_begin(&mut self, x: f64, y: f64) -> TapOutcome {
-        if self.pdf_markup_begin_core(x, y) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// Extend the in-flight draw (the glue's pointermove); no draw in
-    /// flight is a blocked dispatch.
-    pub fn pdf_markup_extend(&mut self, x: f64, y: f64) -> TapOutcome {
-        if self.pdf_markup_extend_core(x, y) {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// End the in-flight draw (the glue's pointerup), placing the
-    /// markup; a zero-span drag-tool draw cancels.
-    pub fn pdf_markup_end(&mut self) -> TapOutcome {
-        if self.pdf_markup_end_core() {
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -6598,15 +8437,6 @@ impl AppInteractions {
         }
     }
 
-    /// Delete the selected markup (WebViewer's own Delete key).
-    pub fn pdf_delete_selected(&mut self) -> TapOutcome {
-        if self.pdf_delete_selected_core() {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
     /// Adopt one page comparison (the citation lane's producer shape —
     /// the React `PageComparison`): the overlay loads alongside the
     /// base, the palette opens with the React view's defaults. A
@@ -6654,36 +8484,6 @@ impl AppInteractions {
         }
     }
 
-    /// The bridge reports the overlay's phase (the React
-    /// PageComparisonStatus): loading (a fetch in flight), ready (the
-    /// raster bound), error (the render failed). An unknown value never
-    /// enters the state.
-    pub fn set_pdf_comparison_status(&mut self, status: String) {
-        if !matches!(status.as_str(), "loading" | "ready" | "error") {
-            return;
-        }
-        if let Some(comparison) = self.pdf_comparison.as_mut() {
-            comparison.status = status;
-        }
-    }
-
-    /// The loading sheet's sweep tick (the glue's interval while a
-    /// loader shows; the caret-blink's pattern).
-    pub fn pdf_loader_tick(&mut self) -> TapOutcome {
-        if self.pdf_loader_tick_core() {
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// The download flight's busy flag (the React exporting ||
-    /// isDownloading): the glue sets it around its route fetch; the
-    /// busy control paints the spinner and absorbs its taps.
-    pub fn set_pdf_download_busy(&mut self, busy: bool) {
-        self.pdf_download_busy = busy;
-    }
-
     /// End the comparison (the palette's close; the React onExit).
     pub fn pdf_comparison_exit(&mut self) -> TapOutcome {
         if self.pdf_comparison.is_some() {
@@ -6705,68 +8505,23 @@ impl AppInteractions {
         }
     }
 
-    /// Scroll the open pane's page stack (the glue's wheel lane). A
-    /// closed or absent pane never scrolls; the offset clamps to the
-    /// stack's extent.
-    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
-        if self.scroll_pdf_core(dy) {
-            self.last_action = "pdf-scroll".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
+    /// The dev page's wheel scroll (React's document scroll): clamped
+    /// at the content's bottom and at the top; true when the offset
+    /// changed (the glue re-presents only then).
+    pub fn scroll_dev(&mut self, dy: f64) -> bool {
+        if !self.dev_screen {
+            return false;
         }
-    }
-
-    /// Resize the thumbnails rail (the glue's divider-drag lane — the
-    /// React Resizer). The width clamps to [64, 240]; a closed rail
-    /// never resizes.
-    pub fn pdf_thumbs_resize(&mut self, dx: f64) -> TapOutcome {
-        if !self.pdf_thumbs_open {
-            return self.outcome(0);
-        }
-        let next = (self.pdf_thumbs_width + dx).clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX);
-        let changed = (next - self.pdf_thumbs_width).abs() > f64::EPSILON;
+        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+        let content_bottom = self.dev_layout(page_sandbox).content_bottom;
+        let max = (content_bottom - self.spec.height).max(0.0);
+        let next = (self.dev_scroll + dy).clamp(0.0, max);
+        let changed = (next - self.dev_scroll).abs() > f64::EPSILON;
         if changed {
-            self.pdf_thumbs_width = next;
-            self.last_action = "pdf-thumbs-resize".to_string();
-            return self.outcome(1);
+            self.dev_scroll = next;
         }
-        self.outcome(0)
+        changed
     }
-
-    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
-    /// the WebViewer pan over a zoomed document). A pane whose cards fit
-    /// (no overflow) never pans.
-    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
-        if self.scroll_pdf_x_core(dx) {
-            self.last_action = "pdf-pan".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// The glue's deferred-jump lane: once a fetch-more window lands, the
-    /// glue completes a step's pending intent by jumping to the now-
-    /// answered page. The page must be a whole 1-based number — anything
-    /// else is a blocked dispatch (observable, the view never moves).
-    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
-        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
-            self.last_action = "pdf-page-blocked".to_string();
-            return self.outcome(0);
-        }
-        let page = page as u64;
-        let before = self.pdf_scroll;
-        self.pdf_go_to_page_core(page);
-        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
-        if moved {
-            self.last_action = format!("pdf-page:{page}");
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
     /// Bind one decoded page raster (the bridge's asset-table entry) to
     /// its page: the paint emits the asset's image node, aspect-fit into
     /// the page card, and the placeholder yields. A bind for another
@@ -7134,6 +8889,42 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin parity: adopt the /admin Overview's server-rendered page
+    /// data (the bridge's getAdminOverviewPageData() output — the
+    /// invoker's extractAdminOverviewPageData shape). The cards
+    /// re-render from the landed page; the banner's session dismissal
+    /// and the expanded step survive (React's local state contract).
+    /// Returns the renderable card count (the steps + the metrics).
+    pub fn apply_admin_overview_data(&mut self, admin_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_overview_data_core(&admin_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the /dev tools landing's scanned state from the bridge's
+    /// `getDevPageData()` output (the page's own server-rendered render).
+    /// Returns 1 when the landing adopts. The scan fails closed: a field
+    /// the scan could not read structurally publishes null — a visible
+    /// gap, never a guessed zero (a real zero publishes zero).
+    pub fn apply_dev_page_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_dev_page_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the Nomic gallery's templates from the scanned /workflows
+    /// page data's second flight prop (the bridge's `getNomicWorkflows()`
+    /// output — the seeded Nomic templates, the same bare JSON array shape
+    /// the browse list carries). Returns the number of rows adopted; an
+    /// empty array is a valid gallery and clears it. A malformed envelope
+    /// adopts nothing and errors.
+    pub fn apply_nomic_workflows_page_data(
+        &mut self,
+        workflows_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_nomic_workflows_page_data_core(&workflows_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Replace the archived list from the bridge's
     /// `listArchivedWorkflows()` output (the same bare array the page
     /// scan produces). Returns the number of rows adopted; an empty
@@ -7184,6 +8975,380 @@ impl AppInteractions {
         self.ack_welcome_continue_native()
     }
 
+    /// Adopt the overview page's scanned six cards (the bridge's
+    /// getNomicSettingsOverview output). Returns 1 when the page's data
+    /// adopted (the bridge re-presents); a malformed envelope adopts
+    /// nothing and errors.
+    pub fn apply_settings_overview(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_overview_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the notifications page's scanned rows. Returns the rows
+    /// adopted; rows outside the schema's groups stay in the published
+    /// shape (the shell's bounds drop them from the paint and the
+    /// toggles, the wire tests' rule).
+    pub fn apply_settings_notifications(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_notifications_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the onboarding page's scanned settings.
+    pub fn apply_settings_onboarding(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_onboarding_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the MCP page's scanned catalog (the raw plugin rows; an
+    /// empty list IS a list).
+    pub fn apply_settings_mcp_catalog(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_mcp_catalog_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the integrations page's branch (the org rows or the sandbox
+    /// upsell's marker).
+    pub fn apply_settings_integrations(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_integrations_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the usage page's scanned window.
+    pub fn apply_settings_usage(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_usage_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the General page's account identity (the /api/docs-session
+    /// lane the bridge feeds — React's ProfileCard rides the client auth
+    /// context, whose shell equivalent is the greeting lane's endpoint).
+    /// Empty strings stay absent (React's fullName trim; a missing name
+    /// promotes the email to the title line).
+    pub fn set_profile_identity(&mut self, name: String, email: String) {
+        let name = name.trim();
+        let email = email.trim();
+        self.settings_profile = Some(SettingsProfile {
+            name: (!name.is_empty()).then(|| name.to_string()),
+            email: (!email.is_empty()).then(|| email.to_string()),
+        });
+    }
+
+    /// Adopt the appearance state React binds to localStorage: the theme
+    /// (next-themes' `theme` key; the boot feed reads it). An unknown
+    /// value errors (the shell's bounds — React's setTheme carries only
+    /// light | dark | system).
+    pub fn set_settings_theme(&mut self, theme: String) -> Result<(), JsValue> {
+        self.set_settings_theme_core(&theme)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the guide sidebar's stored visibility (the boot feed's
+    /// readShowGuideInSidebar semantics: the JS resolves the absent-key
+    /// default to true before the dial).
+    pub fn set_settings_guide_sidebar(&mut self, shown: bool) {
+        self.settings_guide_sidebar = Some(shown);
+    }
+
+    /// Adopt the typeahead's hits (React's suggestions state; the debounced
+    /// limit-10 read). Returns the adopted count.
+    pub fn apply_search_suggestions(
+        &mut self,
+        suggestions_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_search_suggestions_core(&suggestions_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Adopt one /api/files/search response (React's performSearch
+    /// continuation). The pending request decides replace-vs-append
+    /// (React's setFiles with the dedupe-by-id set on append); the
+    /// response's hasMore/nextOffset become the pagination state; the
+    /// consumed request clears; and the sentinel's chain publishes the
+    /// next page while the painted list has room and hasMore stands
+    /// (React's IntersectionObserver latch). Returns the adopted row
+    /// count.
+    pub fn apply_search_page(&mut self, results_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_search_page_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Adopt the available integrations (the Drive lane's published
+    /// `driveIntegrations` set — the same rows React's provider holds).
+    /// Malformed rows drop; a changed set re-runs the page's search when
+    /// the scope's resolution changed (React's effect dependency rule).
+    /// Returns the adopted count.
+    pub fn apply_search_integrations(&mut self, integrations_json: String) -> Result<u32, JsValue> {
+        self.apply_search_integrations_core(&integrations_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Remove ids from the selection (the bridge's per-id delete rule:
+    /// only the succeeded ids leave, React's setFiles filter).
+    pub fn remove_search_selection_ids(&mut self, ids_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&ids_json) else {
+            return false;
+        };
+        let Some(ids) = value.as_array() else {
+            return false;
+        };
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let before = self.search_selected.len();
+        self.search_selected
+            .retain(|selected| !ids.iter().any(|id| id == selected));
+        if self.search_selected.len() != before {
+            if self.search_selected.is_empty() {
+                self.search_bar_confirm = false;
+            }
+            return true;
+        }
+        false
+    }
+    /// A failed or non-ok fetch: React's finally clears the loading state
+    /// whatever the fetch did; the rows stay as they were.
+    pub fn search_fetch_failed(&mut self) -> bool {
+        let had = self.search_loading || self.search_loading_more;
+        self.search_loading = false;
+        self.search_loading_more = false;
+        self.search_request = None;
+        had
+    }
+    /// React's refreshFiles({ background: true }) → refreshVersion++ →
+    /// performSearch(0, false): the first page re-runs as a replace.
+    pub fn refresh_search(&mut self) -> bool {
+        if !self.search_screen || !self.search_runs() {
+            return false;
+        }
+        self.publish_search_request(false, 0);
+        true
+    }
+    /// Leave the results page (React's navigation away unmounts it). The
+    /// page's state block stays published — the one-shot intents
+    /// (`searchOpenHit` / `searchOpenSession`) must stay readable for the
+    /// bridge — and the next open resets it.
+    pub fn leave_search_screen(&mut self) -> bool {
+        if !self.search_screen {
+            return false;
+        }
+        self.search_screen = false;
+        self.search_bar_open = false;
+        self.search_type_menu_open = false;
+        self.search_status_menu_open = false;
+        self.search_bar_filters_open = false;
+        self.search_row_menu = None;
+        self.search_bar_confirm = false;
+        self.search_status_watch = None;
+        self.search_status_overlay.clear();
+        if self.search_rename.is_some() {
+            self.search_rename = None;
+        }
+        true
+    }
+    /// The scoped entry (the producer's TAB-suffix intent:
+    /// `drive-search-submit:<query>\t<slug>`). An empty slug degrades to
+    /// the unscoped page.
+    pub fn open_search_screen_scoped(&mut self, query: String, slug: String) -> bool {
+        let trimmed_slug = slug.trim().to_string();
+        self.open_search_screen_core(&query, Some(trimmed_slug).filter(|s| !s.is_empty()))
+    }
+    /// Open the /search results page with a seeded query (React's
+    /// `/search?q=…` contract; the bridge consumes the Drive slice's
+    /// `drive-search-submit:<query>` intent here). The page mounts fresh —
+    /// no rows, no selection, offset 0 — and immediately runs React's first
+    /// performSearch when a query or a filter stands (an empty page mounts
+    /// without a fetch: React's "empty query alone is not a search").
+    /// Returns whether the screen changed.
+    pub fn open_search_screen(&mut self, query: String) -> bool {
+        self.open_search_screen_core(&query, None)
+    }
+    /// Fill the pending session move with the session's uploads (the
+    /// bridge's getSessionUploads output). Returns the number of files
+    /// carried; rows without an id are skipped (an upload without its
+    /// identity is not one the dialog can move). A malformed envelope
+    /// adopts nothing and errors.
+    pub fn fill_move_session_uploads(&mut self, uploads_json: String) -> Result<u32, JsValue> {
+        self.fill_move_session_uploads_core(&uploads_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Open the move picker for a SESSION's uploads (the Assistant area's
+    /// delete dialog handing off — React's delete-session dialog routing
+    /// the move choice to the Drive area's move-files surface). The
+    /// picker opens pending: the request publishes as
+    /// driveMove.sessionMove {sessionId, seq} (the pdfRequest seq
+    /// pattern — deliberately NOT a selection key), and the bridge fills
+    /// the carried files through the uploads lane. Returns the request's
+    /// seq.
+    pub fn begin_session_move(&mut self, session_id: String) -> Result<u32, JsValue> {
+        self.begin_session_move_core(&session_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Pointer down: capture the source under the point (0 when none).
+    pub fn drag_begin(&mut self, x: f64, y: f64) -> u32 {
+        if self.drag.is_some() {
+            return 0;
+        }
+        let Some(source) = self.drag_sources.iter().find(|r| r.contains(x, y)) else {
+            return 0;
+        };
+        self.drag = Some(DragSession {
+            source_id: source.id.clone(),
+            x,
+            y,
+            over_id: None,
+        });
+        1
+    }
+
+    /// Pointer move: track the pointer; report the drop zone under it.
+    /// Returns 1 while over a zone, 0 otherwise (the hover clears).
+    pub fn drag_move(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.as_mut() else {
+            return 0;
+        };
+        drag.x = x;
+        drag.y = y;
+        drag.over_id = self
+            .drop_zones
+            .iter()
+            .find(|zone| zone.contains(x, y))
+            .map(|zone| zone.id.clone());
+        u32::from(drag.over_id.is_some())
+    }
+
+    /// Pointer up: drop onto the zone under the point — the
+    /// `drop:{source}:{target}` intent — and close the session; a
+    /// release nowhere cancels silently (0, no intent).
+    pub fn drag_end(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.take() else {
+            return 0;
+        };
+        let Some(zone) = self.drop_zones.iter().find(|zone| zone.contains(x, y)) else {
+            return 0;
+        };
+        self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
+        1
+    }
+    /// The glue's deferred-jump lane: once a fetch-more window lands, the
+    /// glue completes a step's pending intent by jumping to the now-
+    /// answered page. The page must be a whole 1-based number — anything
+    /// else is a blocked dispatch (observable, the view never moves).
+    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            self.last_action = "pdf-page-blocked".to_string();
+            return self.outcome(0);
+        }
+        let page = page as u64;
+        let before = self.pdf_scroll;
+        self.pdf_go_to_page_core(page);
+        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
+        if moved {
+            self.last_action = format!("pdf-page:{page}");
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Move the typeahead's keyboard highlight (React's combobox rules:
+    /// ArrowDown clamps at the last row, ArrowUp from the first clears).
+    /// Positive is down. Returns whether the highlight changed.
+    pub fn move_search_cursor(&mut self, delta: i64) -> bool {
+        if self.search_suggestions.is_empty() {
+            return false;
+        }
+        let count = self.search_suggestions.len() as i64;
+        let next = match self.search_cursor {
+            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
+            Some(current) if delta < 0 => {
+                if current as i64 + delta < 0 {
+                    return self.search_cursor.take().is_some();
+                }
+                (current as i64 + delta) as usize
+            }
+            Some(current) => current,
+            None if delta > 0 => 0,
+            None => return false,
+        };
+        let changed = self.search_cursor != Some(next);
+        self.search_cursor = Some(next);
+        changed
+    }
+    /// Close the typeahead's dropdown without touching the query or the
+    /// cached suggestions (React's Escape: the dropdown closes while the
+    /// field keeps its focus and value).
+    pub fn dismiss_search_suggestions(&mut self) -> bool {
+        if !self.search_suggestions_open && self.search_cursor.is_none() {
+            return false;
+        }
+        self.search_suggestions_open = false;
+        self.search_cursor = None;
+        self.search_suggestions_request = None;
+        true
+    }
+    /// The blur path for the page's own captures (the glue's blur handler):
+    /// the bar's suggestions close while the query stays (React's rule),
+    /// the row rename abandons like the session rename does. A no-op when
+    /// neither capture is open.
+    pub fn cancel_search_capture(&mut self) -> TapOutcome {
+        let had = self.search_bar_open || self.search_rename.is_some();
+        self.search_bar_open = false;
+        self.search_suggestions_open = false;
+        self.search_cursor = None;
+        self.search_suggestions.clear();
+        self.search_suggestions_request = None;
+        if self.search_rename.take().is_some() {
+            self.last_action = "search-rename-cancel".to_string();
+        }
+        self.outcome(if had { 1 } else { 0 })
+    }
+
+    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
+    /// the WebViewer pan over a zoomed document). A pane whose cards fit
+    /// (no overflow) never pans.
+    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
+        if self.scroll_pdf_x_core(dx) {
+            self.last_action = "pdf-pan".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Adopt the explorer page's scanned props (the bridge's
+    /// `/codes?params` flight scan — the CodesQueryExplorer client
+    /// component's own props). Returns the number of jurisdictions
+    /// adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_explorer_page_data(
+        &mut self,
+        explorer_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_explorer_page_data_core(&explorer_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the documents page's scanned props. Returns the number of
+    /// documents adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_documents_page_data(
+        &mut self,
+        documents_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_documents_page_data_core(&documents_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the model-codes page's scanned props. Returns the number of
+    /// model codes adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_model_codes_page_data(
+        &mut self,
+        model_codes_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_model_codes_page_data_core(&model_codes_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
     // ── Parse parity: the /developer/parse playground's dials ────────────
     // The bridge's and glue's parse lanes dial these; the generated wasm
     // glue exports ONLY this impl block's methods, so every parse dial
@@ -7370,6 +9535,17 @@ impl AppInteractions {
             self.outcome(0)
         }
     }
+    /// Scroll the open pane's page stack (the glue's wheel lane). A
+    /// closed or absent pane never scrolls; the offset clamps to the
+    /// stack's extent.
+    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
+        if self.scroll_pdf_core(dy) {
+            self.last_action = "pdf-scroll".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
 
     /// Adopt the docs-session read's admin gate (React's isAdmin: the
     /// page's own `userInfo.role === 'admin'`, reported by the same
@@ -7379,6 +9555,125 @@ impl AppInteractions {
         let changed = self.parse_is_admin != admin;
         self.parse_is_admin = admin;
         changed
+    }
+
+    /// Resize the thumbnails rail (the glue's divider-drag lane — the
+    /// React Resizer). The width clamps to [64, 240]; a closed rail
+    /// never resizes.
+    pub fn pdf_thumbs_resize(&mut self, dx: f64) -> TapOutcome {
+        if !self.pdf_thumbs_open {
+            return self.outcome(0);
+        }
+        let next = (self.pdf_thumbs_width + dx).clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX);
+        let changed = (next - self.pdf_thumbs_width).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_thumbs_width = next;
+            self.last_action = "pdf-thumbs-resize".to_string();
+            return self.outcome(1);
+        }
+        self.outcome(0)
+    }
+    /// The download flight's busy flag (the React exporting ||
+    /// isDownloading): the glue sets it around its route fetch; the
+    /// busy control paints the spinner and absorbs its taps.
+    pub fn set_pdf_download_busy(&mut self, busy: bool) {
+        self.pdf_download_busy = busy;
+    }
+    /// The loading sheet's sweep tick (the glue's interval while a
+    /// loader shows; the caret-blink's pattern).
+    pub fn pdf_loader_tick(&mut self) -> TapOutcome {
+        if self.pdf_loader_tick_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The bridge reports the overlay's phase (the React
+    /// PageComparisonStatus): loading (a fetch in flight), ready (the
+    /// raster bound), error (the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_comparison_status(&mut self, status: String) {
+        if !matches!(status.as_str(), "loading" | "ready" | "error") {
+            return;
+        }
+        if let Some(comparison) = self.pdf_comparison.as_mut() {
+            comparison.status = status;
+        }
+    }
+    /// Delete the selected markup (WebViewer's own Delete key).
+    pub fn pdf_delete_selected(&mut self) -> TapOutcome {
+        if self.pdf_delete_selected_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// End the in-flight draw (the glue's pointerup), placing the
+    /// markup; a zero-span drag-tool draw cancels.
+    pub fn pdf_markup_end(&mut self) -> TapOutcome {
+        if self.pdf_markup_end_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// Extend the in-flight draw (the glue's pointermove); no draw in
+    /// flight is a blocked dispatch.
+    pub fn pdf_markup_extend(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.pdf_markup_extend_core(x, y) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// Begin a markup draw (the glue's pointerdown with a markup tool
+    /// active); a press off every page card or on the pane's chrome is
+    /// not a draw.
+    pub fn pdf_markup_begin(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.pdf_markup_begin_core(x, y) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The wheel over the open tools menu (the React dropdown's
+    /// overflow-y-auto); a closed menu never scrolls.
+    pub fn pdf_menu_scroll(&mut self, dy: f64) -> TapOutcome {
+        if self.pdf_menu_scroll_core(dy) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The Escape path over the pane's overlays (the glue's Escape
+    /// chain's first pdf branch): the shortcuts dialog first, then the
+    /// tools menu; nothing open is a no-op (the React dialogs' Escape
+    /// rules).
+    pub fn pdf_close_overlay(&mut self) -> TapOutcome {
+        if self.pdf_close_overlay_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// The glue's fullscreenchange listener sets the pane's fullscreen
+    /// state (the React pressed-look source; the harnesses observe it).
+    pub fn set_pdf_fullscreen(&mut self, fullscreen: bool) {
+        if self.pdf_fullscreen != fullscreen {
+            self.pdf_fullscreen = fullscreen;
+        }
+    }
+    /// The bridge reports the pipeline's phase (the React ViewerStatus
+    /// analog): loading (a fetch in flight), ready (the pages adopted),
+    /// failed (the resolve or the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_load_state(&mut self, state: String) {
+        if !matches!(state.as_str(), "loading" | "ready" | "failed") {
+            return;
+        }
+        if let Some(pdf) = self.pdf.as_mut() {
+            pdf.load_state = state;
+        }
     }
 }
 impl AppInteractions {
@@ -7485,7 +9780,11 @@ impl AppInteractions {
             || tags_area_owns_rows;
         // Round 8: a pinned section re-stacks the sidebar — the compiled
         // "Past sessions" label is masked and repainted below the pins.
-        let mask_past_label = !self.pins.is_empty() && self.spec.name == "desktop";
+        // The mask pairs with the pinned section's repaint, which rides
+        // the sessions overlay — with no sessions adopted the compiled
+        // label must stay exactly as painted (the at-rest invariant).
+        let mask_past_label =
+            !self.pins.is_empty() && !self.sessions.is_empty() && self.spec.name == "desktop";
         let input_rect = self
             .spec
             .controls
@@ -7552,11 +9851,25 @@ impl AppInteractions {
         // clear yields and the page's own paint carries the frame.
         // Mobile parity is state-only: the compiled mobile frame stays.
         let misc_full_frame = self.misc_screen.is_some() && self.spec.sidebar_width != 0.0;
+        // CAD viewers parity: the drawing pane masks like the pdf pane
+        // (the clear-before-paint rule covers both panes — one pane is
+        // open at a time, the destinations-exclusive lifecycle).
+        let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
         for node in document.frame.nodes.iter() {
+            // Developer parity: the /dev page replaces the app chrome
+            // ENTIRELY (React's own layout — the dev route group renders
+            // no dashboard sidebar and no composer on either viewport).
+            // The clear-before-paint rule: text renders in its own pass,
+            // so no shape can mask covered text — every base node drops
+            // while the dev screen owns the frame (the page paints its
+            // own full-bleed background over the whole canvas).
+            if self.dev_screen && !matches!(node, SceneNode::Clear { .. }) {
+                continue;
+            }
             if misc_full_frame && !matches!(node, SceneNode::Clear { .. }) {
                 continue;
             }
-            if pdf_screen_open && !matches!(node, SceneNode::Clear { .. }) {
+            if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
                 }
@@ -7593,8 +9906,12 @@ impl AppInteractions {
             // Global-search parity: the results page's main column replaces
             // the chat surface's own chrome — the welcome headline and the
             // composer card cluster yield while the page is open (React's
-            // page has neither).
-            if self.search_screen && self.spec.name == "desktop" {
+            // page has neither). The onboarding hub is the same kind of
+            // page. The admin route group replaces the same chrome the
+            // same way.
+            if (self.search_screen || self.onboarding_screen || self.admin_screen)
+                && self.spec.name == "desktop"
+            {
                 if Self::is_welcome(node) {
                     continue;
                 }
@@ -7608,11 +9925,31 @@ impl AppInteractions {
                     continue;
                 }
             }
-            // Parse parity: the playground's main column replaces the chat
-            // surface's own chrome — the welcome headline and the composer
-            // card cluster yield while the tool is open (React's tool has
-            // neither).
-            if self.parse_screen && self.spec.name == "desktop" {
+            // Settings parity: the settings pages replace the chat
+            // surface's own chrome the same way. Parse parity: the
+            // playground's main column replaces the chat surface's own
+            // chrome — the welcome headline and the composer card cluster
+            // yield while the tool is open (React's tool has neither).
+            if (self.settings_screen || self.parse_screen) && self.spec.name == "desktop" {
+                if Self::is_welcome(node) {
+                    continue;
+                }
+                if node_bbox(node).is_some_and(|(x, y, w, h)| {
+                    let (cx, cy, cw, ch) = self.spec.card;
+                    x >= cx - 6.0
+                        && y >= cy - 6.0
+                        && x + w <= cx + cw + 6.0
+                        && y + h <= cy + ch + 6.0
+                }) {
+                    continue;
+                }
+            }
+            // Codes parity: the /codes pages replace the chat surface's
+            // own chrome the same way — the welcome headline and the
+            // composer card cluster yield while the destination is open
+            // (React's pages have neither), and the app's sidebar
+            // persists underneath.
+            if self.codes_screen && self.spec.name == "desktop" {
                 if Self::is_welcome(node) {
                     continue;
                 }
@@ -7735,6 +10072,15 @@ impl AppInteractions {
             menu: None,
             selection: Vec::new(),
             search_dialog: None,
+            drag_sources: Vec::new(),
+            drop_zones: Vec::new(),
+            drag: None,
+            queue: Vec::new(),
+            queue_ready: false,
+            queue_paused: false,
+            queue_collapsed: false,
+            queue_edit: None,
+            queue_edit_committed: None,
             search_now_ms: f64::NAN,
             search_midnight_ms: 0.0,
             collapsed: false,
@@ -7753,7 +10099,22 @@ impl AppInteractions {
             tag_detail: None,
             tag_create: None,
             tag_create_committed: None,
+            codes_screen: false,
+            codes_page: CodesPage::Explorer,
+            codes_explorer: None,
+            codes_documents: None,
+            codes_model_codes: None,
+            codes_select_open: None,
+            codes_documents_jurisdiction: None,
+            codes_documents_select_open: false,
+            codes_families_open: false,
+            codes_family_search: None,
+            codes_family_selected: Vec::new(),
+            codes_selection_request_seq: 0,
+            codes_accordions_open: Vec::new(),
+            codes_copy_seq: 0,
             workflows: Vec::new(),
+            nomic_templates: Vec::new(),
             workflows_screen: false,
             selected_workflow: None,
             workflows_visibility: None,
@@ -7819,10 +10180,17 @@ impl AppInteractions {
             selected_project: None,
             project_detail: None,
             project_create: None,
+            project_create_files: None,
             project_create_committed: None,
             selected_project_session: None,
             projects_search: String::new(),
             projects_search_focus: false,
+            projects_filter_type: None,
+            projects_filter_created_on: None,
+            projects_filter_menu: None,
+            projects_type_menu_open: false,
+            projects_date_capture: None,
+            pinned_project_ids: Vec::new(),
             region_label_donor: None,
             drive_target: None,
             drive_rows: Vec::new(),
@@ -7835,6 +10203,7 @@ impl AppInteractions {
             drive_nav: None,
             drive_seq: 0,
             personal_uploads_folder_id: None,
+            viewer_id: None,
             drive_row_menu: None,
             drive_rename: None,
             drive_rename_committed: None,
@@ -7857,6 +10226,10 @@ impl AppInteractions {
             share_invite_committed: None,
             pdf_request: None,
             pdf_seq: 0,
+            cad_request: None,
+            cad_seq: 0,
+            cad: None,
+            cad_not_ready: None,
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -7866,9 +10239,19 @@ impl AppInteractions {
             delete_dialog: None,
             model_options: None,
             selected_model: "auto".to_string(),
+            selected_effort: DEFAULT_THINKING_EFFORT.to_string(),
+            model_recommended: Vec::new(),
             share_dialog: None,
             self_serve: false,
+            dev_screen: false,
+            dev_page: None,
+            dev_scroll: 0.0,
             search_screen: false,
+            onboarding_screen: false,
+            onboarding_settings: None,
+            onboarding_sidebar_pref: true,
+            onboarding_task_started: None,
+            onboarding_task_committed: None,
             search_query: String::new(),
             search_bar_open: false,
             search_suggestions_open: false,
@@ -7902,6 +10285,29 @@ impl AppInteractions {
             search_integration_slug: None,
             search_integrations: Vec::new(),
             search_scope_menu_open: false,
+            settings_screen: false,
+            settings_page: SettingsPage::Overview,
+            settings_overview: None,
+            settings_notifications: None,
+            settings_onboarding: None,
+            settings_reset_confirm: false,
+            settings_integrations: None,
+            settings_mcp_plugins: None,
+            settings_profile: None,
+            settings_theme: None,
+            settings_guide_sidebar: None,
+            settings_theme_menu: false,
+            settings_usage: None,
+            settings_usage_breakdown: None,
+            settings_email_committed: None,
+            settings_onboarding_reset_committed: None,
+            settings_guide_open_committed: None,
+            settings_seq: 0,
+            search_create_draft: None,
+            search_create_committed: None,
+            file_palette: None,
+            search_status_overlay: Vec::new(),
+            search_status_watch: None,
             pdf: None,
             pdf_scroll: 0.0,
             pdf_zoom: 1.0,
@@ -7909,6 +10315,13 @@ impl AppInteractions {
             pdf_menu_open: false,
             pdf_edit: None,
             misc_screen: None,
+            admin_screen: false,
+            admin_nav: None,
+            admin_settings_tab: None,
+            admin_data: None,
+            admin_banner_dismissed: false,
+            admin_selected_step: None,
+            admin_analytics_open: true,
             pdf_thumbs_open: false,
             pdf_thumbs_width: PDF_THUMBS_W,
             pdf_fullscreen: false,
@@ -7956,6 +10369,15 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_tags_page_data_native(&mut self, tags_json: &str) -> Result<u32, String> {
         self.apply_tags_page_data_core(tags_json)
+    }
+
+    /// The settings adopt with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_getting_started_settings_native(
+        &mut self,
+        settings_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_getting_started_settings_core(settings_json)
     }
 
     /// The tag detail parse with plain error text, for the native
@@ -8039,6 +10461,11 @@ impl AppInteractions {
     /// The personal-uploads id setter for the native test surface.
     pub fn set_personal_uploads_folder_id_native(&mut self, id: &str) -> bool {
         self.set_personal_uploads_folder_id(id.to_string())
+    }
+
+    /// The viewer-id setter for the native test surface.
+    pub fn set_viewer_id_native(&mut self, id: &str) -> bool {
+        self.set_viewer_id(id.to_string())
     }
 
     /// The conversation envelope parse with plain error text.
@@ -8259,6 +10686,56 @@ impl AppInteractions {
         self.apply_render_pages_core(file_version_id, results_json)
     }
 
+    /// The cad request with plain error text, for the native tests.
+    pub fn request_cad_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_cad_core(file_id)
+    }
+
+    /// The cad file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_cad_info_native(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        self.apply_cad_info_core(file_id, info_json)
+    }
+
+    /// The cad source adopt with plain error text, for the native tests.
+    pub fn apply_cad_source_native(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        self.apply_cad_source_core(file_version_id, status)
+    }
+
+    /// The cad canSave adopt with plain error text, for the native tests.
+    pub fn apply_cad_can_save_native(
+        &mut self,
+        file_id: &str,
+        allowed: bool,
+    ) -> Result<u32, String> {
+        self.apply_cad_can_save_core(file_id, allowed)
+    }
+
+    /// The cad not-ready adopt with plain error text, for the native tests.
+    pub fn apply_cad_not_ready_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.apply_cad_not_ready_core(file_id)
+    }
+
+    /// The cad preview bind with plain error text, for the native tests.
+    pub fn bind_cad_preview_native(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_cad_preview_core(file_version_id, asset_id, width, height)
+    }
+
+    /// The cad close with a plain boolean, for the native tests.
+    pub fn close_cad_native(&mut self) -> bool {
+        self.close_cad_core()
+    }
+
     /// The project detail parse with plain error text, for the native
     /// error-path tests.
     pub fn apply_project_detail_native(
@@ -8289,6 +10766,16 @@ impl AppInteractions {
         self.apply_archived_workflows_page_data_core(workflows_json, now_ms)
     }
 
+    /// The Nomic gallery's parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_nomic_workflows_page_data_native(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_nomic_workflows_page_data_core(workflows_json, now_ms)
+    }
+
     /// The workflows-page parse with plain error text, for the native
     /// error-path tests.
     pub fn apply_workflows_page_data_native(
@@ -8298,8 +10785,269 @@ impl AppInteractions {
     ) -> Result<u32, String> {
         self.apply_workflows_page_data_core(workflows_json, now_ms)
     }
+
+    /// Admin parity: the native adopt of the /admin Overview's page data
+    /// (the wasm surface's fail-closed twin).
+    pub fn apply_admin_overview_data_native(&mut self, admin_json: &str) -> Result<u32, String> {
+        self.apply_admin_overview_data_core(admin_json)
+    }
+
+    /// The dev-landing parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_dev_page_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_dev_page_data_core(page_json)
+    }
 }
 // ── internal: state machine ─────────────────────────────────────────────────
+
+/// Workflows parity, slice 5b: the Nomic gallery's layout. React-derived
+/// (no Figma frame exists for the gallery in the compiled design file —
+/// the same verified call the browse page carries), following
+/// nomic-workflow-gallery.tsx's structure: three category sections, each
+/// card an image block with the class badge over it, the name, the
+/// description, Run and Clone & Edit, and a cost estimate.
+struct GalleryCard {
+    row_id: String,
+    name: String,
+    description: Option<String>,
+    badge: Option<String>,
+    image_id: String,
+    image_url: &'static str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    run: (f64, f64, f64, f64),
+    clone: (f64, f64, f64, f64),
+    cost_text: String,
+}
+struct GallerySection {
+    name: &'static str,
+    description: &'static str,
+    cards: Vec<GalleryCard>,
+}
+
+/// React's category order and copy (CATEGORY_ORDER in
+/// nomic-workflow-gallery.tsx, verbatim).
+const NOMIC_GALLERY_SECTIONS: [(&str, &str); 3] = [
+    (
+        "Design and Engineering",
+        "Build standards, review drawings, and coordinate submittals and RFIs.",
+    ),
+    (
+        "Preconstruction",
+        "Generate logs, surface RFIs, and analyze bids before build.",
+    ),
+    (
+        "Operations",
+        "Draft proposals and pull data out of long documents.",
+    ),
+];
+
+/// categorizeNomicWorkflow maps by display name; anything unlisted falls to
+/// Design and Engineering (the DEFAULT_NOMIC_WORKFLOW_CATEGORY). Keyed by
+/// name because the stable slug is not carried on the row.
+fn nomic_category_index(name: &str) -> usize {
+    match name {
+        "RFP response drafter" | "Invoice Processing Automation" => 2,
+        "RFI Anticipator"
+        | "Submittal Log Generator"
+        | "Drawing Revision Analysis"
+        | "Bid Leveling and Scope Gap Analyzer" => 1,
+        _ => 0,
+    }
+}
+
+/// The card image per Nomic workflow id, from the shell's copy of the
+/// static catalog (NOMIC_WORKFLOW_IMAGE_BY_SLUG + the id→slug pairs):
+/// same-origin paths under /nomic-workflows, with React's own default for
+/// anything unlisted.
+fn nomic_image_url(template_id: &str) -> &'static str {
+    match template_id {
+        "019e6b0e-fad9-77b5-a872-6ff377369cc3" => "/nomic-workflows/rfi-anticipator.png",
+        "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" => "/nomic-workflows/submittal-log-generator.png",
+        "019ddaf1-23b4-760f-9252-e66aa29cfc4d" => "/nomic-workflows/drawing-revision-analysis.png",
+        "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e" => "/nomic-workflows/rfp-response-drafter.png",
+        "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d" => {
+            "/nomic-workflows/invoice-processing-automation.jpg"
+        }
+        "53ed1aca-f8d3-4e41-9e18-edd1fd5b73c7" => "/nomic-workflows/submittal-review.png",
+        "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f" => "/nomic-workflows/rfi-response.png",
+        "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f80" => "/nomic-workflows/drawing-standards-creation.png",
+        "ac91467a-0da4-4c1b-883f-d418fd9764b2" => "/nomic-workflows/drawing-standards-review.png",
+        "ada3a8ca-a75f-4fec-a77f-b619282c8072" => "/nomic-workflows/drawing-review.jpg",
+        "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8091" => "/nomic-workflows/document-extractor.jpg",
+        _ => "/onboarding/specsanddrawings.png",
+    }
+}
+
+/// The cost model's per-template priors (DEFAULT_WORKFLOW_COST_MODEL's
+/// authored overrides — the templates that differ from the default); a
+/// template not listed inherits the default prior.
+fn nomic_cost_prior(template_id: &str) -> ((f64, f64), (f64, f64)) {
+    match template_id {
+        // RFI Anticipator
+        "019e6b0e-fad9-77b5-a872-6ff377369cc3" => ((0.25, 1.0), (50.0, 150.0)),
+        // Invoice Processing Automation
+        "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d" => ((0.25, 1.0), (3.0, 15.0)),
+        // Submittal Review
+        "53ed1aca-f8d3-4e41-9e18-edd1fd5b73c7" => ((0.25, 1.0), (3.0, 15.0)),
+        // Drawing Standards Review
+        "ac91467a-0da4-4c1b-883f-d418fd9764b2" => ((0.25, 1.0), (50.0, 100.0)),
+        // Drawing Review
+        "ada3a8ca-a75f-4fec-a77f-b619282c8072" => ((0.3, 1.0), (50.0, 100.0)),
+        // Drawing Revision Analysis
+        "019ddaf1-23b4-760f-9252-e66aa29cfc4d" => ((0.5, 1.0), (50.0, 75.0)),
+        _ => ((0.25, 1.0), (3.0, 10.0)),
+    }
+}
+
+/// formatEstimateUsd: "<$0.01", "$0.05", "$1.5", "$30".
+fn nomic_format_usd(amount: f64) -> String {
+    if amount < 0.01 {
+        return "<$0.01".to_string();
+    }
+    if amount < 10.0 {
+        let s = format!("{:.2}", amount);
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        return format!("${s}");
+    }
+    format!("${}", amount.round() as i64)
+}
+
+/// The gallery card's cost text: the estimate's docs source — the prior's
+/// own band evaluated at the typical 20-page job (no history is consulted
+/// for the templates; the same math estimateWorkflowCost runs, prior-only).
+fn nomic_cost_text(template_id: &str) -> String {
+    let (small, large) = nomic_cost_prior(template_id);
+    let band = |lo: f64, hi: f64| {
+        let lo = lo.max(1e-4);
+        let hi = hi.max(lo);
+        ((lo.ln() + hi.ln()) / 2.0, (hi.ln() - lo.ln()) / 2.0)
+    };
+    let (small_mu, small_sigma) = band(small.0, small.1);
+    let (large_mu, large_sigma) = band(large.0, large.1);
+    let beta = (large_mu - small_mu) / 100f64.ln();
+    let alpha = small_mu;
+    let sigma = ((small_sigma + large_sigma) / 2.0).max(1e-4);
+    let eval_mu = alpha + beta * 20f64.ln();
+    let low = 0.05f64.max((eval_mu - sigma).exp());
+    let high = 0.05f64.max((eval_mu + sigma).exp());
+    let lo_label = nomic_format_usd(low);
+    let hi_label = nomic_format_usd(high);
+    let range = if lo_label == hi_label {
+        lo_label
+    } else {
+        format!("{lo_label}–{hi_label}")
+    };
+    format!("Est. {range}")
+}
+
+/// React's card grid: three columns across the main column with a 16px
+/// gap; the image block keeps the aspect-video block's height; the body
+/// stacks the name, the description (up to three lines' room), and the
+/// button row with the cost estimate right-aligned.
+const NOMIC_CARD_W: f64 = 529.0;
+const NOMIC_CARD_GAP: f64 = 16.0;
+const NOMIC_CARD_IMAGE_H: f64 = 152.0;
+const NOMIC_CARD_H: f64 = 312.0;
+
+impl AppInteractions {
+    /// The gallery's sections laid out for the desktop main column: the
+    /// non-empty categories in React's order, each card at its grid slot
+    /// with the published rects (the publish-the-rects contract the
+    /// menus and the tab strip ride).
+    fn workflows_gallery_sections(&self) -> Vec<GallerySection> {
+        let mut buckets: [Vec<WorkflowRow>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for row in &self.nomic_templates {
+            buckets[nomic_category_index(&row.name)].push(row.clone());
+        }
+        let cols = 3usize;
+        let mut sections = Vec::new();
+        let mut running_y = 160.0;
+        for (index, (name, description)) in NOMIC_GALLERY_SECTIONS.iter().enumerate() {
+            if buckets[index].is_empty() {
+                continue;
+            }
+            let mut cards = Vec::new();
+            for (slot, row) in buckets[index].iter().enumerate() {
+                let col = slot % cols;
+                let row_index = slot / cols;
+                let x = 276.0 + col as f64 * (NOMIC_CARD_W + NOMIC_CARD_GAP);
+                let y = running_y + 60.0 + row_index as f64 * (NOMIC_CARD_H + NOMIC_CARD_GAP);
+                let body_y = y + NOMIC_CARD_IMAGE_H + 14.0;
+                let buttons_y = body_y + 96.0;
+                cards.push(GalleryCard {
+                    row_id: row.id.clone(),
+                    name: row.name.clone(),
+                    description: row.description.clone(),
+                    badge: row.workflow_class.clone(),
+                    image_id: format!("nomic-{}", row.id),
+                    image_url: nomic_image_url(&row.id),
+                    x,
+                    y,
+                    w: NOMIC_CARD_W,
+                    h: NOMIC_CARD_H,
+                    run: (x + 16.0, buttons_y, 120.0, 32.0),
+                    clone: (x + 16.0 + 120.0 + 8.0, buttons_y, 118.0, 32.0),
+                    cost_text: nomic_cost_text(&row.id),
+                });
+            }
+            sections.push(GallerySection {
+                name,
+                description,
+                cards,
+            });
+            running_y += 60.0
+                + buckets[index].len().div_ceil(cols) as f64 * (NOMIC_CARD_H + NOMIC_CARD_GAP)
+                + 40.0;
+        }
+        sections
+    }
+}
+
+impl AppInteractions {
+    /// The gallery's ui_state value: the sections with their cards (the
+    /// rects contract) while the Nomic tab owns the main column, null
+    /// otherwise. Built outside the big literal — serde_json's macro
+    /// recursion budget stays shallow.
+    fn workflows_gallery_json_value(&self) -> Value {
+        let live = self.workflows_screen
+            && self.spec.name == "desktop"
+            && self.workflows_visibility == Some(WorkflowsVisibility::Nomic);
+        if !live {
+            return Value::Null;
+        }
+        let section_values: Vec<Value> = self
+            .workflows_gallery_sections()
+            .iter()
+            .map(|section| {
+                let cards: Vec<Value> = section
+                    .cards
+                    .iter()
+                    .map(|card| {
+                        json!({
+                            "id": card.row_id,
+                            "name": card.name,
+                            "badge": card.badge,
+                            "imageId": card.image_id,
+                            "imageUrl": card.image_url,
+                            "x": card.x,
+                            "y": card.y,
+                            "width": card.w,
+                            "height": card.h,
+                            "runRect": {"x": card.run.0, "y": card.run.1, "width": card.run.2, "height": card.run.3},
+                            "cloneRect": {"x": card.clone.0, "y": card.clone.1, "width": card.clone.2, "height": card.clone.3},
+                            "costText": card.cost_text,
+                        })
+                    })
+                    .collect();
+                json!({"name": section.name, "cards": cards})
+            })
+            .collect();
+        json!({"sections": section_values})
+    }
+}
 
 impl AppInteractions {
     /// Update a sidebar row's status (and subtitle when given) by session
@@ -8792,6 +11540,90 @@ impl AppInteractions {
         )
     }
 
+    // ── Round 20 (LPM-11): the queued-list panel's geometry ─────────────
+
+    /// Whether the queued panel paints: an active session, the queue
+    /// loaded, and pending rows exist (React renders nothing otherwise).
+    fn queue_panel_visible(&self) -> bool {
+        self.active_session.is_some() && self.queue_ready && !self.queue.is_empty()
+    }
+
+    /// The panel's rect: React's max-w-3xl card centered in the main
+    /// column, floating above the composer (8px above its top; the card
+    /// top when the composer is not docked).
+    fn queue_panel_rect(&self) -> Rect {
+        let width = 768.0_f64.min((self.spec.width - self.spec.sidebar_width - 16.0).max(240.0));
+        let composer_top = if self.docked() {
+            self.dock_top()
+        } else {
+            self.spec.card.1
+        };
+        let rows = self.queue.len() as f64;
+        let height = 26.0 + rows * 32.0;
+        let x =
+            self.spec.sidebar_width + ((self.spec.width - self.spec.sidebar_width) - width) / 2.0;
+        let y = composer_top - 8.0 - height;
+        (x.max(8.0), y, width, height)
+    }
+
+    /// The header band ("{count} Queued" + the paused notice).
+    fn queue_header_rect(&self) -> Rect {
+        let (px, py, pw, _) = self.queue_panel_rect();
+        (px, py, pw, 26.0)
+    }
+
+    /// The rows' rects, in the panel's paint order (each 32px under the
+    /// header).
+    fn queue_row_rects(&self) -> Vec<(usize, Rect)> {
+        let (px, _, pw, _) = self.queue_panel_rect();
+        let (_, hy, _, hh) = self.queue_header_rect();
+        self.queue
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (i, (px, hy + hh + i as f64 * 32.0, pw, 32.0)))
+            .collect()
+    }
+
+    /// A row's action rail: Edit / Remove / Send now, right-aligned
+    /// inside the row (React's icon rail; the interim paints labeled
+    /// controls).
+    fn queue_action_rects(&self, row: Rect) -> (Rect, Rect, Rect) {
+        let (rx, ry, rw, rh) = row;
+        let button_w = 56.0;
+        let button_h = 20.0;
+        let cy = ry + (rh - button_h) / 2.0;
+        let send = (rx + rw - 12.0 - button_w, cy, button_w, button_h);
+        let remove = (send.0 - 4.0 - button_w, cy, button_w, button_h);
+        let edit = (remove.0 - 4.0 - button_w, cy, button_w, button_h);
+        (edit, remove, send)
+    }
+
+    /// The queue row (and action) under a point, when the panel paints
+    /// and the row is visible (the collapsed panel shows the header
+    /// only).
+    fn queue_hit(&self, x: f64, y: f64) -> Option<QueueHit> {
+        if !self.queue_panel_visible() || self.queue_collapsed {
+            return None;
+        }
+        for (index, row) in self.queue_row_rects() {
+            let (rx, ry, rw, rh) = row;
+            if x < rx || x > rx + rw || y < ry || y > ry + rh {
+                continue;
+            }
+            let (edit, remove, send) = self.queue_action_rects(row);
+            if Self::rect_contains(send, x, y) {
+                return Some(QueueHit::Send(index));
+            }
+            if Self::rect_contains(remove, x, y) {
+                return Some(QueueHit::Remove(index));
+            }
+            if Self::rect_contains(edit, x, y) {
+                return Some(QueueHit::Edit(index));
+            }
+        }
+        None
+    }
+
     /// The search dialog's rect — React's max-w-xl (576px) command
     /// palette, centered in the frame. The height follows the content:
     /// the input row, New chat, the results (sixteen-row paint cap), or
@@ -8855,6 +11687,56 @@ impl AppInteractions {
             items.push(SearchLayoutItem::Row(index));
         }
         items
+    }
+
+    // ── Round 23: the drag-gestures model — the registered sources and
+    // drop zones, and the press/move/release state machine. The surface
+    // that owns the regions publishes them (frame coordinates); the
+    // pointer PR ships the model and nothing on top.
+
+    /// Adopt the draggable sources (`[{id, x, y, width, height}]`, frame
+    /// coordinates). Returns the adopted count; fail-closed: garbage
+    /// adopts nothing and leaves the prior list intact.
+    pub fn set_drag_sources(&mut self, sources_json: String) -> u32 {
+        let Some(regions) = Self::parse_drag_regions(&sources_json) else {
+            return 0;
+        };
+        let count = regions.len() as u32;
+        self.drag_sources = regions;
+        count
+    }
+
+    /// Adopt the drop zones (the same shape). Returns the adopted
+    /// count; fail-closed like the sources.
+    pub fn set_drop_zones(&mut self, zones_json: String) -> u32 {
+        let Some(regions) = Self::parse_drag_regions(&zones_json) else {
+            return 0;
+        };
+        let count = regions.len() as u32;
+        self.drop_zones = regions;
+        count
+    }
+
+    fn parse_drag_regions(json: &str) -> Option<Vec<DragRegion>> {
+        let value = serde_json::from_str::<Value>(json).ok()?;
+        let items = value.as_array()?;
+        let regions = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                Some(DragRegion {
+                    id,
+                    x: item.get("x").and_then(Value::as_f64)?,
+                    y: item.get("y").and_then(Value::as_f64)?,
+                    width: item.get("width").and_then(Value::as_f64)?,
+                    height: item.get("height").and_then(Value::as_f64)?,
+                })
+            })
+            .collect();
+        Some(regions)
     }
 
     /// The adopted results' painted rows (inside the dialog, below New
@@ -9207,6 +12089,7 @@ impl AppInteractions {
                     .map(|at| relative_time_from_ms(at, now_ms))
                     .unwrap_or_default(),
                 updated_at: row.updated_at,
+                created_at: row.created_at,
                 integration: row.integration,
                 member_count: row.member_count,
             })
@@ -9362,6 +12245,8 @@ impl AppInteractions {
                 source_url: row.source_url,
                 status: row.status,
                 indexing_failed: row.indexing_failed,
+                owner_id: row.owner_id,
+                session_id: row.session_id,
             })
             .collect();
         self.drive_ancestors = page.ancestors;
@@ -9542,6 +12427,19 @@ impl AppInteractions {
                             ) && operation.get("status").and_then(Value::as_str) == Some("FAILED")
                         })
                     }),
+                // The search route's enrichment carries the same gate
+                // inputs (the session ids the directory pages omit).
+                owner_id: row
+                    .get("source")
+                    .and_then(|source| source.get("ownerId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
+                session_id: row
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
             });
         }
         let count = hits.len() as u32;
@@ -9807,6 +12705,8 @@ impl AppInteractions {
                 source_url: row.source_url,
                 status: row.status,
                 indexing_failed: row.indexing_failed,
+                owner_id: row.owner_id,
+                session_id: row.session_id,
             })
             .collect();
         picker.ancestors = page.ancestors;
@@ -9873,11 +12773,16 @@ impl AppInteractions {
             // same rule the fresh-scan adopt applies to stale
             // selections). A landing document also FULFILLS whatever
             // producer request was pending (the fetch pipeline it
-            // triggered is done).
+            // triggered is done) and closes the cad drawing pane — one
+            // file page carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
             self.menu = None;
             self.row_menu = None;
             self.search_dialog = None;
             self.pdf_request = None;
+            if let Some(cad) = &mut self.cad {
+                cad.open = false;
+            }
             self.pdf = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -10005,6 +12910,214 @@ impl AppInteractions {
         }
     }
 
+    // ── CAD viewers parity: the drawing pane's cores ────────────────────
+
+    /// The portable core behind `request_cad` (String errors). The
+    /// pdfRequest seq pattern: the seq is the state's monotonic counter,
+    /// deliberately NOT a selection key, so a re-tap of the same file
+    /// after a close retriggers the fetch. Never touches lastAction.
+    fn request_cad_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("cad request needs a file id".to_string());
+        }
+        self.cad_seq += 1;
+        self.cad_request = Some(CadRequest {
+            file_id: id.to_string(),
+            seq: self.cad_seq,
+        });
+        Ok(self.cad_seq as u32)
+    }
+
+    /// The portable core behind `apply_cad_info` (String errors): the
+    /// file-info adopt IS the open intent (the pdf lane's rule). A new
+    /// version clears the bound preview (its raster belongs to the old
+    /// drawing); re-adopting the SAME version keeps it (the preview is
+    /// the cache the re-open shows).
+    fn apply_cad_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        // The file the not-ready marker named now has a version: the
+        // marker's whole premise is gone.
+        if self.cad_not_ready.as_deref() == Some(parsed.file_id.as_str()) {
+            self.cad_not_ready = None;
+        }
+        let same_document = matches!(
+            &self.cad,
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let preview_kept = if same_document {
+            self.cad.as_ref().expect("checked above").preview.clone()
+        } else {
+            None
+        };
+        let next = CadDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            open: true,
+            phase: CadPhase::Loading,
+            can_save: None,
+            preview: preview_kept,
+        };
+        let changed = match &self.cad {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || !existing.open
+            }
+            None => true,
+        };
+        if changed {
+            // The surface switched: open menus and the chat's search
+            // dialog are the previous surface's transient state (the pdf
+            // adopt's rule). A landing document also FULFILLS whatever
+            // producer request was pending (the fetch pipeline it
+            // triggered is done) and closes the pdf pane — one file page
+            // carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_dialog = None;
+            self.cad_request = None;
+            if let Some(pdf) = &mut self.pdf {
+                pdf.open = false;
+            }
+            self.cad = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_cad_source` (String errors): the
+    /// source response carries React's DwgFreeViewer load state — a
+    /// presigned url resolved (`ready`), a null one (`unavailable`), a
+    /// thrown fetch (`error`). Keyed to the open document's version: a
+    /// response for another version is a stale race and errors.
+    fn apply_cad_source_core(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad source response arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "the cad source response is for a different file version (open {}, response {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let phase = match status.trim() {
+            "ready" => CadPhase::Ready,
+            "unavailable" => CadPhase::Unavailable,
+            "error" => CadPhase::Error,
+            other => return Err(format!("unknown cad source status: {other}")),
+        };
+        if document.phase == phase {
+            return Ok(0);
+        }
+        document.phase = phase;
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_can_save` (String errors): the
+    /// read keys to the open file (getCadCanSaveAction is fileId-shaped);
+    /// another file's read is a stale race and errors.
+    fn apply_cad_can_save_core(&mut self, file_id: &str, allowed: bool) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad canSave read arrived with no open cad document".to_string())?;
+        if document.file_id != file_id.trim() {
+            return Err(format!(
+                "the cad canSave read is for a different file (open {}, read {})",
+                document.file_id,
+                file_id.trim()
+            ));
+        }
+        if document.can_save == Some(allowed) {
+            return Ok(0);
+        }
+        document.can_save = Some(allowed);
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_not_ready` (String errors):
+    /// the marker is file-id-keyed; a blank id is a protocol error like
+    /// the request's own rule. The pending drawing request the
+    /// resolution answered is fulfilled (the landing adopt's rule); the
+    /// document slot is untouched (React mounts no viewer here).
+    fn apply_cad_not_ready_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let file_id = file_id.trim();
+        if file_id.is_empty() {
+            return Err("a cad not-ready adopt requires the file id it resolved".to_string());
+        }
+        if self.cad_not_ready.as_deref() == Some(file_id) {
+            return Ok(0);
+        }
+        self.cad_not_ready = Some(file_id.to_string());
+        self.cad_request = None;
+        Ok(1)
+    }
+
+    /// The portable core behind `bind_cad_preview` (String errors): the
+    /// pdf bind's guards — a non-blank asset id, positive finite decoded
+    /// dimensions, and the open document's version key. A rebind
+    /// replaces the raster (a decode retry's own asset).
+    fn bind_cad_preview_core(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a preview bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a preview bind requires positive finite dimensions".to_string());
+        }
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a preview bind arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "a preview bind is for a different file version (open {}, bind {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let preview = CadPreview {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+        };
+        if document.preview.as_ref() == Some(&preview) {
+            return Ok(0);
+        }
+        document.preview = Some(preview);
+        Ok(1)
+    }
+
+    /// The portable core behind `close_cad` (a plain boolean). The
+    /// document's DATA stays published (the pdf lane's render-cache
+    /// rule) so a producer re-open shows the already bound preview.
+    fn close_cad_core(&mut self) -> bool {
+        match &mut self.cad {
+            Some(cad) if cad.open => {
+                cad.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The open pane's full-bleed panel rect (the geometry that needs no
     /// measurement): desktop takes the main column beside the sidebar
     /// (the React split view), mobile the whole frame.
@@ -10023,6 +13136,67 @@ impl AppInteractions {
             )
         } else {
             (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's full-bleed panel rect (the pdf lane's
+    /// geometry, read off the cad document).
+    fn cad_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let cad = self.cad.as_ref()?;
+        if !cad.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        Some(if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
+            )
+        } else {
+            (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect and the
+    /// header's action rects — the canSave-gated Save (the React xs
+    /// button, the row's rightmost action like React's headerActions)
+    /// and the Close control left of it (the tab strip's X side), 8px
+    /// apart (the pdf lane's action gap).
+    fn cad_layout(&self) -> Option<CadLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.cad_panel_rect()?;
+        let _ = panel_h;
+        let save_granted = self
+            .cad
+            .as_ref()
+            .is_some_and(|cad| cad.can_save == Some(true));
+        let action_y = panel_y + (CAD_HEADER_H - CAD_BUTTON_H) / 2.0;
+        let save = if save_granted {
+            Some((
+                panel_x + panel_w - CAD_HEADER_INSET - CAD_SAVE_W,
+                action_y,
+                CAD_SAVE_W,
+                CAD_BUTTON_H,
+            ))
+        } else {
+            None
+        };
+        let close_right_edge = match &save {
+            Some(save) => save.0 - CAD_ACTION_GAP,
+            None => panel_x + panel_w - CAD_HEADER_INSET,
+        };
+        let close = (
+            close_right_edge - CAD_CLOSE_W,
+            action_y,
+            CAD_CLOSE_W,
+            CAD_BUTTON_H,
+        );
+        Some(CadLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            save,
+            close,
         })
     }
 
@@ -11270,7 +14444,6 @@ impl AppInteractions {
         self.last_action = format!("pdf-markup-delete:{id}");
         true
     }
-
     /// The comparison's adopt core: the fail-closed parse, then the
     /// state replaces (a new comparison starts fresh — the React key
     /// remount).
@@ -11659,15 +14832,33 @@ impl AppInteractions {
                 return false;
             }
         }
-        if self.parse_screen && self.spec.name == "desktop" {
-            // React's tool: the composer card cluster is not on the parse
-            // playground (the welcome and the composer yield); the card's
-            // controls stop answering taps while it is hidden. The
-            // sidebar's own affordances stay live.
+        if (self.admin_screen || self.settings_screen || self.parse_screen)
+            && self.spec.name == "desktop"
+        {
+            // React's admin route group, settings pages, and parse tool:
+            // the composer card cluster is not on these surfaces (the
+            // welcome and the composer yield); the card's controls stop
+            // answering taps while they cover it. The app sidebar's own
+            // affordances stay live.
             if control.in_card && matches!(control.kind, Kind::Input | Kind::Submit | Kind::Menu(_))
             {
                 return false;
             }
+        }
+        if self.onboarding_screen && self.spec.name == "desktop" {
+            // React's page: the composer card cluster is not on the
+            // /onboarding page either; the sidebar and the Home pill stay
+            // live (the hub's own geometry routes through the page's
+            // region guard).
+            if control.in_card && matches!(control.kind, Kind::Input | Kind::Submit | Kind::Menu(_))
+            {
+                return false;
+            }
+        }
+        if control.id == "onboarding-callout" {
+            // The callout answers only while it paints (React's mount
+            // conditions; the sidebar rows keep their region otherwise).
+            return self.onboarding_callout_painted();
         }
         if control.id == "projects-search" {
             // Projects slice 4: the search input lives only while the
@@ -11676,6 +14867,21 @@ impl AppInteractions {
                 && self.project_detail.is_none()
                 && !self.projects.is_empty()
                 && self.spec.name == "desktop";
+        }
+        if control.id == "projects-filters" {
+            // Projects second pass: the trigger rides the same ownership.
+            return self.projects_screen
+                && self.project_detail.is_none()
+                && !self.projects.is_empty()
+                && self.spec.name == "desktop";
+        }
+        if control.id == "projects-type-select" || control.id == "projects-date-input" {
+            // The drawer's inputs live only while the drawer is open.
+            return self.projects_filter_menu.is_some();
+        }
+        if control.id == "projects-clear-filters" {
+            // React renders the Clear button only while a filter is active.
+            return self.projects_filter_menu.is_some() && self.projects_has_active_filters();
         }
         if control.id == "projects-hero-cta" {
             // Projects slice 3: the hero's CTA is live only while the
@@ -11721,7 +14927,7 @@ impl AppInteractions {
         let control = &self.spec.controls[menu_index];
         match control.kind {
             Kind::Menu(options) if control.id == "model" => match self.model_options.as_ref() {
-                Some(rows) => rows.iter().map(|(label, _)| label.clone()).collect(),
+                Some(rows) => rows.iter().map(|row| row.label.clone()).collect(),
                 None => ["Auto"]
                     .iter()
                     .chain(options.iter())
@@ -11765,18 +14971,44 @@ impl AppInteractions {
             self.chip_label = Some(option.to_string());
             // Round 8: the picker's selection persists as the served
             // VALUE (what the launch paths send); the label paints.
-            self.selected_model = if option == "Auto" {
-                "auto".to_string()
+            let picked = if option == "Auto" {
+                Some("auto".to_string())
             } else {
-                self.model_options
+                self.model_options.as_ref().and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row.label == option)
+                        .map(|row| row.value.clone())
+                })
+            };
+            if let Some(value) = picked {
+                self.selected_model = value.clone();
+                // Round 22: the pick resolves the effort through React's
+                // pickerThinkingEffort gate — the recommended row's own
+                // effort wins; a supporting model keeps the current
+                // effort; a non-supporting model (or Auto) resets to the
+                // default.
+                let supports = self
+                    .model_options
                     .as_ref()
                     .and_then(|rows| {
                         rows.iter()
-                            .find(|(label, _)| label == option)
-                            .map(|(_, value)| value.clone())
+                            .find(|row| row.value == value)
+                            .map(|row| row.supports_effort)
                     })
-                    .unwrap_or_else(|| option.to_string())
-            };
+                    .unwrap_or(false);
+                let recommended = self
+                    .model_recommended
+                    .iter()
+                    .find(|(model, _)| *model == value)
+                    .map(|(_, effort)| effort.clone());
+                self.selected_effort = if value == "auto" || !supports {
+                    DEFAULT_THINKING_EFFORT.to_string()
+                } else if let Some(effort) = recommended {
+                    effort
+                } else {
+                    self.selected_effort.clone()
+                };
+            }
         }
         // Projects slice 1: the shell's screen navigation — the home-pill's
         // Projects destination opens the projects area, the same menu's
@@ -11784,21 +15016,66 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // The destinations are exclusive (React navigates away):
+            // opening Projects leaves the onboarding hub.
+            self.leave_onboarding_screen();
+            // The destinations are exclusive (React navigates away from
+            // /admin when it lands on /projects).
+            self.leave_admin_screen();
+            // Destinations-exclusive: entering leaves the settings area.
+            self.leave_settings_screen();
+            // The destinations are exclusive (React navigates away):
+            // opening Projects leaves the other screens (the tags arm's
+            // own cross-clear is the model).
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            // Misc parity: opening Projects leaves a full-frame page (the
+            // React navigation rule in both directions across this seam).
             self.misc_screen = None;
+            self.tags_screen = false;
+            self.tag_detail = None;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
         }
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
+            self.project_create_files = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
+            self.projects_filter_type = None;
+            self.projects_filter_created_on = None;
+            self.projects_filter_menu = None;
+            self.projects_type_menu_open = false;
+            self.projects_date_capture = None;
         }
         if id == "hamburger" && option == "New chat" {
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
+            self.project_create_files = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
+            self.projects_filter_type = None;
+            self.projects_filter_created_on = None;
+            self.projects_filter_menu = None;
+            self.projects_type_menu_open = false;
+            self.projects_date_capture = None;
         }
         // Workflows parity: the shell's screen follows its destinations —
         // the home-pill's Workflows entry opens the workflows surface
@@ -11807,6 +15084,9 @@ impl AppInteractions {
         // state the way React's navigation does.
         if id == "home-pill" && option == "Workflows" {
             self.enter_workflows_screen();
+            // The destinations are exclusive (React navigates away from
+            // /admin when it lands on /workflows).
+            self.leave_admin_screen();
             self.misc_screen = None;
         }
         // Misc parity: the Home and new-chat destinations return to the
@@ -11828,6 +15108,11 @@ impl AppInteractions {
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.leave_search_screen();
         }
+        // Onboarding parity: Home and a new session return to the chat
+        // surface from the hub the same way (React's navigation away).
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_onboarding_screen();
+        }
         // Tags slice 3: the shell's screen navigation — the home-pill's
         // Tags destination opens the tags area's LIST (clearing any open
         // detail), the same menu's Home and a new session return to the
@@ -11838,10 +15123,90 @@ impl AppInteractions {
             self.tag_detail = None;
             // The destinations are exclusive (React navigates away):
             // opening Tags leaves the other screens.
+            self.leave_admin_screen();
             self.leave_workflows_screen();
             self.leave_search_screen();
             self.misc_screen = None;
+            self.leave_settings_screen();
             self.leave_parse_screen();
+            self.leave_onboarding_screen();
+            self.leave_codes_screen();
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.project_create = None;
+            self.project_create_files = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
+        }
+        // Admin parity (LPM-15): the shell's Admin destination opens the
+        // admin surface (React's user-menu entry maps onto the
+        // destinations menu — the shell has no user menu; the tags
+        // precedent). The destinations are exclusive (React navigates
+        // away): entering admin leaves every other screen.
+        if id == "home-pill" && option == "Admin" {
+            self.enter_admin_screen();
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.tags_screen = false;
+            self.tag_detail = None;
+            // Admin parity: Home and a new session navigate back into
+            // the chat surface, wherever the viewer was.
+            self.leave_admin_screen();
+        }
+        // Settings parity: the hamburger's Settings destination opens the
+        // settings area (React's drawer maps the sidebar user menu's
+        // Personal Settings entry); Home and a new session return to the
+        // chat surface.
+        if id == "hamburger" && option == "Settings" {
+            self.enter_settings_screen();
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_settings_screen();
+        }
+        // Settings parity: the desktop profile strip is React's sidebar
+        // user menu's trigger — its Personal Settings entry opens the
+        // settings area the same way.
+        if id == "profile" && option == "Personal Settings" {
+            self.enter_settings_screen();
+        }
+        // Codes parity: the home-pill's Codes destination opens the codes
+        // family (React's /codes route group; nothing in React's chrome
+        // links into it — the URL is the entry, and the shell's menu is
+        // its affordance the way the tags destination rides the same
+        // menu). The destinations stay exclusive: opening Codes leaves
+        // the other screens' view state the way React's navigation does.
+        if id == "home-pill" && option == "Codes" {
+            self.enter_codes_screen();
+            // Admin parity: the codes destination is exclusive both ways
+            // across the admin seam (React leaves /admin for /codes).
+            self.leave_admin_screen();
+            self.leave_dev_screen();
+            self.leave_parse_screen();
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            // The destinations are exclusive (React navigates away):
+            // opening Parse leaves the onboarding hub too.
+            self.leave_onboarding_screen();
+            self.tags_screen = false;
+            self.tag_detail = None;
+            self.tag_create = None;
+            self.tag_create_committed = None;
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
@@ -11864,15 +15229,36 @@ impl AppInteractions {
             self.drive_last_selected_index = None;
             self.drive_bar_confirm = None;
         }
+        // Codes parity: the same navigation away leaves the codes
+        // destination (React's route navigation unmounts the page).
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
-            self.tags_screen = false;
-            self.tag_detail = None;
+            self.leave_codes_screen();
+        }
+        // Developer parity: the shell's screen follows its destinations —
+        // the home-pill's Developer entry opens the /dev tools surface
+        // (React's sysadmin route group), the same menu's Home and a new
+        // session return to the chat surface. Entering is
+        // destinations-exclusive: the dev surface replaces the app chrome
+        // entirely (React's own layout), so every other screen leaves.
+        if id == "home-pill" && option == "Developer" {
+            self.enter_dev_screen();
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_dev_screen();
         }
         // Parse parity: the home-pill's Parse destination opens the parse
         // playground; the destinations are exclusive (React navigates
         // away), so opening Parse leaves every other screen.
         if id == "home-pill" && option == "Parse" {
             self.enter_parse_screen();
+            // The destinations are exclusive both ways across the admin
+            // seam: opening Parse leaves the admin surface too (React
+            // navigates out of /admin onto /developer/parse).
+            self.leave_admin_screen();
+            self.leave_codes_screen();
+            // Developer parity: the destinations are exclusive both ways —
+            // opening Parse leaves the dev surface too.
+            self.leave_dev_screen();
             self.leave_workflows_screen();
             self.leave_search_screen();
             self.tags_screen = false;
@@ -11913,6 +15299,22 @@ impl AppInteractions {
         // drawer).
         if id == "hamburger" && option == "Drive" {
             self.open_drive_root();
+            // The destinations are exclusive (React navigates away):
+            // opening Drive leaves the projects screens.
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.selected_project = None;
+            self.selected_project_session = None;
+            self.project_create = None;
+            self.project_create_files = None;
+            self.project_create_committed = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+            self.projects_filter_type = None;
+            self.projects_filter_created_on = None;
+            self.projects_filter_menu = None;
+            self.projects_type_menu_open = false;
+            self.projects_date_capture = None;
         }
         // Drive slice 1: the shell's Home (the home-pill) and a new
         // session (the hamburger) navigate back into the chat surface,
@@ -11948,7 +15350,15 @@ impl AppInteractions {
     /// same seq rationale as the PDF lane's pdfRequest); the adopted rows
     /// stay until the refetch lands, and any open file page closes.
     fn open_drive_root(&mut self) {
+        // The destinations are exclusive (React navigates away from
+        // /admin when it lands on /drive).
+        self.leave_admin_screen();
         self.drive_screen = true;
+        // The destinations are exclusive (React navigates away): entering
+        // the drive area leaves the onboarding hub.
+        self.leave_onboarding_screen();
+        // Destinations-exclusive: entering leaves the settings area.
+        self.leave_settings_screen();
         self.drive_file = None;
         self.drive_seq += 1;
         self.drive_nav = Some(DriveNav {
@@ -12036,21 +15446,27 @@ impl AppInteractions {
     /// default — and the fetch trigger carries the uploads slug for the
     /// bridge's resolve lane.
     /// The OPEN dispatch's viewer entry (the PDF lane's producer notes):
-    /// a PDF-like file's open fires request_pdf ONCE per open (the seq
-    /// models open→Close→re-open — every open bumps it), the surface
-    /// never throwing on a valid id; a non-PDF id would fetch file-info
-    /// and fail at render-pages, so only application/pdf dispatches —
-    /// React's viewer routing matched.
+    /// a viewer-mountable file's open fires its request ONCE per open
+    /// (the seq models open→Close→re-open — every open bumps it), the
+    /// surface never throwing on a valid id; a non-viewable id would
+    /// fetch file-info and fail at the viewer lane, so only the mimes
+    /// React's own viewer routing matches dispatch: application/pdf the
+    /// PDF lane, CAD mimes (`application/acad`, `image/vnd.dxf` —
+    /// React's mimeInfo isCad) the CAD drawing lane.
     fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
-        let is_pdf = entry
+        let mime = entry
             .mime_type
             .as_deref()
-            .map(|mime| mime.trim().eq_ignore_ascii_case("application/pdf"))
-            .unwrap_or(false);
-        if !is_pdf {
-            return;
+            .map(|mime| mime.trim().to_ascii_lowercase());
+        match mime.as_deref() {
+            Some("application/pdf") => {
+                let _ = self.request_pdf_core(&entry.id);
+            }
+            Some("application/acad") | Some("image/vnd.dxf") => {
+                let _ = self.request_cad_core(&entry.id);
+            }
+            _ => {}
         }
-        let _ = self.request_pdf_core(&entry.id);
     }
 
     /// Open one search hit (React's suggestion selection): a file opens
@@ -12117,29 +15533,6 @@ impl AppInteractions {
         self.drive_rename = None;
         self.drive_rename_committed = None;
         self.last_action = "drive-move-open".to_string();
-    }
-
-    /// Open the move picker for a SESSION's uploads (the Assistant area's
-    /// delete dialog handing off — React's delete-session dialog routing
-    /// the move choice to the Drive area's move-files surface). The
-    /// picker opens pending: the request publishes as
-    /// driveMove.sessionMove {sessionId, seq} (the pdfRequest seq
-    /// pattern — deliberately NOT a selection key), and the bridge fills
-    /// the carried files through the uploads lane. Returns the request's
-    /// seq.
-    pub fn begin_session_move(&mut self, session_id: String) -> Result<u32, JsValue> {
-        self.begin_session_move_core(&session_id)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
-    /// Fill the pending session move with the session's uploads (the
-    /// bridge's getSessionUploads output). Returns the number of files
-    /// carried; rows without an id are skipped (an upload without its
-    /// identity is not one the dialog can move). A malformed envelope
-    /// adopts nothing and errors.
-    pub fn fill_move_session_uploads(&mut self, uploads_json: String) -> Result<u32, JsValue> {
-        self.fill_move_session_uploads_core(&uploads_json)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// The move picker's painted rows — the layout the paint and the tap
@@ -12256,7 +15649,13 @@ impl AppInteractions {
     /// The bar menu's box (the row menu's card idiom at the label band's
     /// tap point); the confirm step re-renders it with two options.
     fn drive_bar_menu_box(&self) -> (f64, f64, f64, f64) {
-        let width = 140.0;
+        // React's dropdown sizes to its content: the create action's long
+        // label paints untruncated, the short-label card stays 140 wide.
+        let width = if self.drive_bar_confirm.is_none() && self.drive_create_project_ready() {
+            216.0
+        } else {
+            140.0
+        };
         let count = if self.drive_bar_confirm.is_some() {
             2
         } else {
@@ -12435,6 +15834,55 @@ impl AppInteractions {
                 self.drive_bar_menu = None;
                 self.open_move_picker_ids(ids);
             }
+            "Create project from files" => {
+                // React's router.push('/projects/create?fileIds=...'):
+                // the create wizard opens with the selection carried, the
+                // destinations exclusive (the drive surface leaves). The
+                // shell opens its create capture (the wizard's info step)
+                // with the ids riding the state; the commit lane moves
+                // them into the created project's root folder.
+                let ids = self.drive_selected.clone();
+                self.drive_bar_menu = None;
+                self.drive_screen = false;
+                self.drive_nav = None;
+                self.drive_file = None;
+                self.drive_row_menu = None;
+                self.drive_rename = None;
+                self.drive_rename_committed = None;
+                self.move_picker = None;
+                self.move_root_menu = None;
+                self.move_create_committed = None;
+                self.share_panel = None;
+                self.drive_header_menu = None;
+                self.drive_create_draft = None;
+                self.drive_create_committed = None;
+                self.drive_selected.clear();
+                self.drive_last_selected_index = None;
+                self.drive_bar_confirm = None;
+                self.projects_screen = true;
+                self.project_detail = None;
+                self.selected_project = None;
+                self.selected_project_session = None;
+                self.project_create = Some(String::new());
+                self.project_create_files = Some(ids.clone());
+                self.projects_search = String::new();
+                self.projects_search_focus = false;
+                self.focus = true;
+                self.caret_on = true;
+                self.set_selection("project-create".to_string(), Value::Bool(true));
+                self.last_action = format!("drive-bar-create-project:{}", ids.join(","));
+            }
+            "Permissions" => {
+                let id = self.drive_selected[0].clone();
+                let is_folder = self
+                    .drive_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.kind == DriveKind::Directory)
+                    .unwrap_or(false);
+                self.drive_bar_menu = None;
+                self.open_share_panel(id, is_folder);
+            }
             "Delete" => {
                 // The confirm step re-renders INSIDE the menu (the menu's
                 // second state) — the menu stays open.
@@ -12609,12 +16057,60 @@ impl AppInteractions {
                 } else {
                     self.leave_workflows_screen();
                 }
+                // Admin parity: the sidebar's destinations are exclusive —
+                // every app-sidebar item navigates out of /admin (React's
+                // sidebar lives outside the admin group's layout).
+                self.leave_admin_screen();
 
+                if control.id == "projects-filters" {
+                    // Projects second pass: the trigger toggles the drawer
+                    // (React's dropdown trigger).
+                    if self.projects_filter_menu.take().is_some() {
+                        self.projects_type_menu_open = false;
+                        self.last_action = "projects-filter-close".to_string();
+                    } else {
+                        self.projects_filter_menu = Some((672.0, 64.0));
+                        self.last_action = "projects-filter-open".to_string();
+                    }
+                    return;
+                }
+                if control.id == "projects-type-select" {
+                    if self.projects_type_menu_open {
+                        self.projects_type_menu_open = false;
+                        self.last_action = "projects-type-menu-close".to_string();
+                    } else {
+                        self.projects_type_menu_open = true;
+                        self.last_action = "projects-type-menu-open".to_string();
+                    }
+                    return;
+                }
+                if control.id == "projects-date-input" {
+                    // React's date input focuses; the composer owns the
+                    // keystrokes while the capture is open (an Enter
+                    // commits, an empty commit clears the filter).
+                    if self.projects_date_capture.is_none() {
+                        self.projects_date_capture = Some(String::new());
+                        self.focus = true;
+                        self.caret_on = true;
+                    }
+                    self.set_selection("projects-date-input".to_string(), Value::Bool(true));
+                    self.last_action = "projects-date-capture-open".to_string();
+                    return;
+                }
+                if control.id == "projects-clear-filters" {
+                    self.projects_filter_type = None;
+                    self.projects_filter_created_on = None;
+                    self.last_action = "projects-filters-clear".to_string();
+                    return;
+                }
                 if control.id == "projects-hero-cta" {
                     // Projects slice 3: the hero's CTA opens the same
                     // name capture the list's trailing affordance opens.
                     if self.project_create.is_none() {
                         self.project_create = Some(String::new());
+                        // A plain create carries no files — a stale
+                        // selection never rides a new project.
+                        self.project_create_files = None;
                         self.focus = true;
                         self.caret_on = true;
                     }
@@ -12630,13 +16126,28 @@ impl AppInteractions {
                     // chat surface, wherever the viewer was.
                     self.tags_screen = false;
                     self.tag_detail = None;
+                    // Codes parity: the same navigation away leaves the
+                    // codes destination (React's route navigation).
+                    self.leave_codes_screen();
+                    // Onboarding parity: the hub unmounts with the
+                    // navigation too.
+                    self.leave_onboarding_screen();
                     // Projects slice 1: a new session navigates back into
                     // the chat surface, wherever the viewer was.
                     self.projects_screen = false;
                     self.project_detail = None;
                     self.project_create = None;
+                    self.project_create_files = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
+                    self.projects_filter_type = None;
+                    self.projects_filter_created_on = None;
+                    self.projects_filter_menu = None;
+                    self.projects_type_menu_open = false;
+                    self.projects_date_capture = None;
+                    // Developer parity: a new session navigates back into
+                    // the chat surface, wherever the viewer was.
+                    self.leave_dev_screen();
                     self.text = String::new();
                     self.focus = true;
                     // Drive slice 1: a new session navigates back into the
@@ -12651,14 +16162,33 @@ impl AppInteractions {
                     self.move_root_menu = None;
                     self.move_create_committed = None;
                     self.share_panel = None;
-                    // Parse parity: a new session navigates back into the
-                    // chat surface, wherever the viewer was.
+                    // Settings parity: a new session navigates back into
+                    // the chat surface the same way. Parse parity: a new
+                    // session navigates back into the chat surface,
+                    // wherever the viewer was.
+                    self.leave_settings_screen();
                     self.leave_parse_screen();
                 }
                 if control.id == "drive" {
                     // Drive slice 1: the sidebar's Drive destination opens
                     // the drive area at its root — React's /drive.
                     self.open_drive_root();
+                    // The destinations are exclusive (React navigates
+                    // away): opening Drive leaves the projects screens.
+                    self.projects_screen = false;
+                    self.project_detail = None;
+                    self.selected_project = None;
+                    self.selected_project_session = None;
+                    self.project_create = None;
+                    self.project_create_files = None;
+                    self.project_create_committed = None;
+                    self.projects_search = String::new();
+                    self.projects_search_focus = false;
+                    self.projects_filter_type = None;
+                    self.projects_filter_created_on = None;
+                    self.projects_filter_menu = None;
+                    self.projects_type_menu_open = false;
+                    self.projects_date_capture = None;
                 }
                 // Global-search parity: the sidebar's destinations are
                 // exclusive (React navigates away from /search) — every
@@ -12670,6 +16200,11 @@ impl AppInteractions {
                 // (React navigates away from /developer/parse) — every
                 // item tap leaves the parse playground.
                 self.leave_parse_screen();
+                if control.id == "onboarding-callout" {
+                    // Onboarding parity: the callout is React's Link to
+                    // /onboarding.
+                    self.open_onboarding_screen();
+                }
             }
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
@@ -12803,22 +16338,22 @@ impl AppInteractions {
                             return;
                         }
                         // Drive slice 1: the file page's rows answer the
-                        // viewer entry's tap — the PDF lane's producer call
-                        // (request_pdf publishes pdfRequest and never touches
-                        // lastAction; the entry keeps the drive area's own
-                        // observable). The field rows and the slots beyond
-                        // the painted rows are dead.
+                        // viewer entry's tap — the mime-matched viewer
+                        // request (request_pdf/request_cad publish their
+                        // request keys and never touch lastAction; the
+                        // entry keeps the drive area's own observable).
+                        // The field rows and the slots beyond the painted
+                        // rows are dead.
                         if self.drive_screen && self.drive_file.is_some() {
                             let rows = self.drive_file_page_rows();
                             if let Some(text) = rows.get(row as usize) {
                                 if text == DRIVE_VIEWER_ENTRY_LABEL {
-                                    let file_id = self
-                                        .drive_file
-                                        .as_ref()
-                                        .map(|file| file.id.clone())
-                                        .unwrap_or_default();
-                                    self.last_action = format!("drive-viewer-entry:{file_id}");
-                                    let _ = self.request_pdf_core(&file_id);
+                                    let file = self.drive_file.clone();
+                                    if let Some(file) = file {
+                                        self.last_action =
+                                            format!("drive-viewer-entry:{}", file.id);
+                                        self.dispatch_viewer_entry(&file);
+                                    }
                                 }
                             }
                             return;
@@ -12861,6 +16396,10 @@ impl AppInteractions {
                                 // — the composer owns the keystrokes from here.
                                 if self.project_create.is_none() {
                                     self.project_create = Some(String::new());
+                                    // A plain create carries no files — a
+                                    // stale selection never rides a new
+                                    // project.
+                                    self.project_create_files = None;
                                     self.focus = true;
                                     self.caret_on = true;
                                 }
@@ -13263,6 +16802,12 @@ impl AppInteractions {
                         return false;
                     }
                 }
+                Some(WorkflowsVisibility::Nomic) => {
+                    // The gallery tab owns the main column: the browse
+                    // table paints nothing (the templates are the
+                    // gallery's cards, never the table's rows).
+                    return false;
+                }
             }
         }
         // React's matchesGatedFilters: the Access filter (managed =
@@ -13573,7 +17118,13 @@ impl AppInteractions {
         if self.workflows_screen {
             return;
         }
+        // Destinations-exclusive: entering leaves the settings area (the
+        // React navigation rule in both directions).
+        self.leave_settings_screen();
         self.workflows_screen = true;
+        // The destinations are exclusive (React navigates away): entering
+        // the workflows surface leaves the onboarding hub.
+        self.leave_onboarding_screen();
         self.workflows_visibility = None;
         self.workflows_filters_open = false;
         self.workflows_filters_group = None;
@@ -13588,6 +17139,22 @@ impl AppInteractions {
         self.misc_screen = None;
     }
 
+    /// Close the admin surface (the destinations' exclusivity: every
+    /// other destination and Home/New chat navigate out of /admin). A
+    /// no-op when the surface is closed.
+    fn leave_admin_screen(&mut self) {
+        if !self.admin_screen {
+            return;
+        }
+        self.admin_screen = false;
+        self.admin_nav = None;
+        self.admin_settings_tab = None;
+        self.admin_banner_dismissed = false;
+        self.admin_selected_step = None;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
     /// Open the parse playground the way React mounts /developer/parse:
     /// a fresh page state (no document, the Settings tab, the provider's
     /// defaults), the composer unfocused (the tool has no composer). A
@@ -13598,7 +17165,73 @@ impl AppInteractions {
             return;
         }
         self.parse_screen = true;
+        // Misc parity: the destinations are exclusive both ways across
+        // the parse seam — the misc family ranks first in the screen
+        // chain, so a page left open under the playground would keep
+        // owning the frame.
+        self.misc_screen = None;
+        // Onboarding parity: the hub is exclusive both ways across the
+        // parse seam (React leaves /onboarding for /developer/parse).
+        self.leave_onboarding_screen();
         self.reset_parse_page_state();
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Open the admin surface the way React mounts the route group: the
+    /// Overview landing (the group's own chrome replaces the app
+    /// surface's), fresh view state, and the destinations-exclusive
+    /// leave of every other screen (the tags entry's cross-clear shape).
+    /// A no-op when the surface is already open.
+    fn enter_admin_screen(&mut self) {
+        if self.admin_screen {
+            return;
+        }
+        self.admin_screen = true;
+        // Misc parity: the destinations are exclusive both ways across
+        // the admin seam (React leaves the gate routes for /admin).
+        self.misc_screen = None;
+        self.admin_nav = Some("overview".to_string());
+        self.admin_banner_dismissed = false;
+        self.admin_selected_step = None;
+        // The destinations are exclusive (React navigates away): opening
+        // admin leaves the other screens.
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        self.leave_parse_screen();
+        // Onboarding parity: the hub is exclusive both ways across the
+        // admin seam (React leaves /onboarding for /admin).
+        self.leave_onboarding_screen();
+        // The ladder's later destinations are exclusive both ways across
+        // the admin seam: the screen chain resolves the admin slot first,
+        // so a surface left open under it would own the screen again the
+        // moment admin leaves.
+        self.leave_settings_screen();
+        self.leave_dev_screen();
+        self.leave_codes_screen();
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
         self.focus = false;
         self.caret_on = false;
     }
@@ -13710,6 +17343,75 @@ impl AppInteractions {
                 self.workflows_delete_confirm = None;
             }
         }
+        Ok(count)
+    }
+
+    /// Admin parity: the portable core behind `apply_admin_overview_data`
+    /// (String errors). A fresh scan is the new truth: the cards
+    /// re-render from the landed page. React's firstOpen default selects
+    /// the first non-done step when nothing is expanded yet; a session
+    /// selection survives the re-adopt (React's local state contract).
+    fn apply_admin_overview_data_core(&mut self, admin_json: &str) -> Result<u32, String> {
+        let parsed = parse_admin_overview_data(admin_json)?;
+        let count = parsed.steps.len() as u32 + parsed.metrics.len() as u32;
+        if self.admin_selected_step.is_none() {
+            self.admin_selected_step = parsed
+                .steps
+                .iter()
+                .find(|step| step.done != Some(true))
+                .map(|step| step.id.clone());
+        }
+        self.admin_data = Some(parsed);
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_dev_page_data` (String errors).
+    /// The landing's scanned state replaces the shell's wholesale (the
+    /// page render is the truth); the screen opens only through its own
+    /// navigation, the data fills it.
+    fn apply_dev_page_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_dev_page_data(page_json)?;
+        self.dev_page = Some(parsed);
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_nomic_workflows_page_data`
+    /// (String errors): the same parse the page scan rides; the seeded
+    /// templates are the gallery's content and never touch the browse
+    /// lists. A malformed envelope adopts nothing; an empty array clears.
+    fn apply_nomic_workflows_page_data_core(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        let parsed = parse_workflows_page_data(workflows_json)?;
+        let count = parsed.len() as u32;
+        self.nomic_templates = parsed
+            .into_iter()
+            .map(|workflow| WorkflowRow {
+                last_activity: workflow
+                    .last_activity_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .filter(|stamp| !stamp.is_empty()),
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                inputs: workflow.inputs,
+                outputs: workflow.outputs,
+                workflow_class: workflow.workflow_class,
+                is_archived: workflow.is_archived,
+                is_admin: workflow.is_admin,
+                is_owner: workflow.is_owner,
+                has_released_version: workflow.has_released_version,
+                is_nomic: workflow.is_nomic,
+                is_organization_wide: workflow.is_organization_wide,
+                placements: workflow.placements,
+                hidden_placement_count: workflow.hidden_placement_count,
+                last_activity_at: workflow.last_activity_at,
+                project_id: workflow.project_id,
+            })
+            .collect();
         Ok(count)
     }
 
@@ -13827,12 +17529,15 @@ impl AppInteractions {
             options.push("Open".to_string());
         }
         if let Some(url) = &row.source_url {
-            let service = row
+            // React labels the option with the integration's TITLE
+            // (IntegrationConfigs), never the raw service string.
+            let title = row
                 .source_service
-                .clone()
-                .unwrap_or_else(|| "source".into());
+                .as_deref()
+                .and_then(search_integration_title)
+                .unwrap_or("source");
             let _ = url;
-            options.push(format!("Open in {service}"));
+            options.push(format!("Open in {title}"));
         }
         if matches!(
             row.download,
@@ -13843,7 +17548,6 @@ impl AppInteractions {
         if self.drive_row_manage(row) {
             options.push("Rename".to_string());
             options.push("Move".to_string());
-            options.push("Permissions".to_string());
         }
         if row.kind == DriveKind::Directory || context_ready {
             options.push("Start session".to_string());
@@ -13861,6 +17565,10 @@ impl AppInteractions {
             _ => {}
         }
         if self.drive_row_manage(row) {
+            // React's current order: Permissions sits after the Start
+            // session/Index group (the second pass's read of the current
+            // FileListRowActionMenu).
+            options.push("Permissions".to_string());
             options.push("Delete".to_string());
         }
         options
@@ -14498,12 +18206,61 @@ impl AppInteractions {
     /// delete carrying its own confirmation step). The bar opens as a
     /// menu from the label band's tap — React's bar is always inline, the
     /// shell's actions sit one tap deeper (the count stays the label;
-    /// documented deviation).
+    /// documented deviation). Projects second pass: React's Create-
+    /// project-from-files action rides between Move and the remove slot
+    /// while the selection qualifies (React's gate below).
     fn drive_bar_options(&self) -> Vec<&'static str> {
         if self.drive_selected.is_empty() {
             return Vec::new();
         }
-        vec!["Clear", "Start session", "Move", "Delete"]
+        let mut options = vec!["Clear", "Start session", "Move"];
+        if self.drive_create_project_ready() {
+            options.push("Create project from files");
+        }
+        // React's bar: Permissions is a single-selection action (the
+        // share dialog acts on one file), gated by the manage
+        // capability — the second pass adds the parked option. React
+        // paints it in the overflow (menu) section, after the row's
+        // collapsible actions and before the destructive slot.
+        if self.drive_selected.len() == 1
+            && self
+                .drive_rows
+                .iter()
+                .find(|row| Some(&row.id) == self.drive_selected.first())
+                .map(|row| self.drive_row_manage(row))
+                .unwrap_or(false)
+        {
+            options.push("Permissions");
+        }
+        options.push("Delete");
+        options
+    }
+
+    /// React's canCreateProjectFromFiles gate over the selection: every
+    /// selected row resolves to a listed row (the allSelectedResolved
+    /// rule) that would MOVE into the new project — an upload-service
+    /// file the viewer owns (willMoveIntoProject) that the viewer may
+    /// manage (the move capability's ADMIN clause), never a session file
+    /// (React's selectionIncludesSessionFiles clause), never the personal
+    /// uploads root. The owner comparison needs the viewer's id (the
+    /// bridge's getViewerId adoption); an unknown id fails closed.
+    fn drive_create_project_ready(&self) -> bool {
+        !self.drive_selected.is_empty()
+            && self.drive_selected.iter().all(|id| {
+                self.drive_rows
+                    .iter()
+                    .find(|row| &row.id == id)
+                    .is_some_and(|row| {
+                        row.source_service.as_deref() == Some("upload")
+                            && row.session_id.is_none()
+                            && self.personal_uploads_folder_id.as_deref() != Some(row.id.as_str())
+                            && row.can_admin
+                            && match (&self.viewer_id, &row.owner_id) {
+                                (Some(viewer), Some(owner)) => viewer == owner,
+                                _ => false,
+                            }
+                    })
+            })
     }
 
     /// The breadcrumb trail's crumb rows — React's header trail
@@ -14780,6 +18537,12 @@ impl AppInteractions {
         if !mime_is_context_ready(category) {
             return vec!["This file is not ready to view yet".to_string()];
         }
+        // The viewer lane's versionless resolution (the CAD lane's
+        // not-ready adopt): React's mount else-branch — the file area
+        // carries the copy alone, no viewer affordance.
+        if self.cad_not_ready.as_deref() == Some(file.id.as_str()) {
+            return vec!["This file is not ready to view yet".to_string()];
+        }
         let mut rows = vec![drive_mime_type_name(
             file.mime_type.as_deref().unwrap_or(""),
         )];
@@ -14901,6 +18664,186 @@ impl AppInteractions {
         // it closes. Mobile parity is state-only: no overlay paint.
         if self.misc_screen.is_some() {
             return self.misc_overlay_nodes();
+        }
+        // CAD viewers parity: the open drawing pane replaces the chat
+        // overlays wholesale (the pdf pane's rule — the pane is the
+        // surface now, and the chat's transient overlays return when the
+        // pane closes). Painted before the pdf pane so the two never
+        // interleave when both carry data: the pdf pane owns the frame
+        // whenever it is open (the destinations-exclusive lifecycle keeps
+        // one pane open).
+        if let Some(layout) = self.cad_layout() {
+            let cad = self
+                .cad
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
+            let (px, py, pw, ph) = layout.panel;
+            // The pane surface: the React FileViewerContainer's own
+            // bg-background — full-bleed, square corners, no floating
+            // shadow (the pane docks; it does not float).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py,
+                width: pw,
+                height: ph,
+                color_rgba: COLOR_WHITE,
+                z_index: Z_OVERLAY,
+            });
+            // The header band's border-b (the React header's own border).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py + CAD_HEADER_H,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: Z_OVERLAY + 1,
+            });
+            // The name: the React header's text-xs label at the left,
+            // truncating before the actions.
+            let name_max =
+                (layout.close.0 - CAD_ACTION_GAP) - (px + CAD_HEADER_INSET) - CAD_HEADER_INSET;
+            nodes.push(text_node(
+                cad.file_name.as_deref().unwrap_or("Drawing"),
+                px + CAD_HEADER_INSET,
+                py + (CAD_HEADER_H - 17.0) / 2.0,
+                12.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 4,
+                Some(name_max),
+            ));
+            // The actions at the right: the canSave-gated Save in React's
+            // clean disabled state (the shell cannot edit the drawing, so
+            // dirty stays false — the outline variant's disabled look:
+            // the surface-disabled wash, the transparent border, the
+            // text-disabled label), then the Close control left of it.
+            if let Some(save) = layout.save {
+                let (bx, by, bw, bh) = save;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_SAVE_DISABLED_WASH,
+                    COLOR_SAVE_DISABLED_WASH,
+                    0.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Save",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            {
+                let (bx, by, bw, bh) = layout.close;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Close",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The viewport: bg-background (the pane's white), px-0 with
+            // the pt-[35px] top inset — the DwgFreeViewer's own
+            // viewportClassName. The phase paints the content.
+            let viewport = (px, py + CAD_VIEWPORT_TOP, pw, ph - CAD_VIEWPORT_TOP);
+            match cad.phase {
+                CadPhase::Loading => {
+                    // React's FileViewerLoading covers the viewport with
+                    // the drafting-sheet loader and its text-sm muted
+                    // shimmer label; the shell paints the label (the
+                    // brandmark/scan animation is the icon-asset lane's
+                    // gap, documented like the other glyph deviations).
+                    let (vx, vy, vw, vh) = viewport;
+                    nodes.push(centered_text(
+                        "Loading drawing…",
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+                CadPhase::Ready => {
+                    // The drawing's own embedded preview, aspect-fit and
+                    // centered in the viewport (the pdf rasters' fit
+                    // rule). A ready pane without a preview paints the
+                    // empty viewport (the DXF case — reported).
+                    if let Some(preview) = &cad.preview {
+                        let (vx, vy, vw, vh) = viewport;
+                        let scale = (vw / preview.width).min(vh / preview.height);
+                        let (dw, dh) = (preview.width * scale, preview.height * scale);
+                        nodes.push(SceneNode::Image {
+                            image_id: preview.asset_id.clone(),
+                            x: vx + (vw - dw) / 2.0,
+                            y: vy + (vh - dh) / 2.0,
+                            width: dw,
+                            height: dh,
+                            z_index: Z_OVERLAY + 4,
+                        });
+                    }
+                }
+                CadPhase::Unavailable | CadPhase::Error => {
+                    // React's load-state copy: the centered max-w-md
+                    // block — the WarningCircle duotone, the unavailable
+                    // headline, the state's own sub copy (space-y-3).
+                    // The shell paints the text pair centered (the icon
+                    // is the documented glyph gap; without it the pair
+                    // centers as one block).
+                    let (vx, vy, vw, vh) = viewport;
+                    let sub = match cad.phase {
+                        CadPhase::Unavailable => "Could not load this drawing for viewing.",
+                        _ => "An unexpected error stopped us from opening this DWG.",
+                    };
+                    let block_h = 20.0 + 12.0 + 20.0;
+                    let block_top = vy + (vh - block_h) / 2.0;
+                    nodes.push(centered_text(
+                        "This drawing is unavailable",
+                        vx,
+                        block_top,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 5,
+                    ));
+                    nodes.push(centered_text(
+                        sub,
+                        vx,
+                        block_top + 32.0,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+            }
+            return nodes;
         }
 
         // PDF phase 3 (Lane A): the open pages panel replaces the chat
@@ -16846,7 +20789,7 @@ impl AppInteractions {
             .find(|c| matches!(c.kind, Kind::Input))
         {
             if (self.focus || !self.text.is_empty())
-                && !(self.search_screen && self.spec.name == "desktop")
+                && !((self.search_screen || self.onboarding_screen) && self.spec.name == "desktop")
             {
                 let (x, y, w, h) = self.effective_rect(control);
                 nodes.push(rounded(
@@ -18286,6 +22229,247 @@ impl AppInteractions {
         // (React's always-visible toolbar input). The typed value paints
         // in the input's own foreground ink when present; the placeholder
         // rides React's muted-foreground ink otherwise.
+        // Projects second pass: the filters trigger beside the search
+        // input (React's toolbar row) — an outline button with the
+        // "Filters" label and the active dot when a filter is set. The
+        // funnel glyph is NOT in the icon register (reported): the label
+        // is the documented interim.
+        if projects_list_owns {
+            let (tx, ty, tw, th) = PROJECTS_FILTER_TRIGGER;
+            nodes.push(rounded(
+                tx,
+                ty,
+                tw,
+                th,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 44,
+            ));
+            nodes.push(text_node(
+                "Filters",
+                tx + 16.0,
+                ty + 10.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 45,
+                Some(tw - 24.0),
+            ));
+            if self.projects_has_active_filters() {
+                nodes.push(SceneNode::Circle {
+                    cx: tx + 16.0 + self.measure_width("Filters") + 8.0,
+                    cy: ty + th / 2.0,
+                    radius: 3.0,
+                    fill_rgba: COLOR_PRIMARY,
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: Z_OVERLAY + 46,
+                });
+            }
+        }
+        // The drawer: React's ProjectsFilterDrawer as a card anchored
+        // under the trigger (align end), React's copy verbatim.
+        if self.projects_filter_menu.is_some() {
+            let (dx, dy, dw, dh) = PROJECTS_FILTER_DRAWER;
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 12.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 50,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                12.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 51,
+            ));
+            nodes.push(text_node(
+                "Filters",
+                dx + 16.0,
+                dy + 16.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 52,
+                None,
+            ));
+            nodes.push(text_node(
+                "Refine your project list",
+                dx + 16.0,
+                dy + 36.0,
+                14.0,
+                Rgba(130, 133, 131, 255),
+                Z_OVERLAY + 52,
+                Some(dw - 32.0),
+            ));
+            nodes.push(text_node(
+                "Project type",
+                dx + 16.0,
+                dy + 68.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 52,
+                None,
+            ));
+            // The select row: the current value (the all sentinel when
+            // none) inside a bordered field.
+            let current = self
+                .projects_filter_type
+                .clone()
+                .unwrap_or_else(|| "all".to_string());
+            let current_label = self
+                .project_type_options()
+                .into_iter()
+                .find(|(value, _)| *value == current)
+                .map(|(_, label)| label)
+                .unwrap_or_else(|| "All project types".to_string());
+            let (sx2, sy2, sw2, sh2) = PROJECTS_TYPE_SELECT;
+            nodes.push(rounded(
+                sx2,
+                sy2,
+                sw2,
+                sh2,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 52,
+            ));
+            nodes.push(text_node(
+                &current_label,
+                sx2 + 12.0,
+                sy2 + 10.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 53,
+                Some(sw2 - 40.0),
+            ));
+            nodes.push(text_node(
+                "Created on",
+                dx + 16.0,
+                dy + 142.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 52,
+                None,
+            ));
+            // The date row: the committed value or React's placeholder.
+            let (dix, diy, diw, dih) = PROJECTS_DATE_INPUT;
+            nodes.push(rounded(
+                dix,
+                diy,
+                diw,
+                dih,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 52,
+            ));
+            let shown = self
+                .projects_date_capture
+                .clone()
+                .or_else(|| self.projects_filter_created_on.clone());
+            if let Some(value) = shown.filter(|v| !v.is_empty()) {
+                nodes.push(text_node(
+                    &value,
+                    dix + 12.0,
+                    diy + 10.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 53,
+                    Some(diw - 48.0),
+                ));
+            } else {
+                nodes.push(text_node(
+                    "Pick a date",
+                    dix + 12.0,
+                    diy + 10.0,
+                    14.0,
+                    Rgba(130, 133, 131, 255),
+                    Z_OVERLAY + 53,
+                    Some(diw - 48.0),
+                ));
+            }
+            if self.projects_has_active_filters() {
+                let (cx, cy, cw, ch) = PROJECTS_CLEAR_BUTTON;
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    Rgba(225, 225, 225, 255),
+                    1.0,
+                    Z_OVERLAY + 52,
+                ));
+                nodes.push(text_node(
+                    "Clear filters",
+                    cx + 12.0,
+                    cy + 9.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 53,
+                    Some(cw - 24.0),
+                ));
+            }
+        }
+        // The type options card: the menu idiom under the select row.
+        if self.projects_type_menu_open {
+            let (sx2, sy2, sw2, _sh2) = PROJECTS_TYPE_SELECT;
+            let card_y = sy2 + 36.0 + 4.0;
+            let count = self.project_type_options().len();
+            let height = count as f64 * MENU_ROW_HEIGHT + 8.0;
+            nodes.push(SceneNode::Shadow {
+                x: sx2,
+                y: card_y,
+                width: sw2,
+                height,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 54,
+            });
+            nodes.push(rounded(
+                sx2,
+                card_y,
+                sw2,
+                height,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 55,
+            ));
+            for (index, (_, label)) in self.project_type_options().into_iter().enumerate() {
+                nodes.push(text_node(
+                    &label,
+                    sx2 + 16.0,
+                    card_y + 4.0 + index as f64 * MENU_ROW_HEIGHT + 6.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 56,
+                    Some(sw2 - 32.0),
+                ));
+            }
+        }
         if projects_list_owns {
             let (sx, sy, sw, sh) = self
                 .spec
@@ -18305,6 +22489,16 @@ impl AppInteractions {
                 1.0,
                 Z_OVERLAY + 44,
             ));
+            // React's leading icon (left-3, size-4) rides the icon lane;
+            // the text keeps its pl-9 offset beside it.
+            nodes.push(SceneNode::Image {
+                image_id: "icon-magnifying-glass".to_string(),
+                x: sx + 12.0,
+                y: sy + 10.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 45,
+            });
             let query = self.projects_search.clone();
             if query.is_empty() {
                 nodes.push(text_node(
@@ -18546,14 +22740,22 @@ impl AppInteractions {
                     0.0,
                     Z_OVERLAY + 41,
                 ));
+                nodes.push(SceneNode::Image {
+                    image_id: "icon-plus".to_string(),
+                    x: bx + 12.0,
+                    y: by + 8.0,
+                    width: 16.0,
+                    height: 16.0,
+                    z_index: Z_OVERLAY + 42,
+                });
                 nodes.push(text_node(
                     "New project",
-                    bx + 12.0,
+                    bx + 36.0,
                     by + 9.0,
                     14.0,
                     COLOR_WHITE,
-                    Z_OVERLAY + 42,
-                    Some(bw - 24.0),
+                    Z_OVERLAY + 43,
+                    Some(bw - 48.0),
                 ));
             }
         }
@@ -18712,500 +22914,703 @@ impl AppInteractions {
                     Some(cw - 8.0),
                 ));
             }
-            let content_rows = if archived_mode {
-                // The archived mode: React's spinner-while-loading paints
-                // no content, and the loaded-empty state names the
-                // archive under the EmptyState's title.
-                if self.workflows_archived_loading() {
-                    None
-                } else {
-                    Some(active.is_empty())
-                }
-            } else {
-                Some(active.is_empty())
-            };
-            if content_rows.is_none() {
-                // React's spinner state: the content area stays blank
-                // while the lazy read is in flight.
-            } else if content_rows == Some(true) {
-                let fresh = !archived_mode
-                    && self
-                        .workflows_search
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .is_empty()
-                    && self.workflows_visibility.is_none();
-                if fresh {
-                    // React's gallery-first activation headline (the
-                    // gallery's cards land with the gallery slice).
+            if self.workflows_visibility == Some(WorkflowsVisibility::Nomic) {
+                // The gallery owns the main column (React's Nomic tab):
+                // category sections with template cards. The browse
+                // table's filters do not apply here — the trigger and
+                // the dropdown stay the browse tab's own chrome. The
+                // card geometry is React-derived (no Figma frame exists
+                // for the gallery; the same verified call the page
+                // carries). The card images ride the boot's asset seam:
+                // each card paints its image node by id
+                // (`nomic-{workflowId}`), the bridge fetches the
+                // same-origin catalog url and registers the bytes
+                // through insertImageAsset, and an image that has not
+                // landed yet just leaves the muted block.
+                for section in self.workflows_gallery_sections() {
+                    let header_y = section.cards[0].y - 60.0;
                     nodes.push(text_node(
-                        "Start with a workflow built for your industry",
-                        page_x,
-                        172.0,
-                        20.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 50,
-                        None,
-                    ));
-                    nodes.push(text_node(
-                        "Run a Nomic workflow as-is, or edit one to make it your own.",
-                        page_x,
-                        200.0,
-                        14.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        Some(640.0),
-                    ));
-                    nodes.push(text_node(
-                        "Anything you create stays private to you until you share it.",
-                        page_x,
-                        220.0,
-                        14.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        Some(640.0),
-                    ));
-                } else {
-                    // React's EmptyState: the title, then the state's
-                    // own copy (getEmptyWorkflowsMessage).
-                    nodes.push(text_node(
-                        "No results found",
-                        page_x,
-                        280.0,
-                        16.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 50,
-                        None,
-                    ));
-                    nodes.push(text_node(
-                        &self.workflows_empty_message(),
-                        page_x,
-                        306.0,
-                        14.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        Some(700.0),
-                    ));
-                }
-            } else {
-                // ── the section header (React's WorkflowSectionHeader) ──
-                // The archived mode paints the table alone (React's
-                // archived view carries no section chrome).
-                if !archived_mode {
-                    let (title, description) = workflows_section_copy(self.workflows_visibility);
-                    nodes.push(text_node(
-                        title,
-                        page_x,
-                        168.0,
+                        section.name,
+                        276.0,
+                        header_y + 4.0,
                         18.0,
                         COLOR_TEXT,
-                        Z_OVERLAY + 50,
+                        Z_OVERLAY + 60,
                         None,
                     ));
                     nodes.push(text_node(
-                        description,
-                        page_x,
-                        194.0,
+                        section.description,
+                        276.0,
+                        header_y + 30.0,
                         14.0,
                         COLOR_MUTED,
-                        Z_OVERLAY + 50,
+                        Z_OVERLAY + 60,
                         None,
                     ));
-                }
-                // ── the table's column headers ──
-                for (column, cx) in [
-                    ("Name", page_x),
-                    ("Inputs", 980.0),
-                    ("Outputs", 1250.0),
-                    ("Visibility", 1500.0),
-                    ("Last activity", 1660.0),
-                ] {
-                    nodes.push(text_node(
-                        column,
-                        cx,
-                        240.0,
-                        12.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        None,
-                    ));
-                }
-                // ── the table's rows under the current view state ──
-                for (index, workflow) in active.iter().enumerate().take(WORKFLOWS_TABLE_CAPACITY) {
-                    let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
-                    nodes.push(text_node(
-                        &workflow.name,
-                        page_x,
-                        row_y + 6.0,
-                        14.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 51,
-                        Some(640.0),
-                    ));
-                    if let Some(description) = &workflow.description {
-                        nodes.push(text_node(
-                            description,
-                            page_x,
-                            row_y + 24.0,
-                            12.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
-                            Some(640.0),
+                    for card in &section.cards {
+                        nodes.push(rounded(
+                            card.x,
+                            card.y,
+                            card.w,
+                            NOMIC_CARD_IMAGE_H,
+                            16.0,
+                            COLOR_TRACK,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 60,
                         ));
-                    }
-                    if let Some(inputs) = &workflow.inputs {
+                        nodes.push(SceneNode::Image {
+                            image_id: card.image_id.clone(),
+                            x: card.x,
+                            y: card.y,
+                            width: card.w,
+                            height: NOMIC_CARD_IMAGE_H,
+                            z_index: Z_OVERLAY + 61,
+                        });
+                        if let Some(badge) = &card.badge {
+                            let bw = (self.measure_width(badge) * 10.0 / 13.0).max(24.0) + 16.0;
+                            nodes.push(rounded(
+                                card.x + 16.0,
+                                card.y + 16.0,
+                                bw,
+                                22.0,
+                                11.0,
+                                COLOR_WHITE,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                Z_OVERLAY + 62,
+                            ));
+                            nodes.push(text_node(
+                                badge,
+                                card.x + 24.0,
+                                card.y + 21.0,
+                                10.0,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 63,
+                                Some(bw - 16.0),
+                            ));
+                        }
                         nodes.push(text_node(
-                            inputs,
-                            980.0,
-                            row_y + 8.0,
-                            13.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
-                            Some(240.0),
+                            &card.name,
+                            card.x + 16.0,
+                            card.y + NOMIC_CARD_IMAGE_H + 14.0,
+                            16.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 62,
+                            Some(card.w - 32.0),
                         ));
-                    }
-                    if let Some(outputs) = &workflow.outputs {
-                        nodes.push(text_node(
-                            outputs,
-                            1250.0,
-                            row_y + 8.0,
-                            13.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
-                            Some(220.0),
+                        if let Some(description) = &card.description {
+                            nodes.push(text_node(
+                                description,
+                                card.x + 16.0,
+                                card.y + NOMIC_CARD_IMAGE_H + 38.0,
+                                14.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 62,
+                                Some(card.w - 32.0),
+                            ));
+                        }
+                        nodes.push(rounded(
+                            card.run.0,
+                            card.run.1,
+                            card.run.2,
+                            card.run.3,
+                            8.0,
+                            COLOR_PRIMARY,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 62,
                         ));
-                    }
-                    nodes.push(text_node(
-                        if workflow.is_organization_wide {
-                            "Organization"
-                        } else {
-                            "Private"
-                        },
-                        1500.0,
-                        row_y + 8.0,
-                        13.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 51,
-                        Some(140.0),
-                    ));
-                    if let Some(stamp) = &workflow.last_activity {
-                        let stamp_width = self.measure_width(stamp).max(1.0);
                         nodes.push(text_node(
-                            stamp,
-                            1750.0 - stamp_width,
-                            row_y + 8.0,
+                            "Run Workflow",
+                            card.run.0 + 16.0,
+                            card.run.1 + 9.0,
                             13.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
+                            COLOR_WHITE,
+                            Z_OVERLAY + 63,
+                            Some(card.run.2 - 24.0),
+                        ));
+                        nodes.push(rounded(
+                            card.clone.0,
+                            card.clone.1,
+                            card.clone.2,
+                            card.clone.3,
+                            8.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 62,
+                        ));
+                        nodes.push(text_node(
+                            "Clone & Edit",
+                            card.clone.0 + 14.0,
+                            card.clone.1 + 9.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 63,
+                            Some(card.clone.2 - 20.0),
+                        ));
+                        let cost_w = self.measure_width(&card.cost_text) * 13.0 / 14.0;
+                        nodes.push(text_node(
+                            &card.cost_text,
+                            card.x + card.w - 16.0 - cost_w,
+                            card.run.1 + 9.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 63,
                             None,
                         ));
                     }
-                    // The row's primary Run pill (React's Play
-                    // affordance; the label is React's own Run-button
-                    // copy from the gallery cards). The archived mode's
-                    // pill paints dimmed — archived workflows can't be
-                    // run (React's disabled button + tooltip copy).
-                    let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
-                    let (fill, ink) = if archived_mode {
-                        (COLOR_TRACK, COLOR_MUTED)
-                    } else {
-                        (COLOR_PRIMARY, COLOR_WHITE)
-                    };
-                    nodes.push(rounded(
-                        rx,
-                        ry,
-                        rw,
-                        rh,
-                        8.0,
-                        fill,
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Z_OVERLAY + 52,
-                    ));
-                    nodes.push(text_node(
-                        "Run",
-                        rx + 18.0,
-                        ry + 7.0,
-                        13.0,
-                        ink,
-                        Z_OVERLAY + 53,
-                        Some(rw - 24.0),
-                    ));
                 }
-            }
-            // The row menu card (the sessions menu's own idiom): the
-            // options in React's order, the disabled ones dimmed.
-            if self.workflows_row_menu.is_some() {
-                let (bx, by, bw, bh) = self.workflows_menu_box();
-                nodes.push(SceneNode::Shadow {
-                    x: bx,
-                    y: by,
-                    width: bw,
-                    height: bh,
-                    radius: 10.0,
-                    color_rgba: COLOR_SHADOW,
-                    offset_x: 0.0,
-                    offset_y: 6.0,
-                    blur_radius: 24.0,
-                    spread: 0.0,
-                    z_index: Z_OVERLAY + 55,
-                });
-                nodes.push(rounded(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    10.0,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Z_OVERLAY + 56,
-                ));
-                for (label, enabled, ox, oy, ow, _) in self.workflows_menu_option_rects() {
-                    nodes.push(text_node(
-                        &label,
-                        ox + 16.0,
-                        oy + 7.0,
-                        BUBBLE_FONT,
-                        if enabled { COLOR_TEXT } else { COLOR_MUTED },
-                        Z_OVERLAY + 57,
-                        Some(ow - 32.0),
-                    ));
-                }
-            }
-            // The delete confirmation card (React's ConfirmationDialog,
-            // modal-centered): the title, the description naming the
-            // workflow and the irreversibility, Cancel and Delete.
-            if let Some(id) = self.workflows_delete_confirm.clone() {
-                let (bx, by, bw, bh) = self.workflows_confirm_box();
-                nodes.push(rounded(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    12.0,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Z_OVERLAY + 58,
-                ));
-                nodes.push(text_node(
-                    "Delete Workflow",
-                    bx + 20.0,
-                    by + 18.0,
-                    16.0,
-                    COLOR_TEXT,
-                    Z_OVERLAY + 59,
-                    None,
-                ));
-                let name = self
-                    .workflows_active_rows()
-                    .iter()
-                    .find(|row| row.id == id)
-                    .map(|row| row.name.clone())
-                    .unwrap_or_default();
-                nodes.push(text_node(
-                    &format!(
-                        "Are you sure you want to delete \"{name}\"? This action cannot \
-                         be undone. The workflow will no longer be available to other users."
-                    ),
-                    bx + 20.0,
-                    by + 44.0,
-                    13.0,
-                    COLOR_MUTED,
-                    Z_OVERLAY + 59,
-                    Some(bw - 40.0),
-                ));
-                for (label, lx, ly, lw, lh) in self.workflows_confirm_buttons() {
-                    let (fill, ink) = if label == "Delete" {
-                        (COLOR_DESTRUCTIVE, COLOR_WHITE)
+            } else {
+                let content_rows = if archived_mode {
+                    // The archived mode: React's spinner-while-loading paints
+                    // no content, and the loaded-empty state names the
+                    // archive under the EmptyState's title.
+                    if self.workflows_archived_loading() {
+                        None
                     } else {
-                        (COLOR_WHITE, COLOR_TEXT)
-                    };
-                    nodes.push(rounded(
-                        lx,
-                        ly,
-                        lw,
-                        lh,
-                        8.0,
-                        fill,
-                        if label == "Delete" {
-                            Rgba::TRANSPARENT
+                        Some(active.is_empty())
+                    }
+                } else {
+                    Some(active.is_empty())
+                };
+                if content_rows.is_none() {
+                    // React's spinner state: the content area stays blank
+                    // while the lazy read is in flight.
+                } else if content_rows == Some(true) {
+                    let fresh = !archived_mode
+                        && self
+                            .workflows_search
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
+                        && self.workflows_visibility.is_none();
+                    if fresh {
+                        // React's gallery-first activation headline (the
+                        // gallery's cards land with the gallery slice).
+                        nodes.push(text_node(
+                            "Start with a workflow built for your industry",
+                            page_x,
+                            172.0,
+                            20.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                        nodes.push(text_node(
+                            "Run a Nomic workflow as-is, or edit one to make it your own.",
+                            page_x,
+                            200.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            Some(640.0),
+                        ));
+                        nodes.push(text_node(
+                            "Anything you create stays private to you until you share it.",
+                            page_x,
+                            220.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            Some(640.0),
+                        ));
+                    } else {
+                        // React's EmptyState: the title, then the state's
+                        // own copy (getEmptyWorkflowsMessage).
+                        nodes.push(text_node(
+                            "No results found",
+                            page_x,
+                            280.0,
+                            16.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                        nodes.push(text_node(
+                            &self.workflows_empty_message(),
+                            page_x,
+                            306.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            Some(700.0),
+                        ));
+                    }
+                } else {
+                    // ── the section header (React's WorkflowSectionHeader) ──
+                    // The archived mode paints the table alone (React's
+                    // archived view carries no section chrome).
+                    if !archived_mode {
+                        let (title, description) =
+                            workflows_section_copy(self.workflows_visibility);
+                        nodes.push(text_node(
+                            title,
+                            page_x,
+                            168.0,
+                            18.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                        nodes.push(text_node(
+                            description,
+                            page_x,
+                            194.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                    }
+                    // ── the table's column headers ──
+                    for (column, cx) in [
+                        ("Name", page_x),
+                        ("Inputs", 980.0),
+                        ("Outputs", 1250.0),
+                        ("Visibility", 1500.0),
+                        ("Last activity", 1660.0),
+                    ] {
+                        nodes.push(text_node(
+                            column,
+                            cx,
+                            240.0,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                    }
+                    // ── the table's rows under the current view state ──
+                    for (index, workflow) in
+                        active.iter().enumerate().take(WORKFLOWS_TABLE_CAPACITY)
+                    {
+                        let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
+                        nodes.push(text_node(
+                            &workflow.name,
+                            page_x,
+                            row_y + 6.0,
+                            14.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 51,
+                            Some(640.0),
+                        ));
+                        if let Some(description) = &workflow.description {
+                            nodes.push(text_node(
+                                description,
+                                page_x,
+                                row_y + 24.0,
+                                12.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                Some(640.0),
+                            ));
+                        }
+                        if let Some(inputs) = &workflow.inputs {
+                            nodes.push(text_node(
+                                inputs,
+                                980.0,
+                                row_y + 8.0,
+                                13.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                Some(240.0),
+                            ));
+                        }
+                        if let Some(outputs) = &workflow.outputs {
+                            nodes.push(text_node(
+                                outputs,
+                                1250.0,
+                                row_y + 8.0,
+                                13.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                Some(220.0),
+                            ));
+                        }
+                        nodes.push(text_node(
+                            if workflow.is_organization_wide {
+                                "Organization"
+                            } else {
+                                "Private"
+                            },
+                            1500.0,
+                            row_y + 8.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 51,
+                            Some(140.0),
+                        ));
+                        if let Some(stamp) = &workflow.last_activity {
+                            let stamp_width = self.measure_width(stamp).max(1.0);
+                            nodes.push(text_node(
+                                stamp,
+                                1750.0 - stamp_width,
+                                row_y + 8.0,
+                                13.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                None,
+                            ));
+                        }
+                        // The row's primary Run pill (React's Play
+                        // affordance; the label is React's own Run-button
+                        // copy from the gallery cards). The archived mode's
+                        // pill paints dimmed — archived workflows can't be
+                        // run (React's disabled button + tooltip copy).
+                        let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
+                        let (fill, ink) = if archived_mode {
+                            (COLOR_TRACK, COLOR_MUTED)
                         } else {
-                            COLOR_BORDER
-                        },
-                        1.0,
-                        Z_OVERLAY + 60,
-                    ));
-                    nodes.push(text_node(
-                        &label,
-                        lx + 16.0,
-                        ly + 8.0,
-                        13.0,
-                        ink,
-                        Z_OVERLAY + 61,
-                        Some(lw - 24.0),
-                    ));
-                }
-            }
-            // The filter dropdown (React's SearchBar menu): the group
-            // rows, the open group's checkbox submenu to its right, and
-            // the Clear filters row while filters are active. Selection
-            // keeps the menu open (React's own behavior).
-            if self.workflows_filters_open {
-                let groups = self.workflows_filter_group_rects();
-                if let Some((_, _, _, gx, gy, gw, _)) = groups.first() {
-                    let rows = groups.len() as f64;
-                    let clear = self.workflows_filter_clear_rect();
-                    let height = 12.0
-                        + rows * MENU_ROW_HEIGHT
-                        + clear.as_ref().map_or(0.0, |_| MENU_ROW_HEIGHT + 7.0);
-                    nodes.push(SceneNode::Shadow {
-                        x: *gx,
-                        y: *gy,
-                        width: *gw,
-                        height,
-                        radius: 10.0,
-                        color_rgba: COLOR_SHADOW,
-                        offset_x: 0.0,
-                        offset_y: 6.0,
-                        blur_radius: 24.0,
-                        spread: 0.0,
-                        z_index: Z_OVERLAY + 65,
-                    });
-                    nodes.push(rounded(
-                        *gx,
-                        *gy,
-                        *gw,
-                        height,
-                        10.0,
-                        COLOR_WHITE,
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Z_OVERLAY + 66,
-                    ));
-                }
-                for (id, label, count, gx, gy, gw, gh) in groups {
-                    let open = self.workflows_filters_group == Some(id);
-                    if open {
+                            (COLOR_PRIMARY, COLOR_WHITE)
+                        };
                         nodes.push(rounded(
-                            gx + 4.0,
-                            gy,
-                            gw - 8.0,
-                            gh,
-                            6.0,
-                            COLOR_ROW_FILL,
+                            rx,
+                            ry,
+                            rw,
+                            rh,
+                            8.0,
+                            fill,
                             Rgba::TRANSPARENT,
                             0.0,
-                            Z_OVERLAY + 67,
+                            Z_OVERLAY + 52,
                         ));
-                    }
-                    nodes.push(text_node(
-                        &label,
-                        gx + 16.0,
-                        gy + 7.0,
-                        BUBBLE_FONT,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 67,
-                        Some(gw - 60.0),
-                    ));
-                    if count > 0 {
-                        let count_text = count.to_string();
-                        let count_width = self.measure_width(&count_text).max(1.0);
                         nodes.push(text_node(
-                            &count_text,
-                            gx + gw - 20.0 - count_width,
-                            gy + 7.0,
-                            BUBBLE_FONT,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 67,
-                            Some(40.0),
+                            "Run",
+                            rx + 18.0,
+                            ry + 7.0,
+                            13.0,
+                            ink,
+                            Z_OVERLAY + 53,
+                            Some(rw - 24.0),
                         ));
                     }
                 }
-                let options = self.workflows_filter_option_rects();
-                if !options.is_empty() {
-                    let (_, _, _, sx, sy, sw, _) = options[0];
-                    let height = 12.0 + options.len() as f64 * MENU_ROW_HEIGHT;
+                // The row menu card (the sessions menu's own idiom): the
+                // options in React's order, the disabled ones dimmed.
+                if self.workflows_row_menu.is_some() {
+                    let (bx, by, bw, bh) = self.workflows_menu_box();
                     nodes.push(SceneNode::Shadow {
-                        x: sx,
-                        y: sy,
-                        width: sw,
-                        height,
+                        x: bx,
+                        y: by,
+                        width: bw,
+                        height: bh,
                         radius: 10.0,
                         color_rgba: COLOR_SHADOW,
                         offset_x: 0.0,
                         offset_y: 6.0,
                         blur_radius: 24.0,
                         spread: 0.0,
-                        z_index: Z_OVERLAY + 68,
+                        z_index: Z_OVERLAY + 55,
                     });
                     nodes.push(rounded(
-                        sx,
-                        sy,
-                        sw,
-                        height,
+                        bx,
+                        by,
+                        bw,
+                        bh,
                         10.0,
                         COLOR_WHITE,
                         Rgba::TRANSPARENT,
                         0.0,
-                        Z_OVERLAY + 69,
+                        Z_OVERLAY + 56,
                     ));
-                    for (value, label, checked, ox, oy, ow, oh) in options {
-                        // React's Checkbox: a filled primary square with
-                        // the white check glyph when checked, a bordered
-                        // square when not.
-                        nodes.push(rounded(
-                            ox + 12.0,
+                    for (label, enabled, ox, oy, ow, _) in self.workflows_menu_option_rects() {
+                        nodes.push(text_node(
+                            &label,
+                            ox + 16.0,
                             oy + 7.0,
-                            14.0,
-                            14.0,
-                            3.0,
-                            if checked { COLOR_PRIMARY } else { COLOR_WHITE },
-                            if checked {
+                            BUBBLE_FONT,
+                            if enabled { COLOR_TEXT } else { COLOR_MUTED },
+                            Z_OVERLAY + 57,
+                            Some(ow - 32.0),
+                        ));
+                    }
+                }
+                // The delete confirmation card (React's ConfirmationDialog,
+                // modal-centered): the title, the description naming the
+                // workflow and the irreversibility, Cancel and Delete.
+                if let Some(id) = self.workflows_delete_confirm.clone() {
+                    let (bx, by, bw, bh) = self.workflows_confirm_box();
+                    nodes.push(rounded(
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        12.0,
+                        COLOR_WHITE,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Z_OVERLAY + 58,
+                    ));
+                    nodes.push(text_node(
+                        "Delete Workflow",
+                        bx + 20.0,
+                        by + 18.0,
+                        16.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 59,
+                        None,
+                    ));
+                    let name = self
+                        .workflows_active_rows()
+                        .iter()
+                        .find(|row| row.id == id)
+                        .map(|row| row.name.clone())
+                        .unwrap_or_default();
+                    nodes.push(text_node(
+                        &format!(
+                            "Are you sure you want to delete \"{name}\"? This action cannot \
+                         be undone. The workflow will no longer be available to other users."
+                        ),
+                        bx + 20.0,
+                        by + 44.0,
+                        13.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 59,
+                        Some(bw - 40.0),
+                    ));
+                    for (label, lx, ly, lw, lh) in self.workflows_confirm_buttons() {
+                        let (fill, ink) = if label == "Delete" {
+                            (COLOR_DESTRUCTIVE, COLOR_WHITE)
+                        } else {
+                            (COLOR_WHITE, COLOR_TEXT)
+                        };
+                        nodes.push(rounded(
+                            lx,
+                            ly,
+                            lw,
+                            lh,
+                            8.0,
+                            fill,
+                            if label == "Delete" {
                                 Rgba::TRANSPARENT
                             } else {
                                 COLOR_BORDER
                             },
                             1.0,
-                            Z_OVERLAY + 70,
+                            Z_OVERLAY + 60,
                         ));
-                        if checked {
-                            nodes.push(SceneNode::Image {
-                                image_id: "icon-check".to_string(),
-                                x: ox + 14.0,
-                                y: oy + 9.0,
-                                width: 10.0,
-                                height: 10.0,
-                                z_index: Z_OVERLAY + 71,
-                            });
+                        nodes.push(text_node(
+                            &label,
+                            lx + 16.0,
+                            ly + 8.0,
+                            13.0,
+                            ink,
+                            Z_OVERLAY + 61,
+                            Some(lw - 24.0),
+                        ));
+                    }
+                }
+                // The filter dropdown (React's SearchBar menu): the group
+                // rows, the open group's checkbox submenu to its right, and
+                // the Clear filters row while filters are active. Selection
+                // keeps the menu open (React's own behavior).
+                if self.workflows_filters_open {
+                    let groups = self.workflows_filter_group_rects();
+                    if let Some((_, _, _, gx, gy, gw, _)) = groups.first() {
+                        let rows = groups.len() as f64;
+                        let clear = self.workflows_filter_clear_rect();
+                        let height = 12.0
+                            + rows * MENU_ROW_HEIGHT
+                            + clear.as_ref().map_or(0.0, |_| MENU_ROW_HEIGHT + 7.0);
+                        nodes.push(SceneNode::Shadow {
+                            x: *gx,
+                            y: *gy,
+                            width: *gw,
+                            height,
+                            radius: 10.0,
+                            color_rgba: COLOR_SHADOW,
+                            offset_x: 0.0,
+                            offset_y: 6.0,
+                            blur_radius: 24.0,
+                            spread: 0.0,
+                            z_index: Z_OVERLAY + 65,
+                        });
+                        nodes.push(rounded(
+                            *gx,
+                            *gy,
+                            *gw,
+                            height,
+                            10.0,
+                            COLOR_WHITE,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 66,
+                        ));
+                    }
+                    for (id, label, count, gx, gy, gw, gh) in groups {
+                        let open = self.workflows_filters_group == Some(id);
+                        if open {
+                            nodes.push(rounded(
+                                gx + 4.0,
+                                gy,
+                                gw - 8.0,
+                                gh,
+                                6.0,
+                                COLOR_ROW_FILL,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                Z_OVERLAY + 67,
+                            ));
                         }
                         nodes.push(text_node(
                             &label,
-                            ox + 34.0,
-                            oy + 7.0,
+                            gx + 16.0,
+                            gy + 7.0,
                             BUBBLE_FONT,
                             COLOR_TEXT,
-                            Z_OVERLAY + 70,
-                            Some(ow - 46.0),
+                            Z_OVERLAY + 67,
+                            Some(gw - 60.0),
                         ));
-                        let _ = oh;
-                        let _ = value;
+                        if count > 0 {
+                            let count_text = count.to_string();
+                            let count_width = self.measure_width(&count_text).max(1.0);
+                            nodes.push(text_node(
+                                &count_text,
+                                gx + gw - 20.0 - count_width,
+                                gy + 7.0,
+                                BUBBLE_FONT,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 67,
+                                Some(40.0),
+                            ));
+                        }
+                    }
+                    let options = self.workflows_filter_option_rects();
+                    if !options.is_empty() {
+                        let (_, _, _, sx, sy, sw, _) = options[0];
+                        let height = 12.0 + options.len() as f64 * MENU_ROW_HEIGHT;
+                        nodes.push(SceneNode::Shadow {
+                            x: sx,
+                            y: sy,
+                            width: sw,
+                            height,
+                            radius: 10.0,
+                            color_rgba: COLOR_SHADOW,
+                            offset_x: 0.0,
+                            offset_y: 6.0,
+                            blur_radius: 24.0,
+                            spread: 0.0,
+                            z_index: Z_OVERLAY + 68,
+                        });
+                        nodes.push(rounded(
+                            sx,
+                            sy,
+                            sw,
+                            height,
+                            10.0,
+                            COLOR_WHITE,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 69,
+                        ));
+                        for (value, label, checked, ox, oy, ow, oh) in options {
+                            // React's Checkbox: a filled primary square with
+                            // the white check glyph when checked, a bordered
+                            // square when not.
+                            nodes.push(rounded(
+                                ox + 12.0,
+                                oy + 7.0,
+                                14.0,
+                                14.0,
+                                3.0,
+                                if checked { COLOR_PRIMARY } else { COLOR_WHITE },
+                                if checked {
+                                    Rgba::TRANSPARENT
+                                } else {
+                                    COLOR_BORDER
+                                },
+                                1.0,
+                                Z_OVERLAY + 70,
+                            ));
+                            if checked {
+                                nodes.push(SceneNode::Image {
+                                    image_id: "icon-check".to_string(),
+                                    x: ox + 14.0,
+                                    y: oy + 9.0,
+                                    width: 10.0,
+                                    height: 10.0,
+                                    z_index: Z_OVERLAY + 71,
+                                });
+                            }
+                            nodes.push(text_node(
+                                &label,
+                                ox + 34.0,
+                                oy + 7.0,
+                                BUBBLE_FONT,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 70,
+                                Some(ow - 46.0),
+                            ));
+                            let _ = oh;
+                            let _ = value;
+                        }
+                    }
+                    if let Some((cx, cy, cw, ch)) = self.workflows_filter_clear_rect() {
+                        nodes.push(text_node(
+                            "Clear filters",
+                            cx + 16.0,
+                            cy + 7.0,
+                            BUBBLE_FONT,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 70,
+                            Some(cw - 32.0),
+                        ));
+                        let _ = ch;
                     }
                 }
-                if let Some((cx, cy, cw, ch)) = self.workflows_filter_clear_rect() {
-                    nodes.push(text_node(
-                        "Clear filters",
-                        cx + 16.0,
-                        cy + 7.0,
-                        BUBBLE_FONT,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 70,
-                        Some(cw - 32.0),
-                    ));
-                    let _ = ch;
-                }
+            }
+        }
+        // Codes parity: the /codes pages are main-column surfaces (React's
+        // own layout — the standing visual rule). The layout chrome ("Codes
+        // Explorer" + the four nav tabs) and each page's content paint from
+        // the adopted scans; the welcome headline and the composer card
+        // yield (masked above), and the app's sidebar persists. FRAME
+        // UNVERIFIED: the Figma frame inventory has not confirmed any codes
+        // frame (the compiled v3 snapshot carries only the Assistant
+        // pages), so the chrome's styles are React-derived pending the
+        // inventory — restated per screen in the PR body. Mobile stays
+        // state-only (its page paint is its own slice).
+        if self.codes_screen && self.spec.name == "desktop" {
+            // ── the layout chrome (shared by every page) ──
+            nodes.push(text_node_weighted(
+                "Codes Explorer",
+                CODES_PAGE_X,
+                CODES_LAYOUT_TITLE_Y,
+                30.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 50,
+                None,
+                700,
+            ));
+            nodes.push(text_node(
+                "Browse building codes, jurisdictions, and legislative documents",
+                CODES_PAGE_X,
+                CODES_LAYOUT_DESC_Y,
+                14.0,
+                COLOR_MUTED,
+                Z_OVERLAY + 50,
+                Some(CODES_PAGE_RIGHT - CODES_PAGE_X),
+            ));
+            for (label, page, tx, ty, tw, th) in self.codes_tabs() {
+                let _ = page;
+                nodes.push(text_node(
+                    label,
+                    tx,
+                    ty + (th - 20.0) / 2.0,
+                    14.0,
+                    COLOR_PRIMARY,
+                    Z_OVERLAY + 51,
+                    Some(tw + 2.0),
+                ));
+            }
+            match self.codes_page {
+                CodesPage::Explorer => self.paint_codes_explorer(&mut nodes),
+                CodesPage::Jurisdictions => self.paint_codes_jurisdictions(&mut nodes),
+                CodesPage::Documents => self.paint_codes_documents(&mut nodes),
+                CodesPage::ModelCodes => self.paint_codes_model_codes(&mut nodes),
             }
         }
         // Phase 1 (PLT-4026):
@@ -19373,10 +23778,225 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+        // Admin parity: the admin route group's main-column chrome (its
+        // own z-band above the overlays — the same page-band idiom).
+        if self.admin_screen && self.spec.name == "desktop" {
+            nodes.extend(self.admin_overlay_nodes());
+        }
+        if self.settings_screen && self.spec.name == "desktop" {
+            nodes.extend(self.settings_overlay_nodes());
+        }
+        // Developer parity: the /dev page replaces the whole frame (both
+        // viewports — React's dev route group renders no dashboard chrome
+        // at all), its own z-band above everything.
+        if self.dev_screen {
+            nodes.extend(self.dev_overlay_nodes());
+        }
+
+        // Global-search second pass: the ⌘K palette paints over ANY surface
+        // (React's dialog hosts app-wide; the shortcut works on every
+        // route).
+        if self.file_palette.is_some() {
+            nodes.extend(self.palette_overlay_nodes());
+        }
+        // Round 20 (LPM-11): the queued-list panel — REACT-DERIVED (the
+        // Figma-first call is documented in the tests and the PR body:
+        // no compiled frame region exists for it): a card floating above
+        // the composer with the "{count} Queued" header, the paused
+        // notice, and the rows with their action rail (React's icon
+        // rail is the icon lane's — the interim paints labeled
+        // controls).
+        if self.queue_panel_visible() {
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            nodes.push(rounded(
+                px,
+                py,
+                pw,
+                ph,
+                12.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_OVERLAY + 30,
+            ));
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            nodes.push(text_node(
+                &format!("{} Queued", self.queue.len()),
+                hx + 10.0,
+                hy + 6.0,
+                11.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 31,
+                Some(120.0),
+            ));
+            if self.queue_paused {
+                nodes.push(text_node(
+                    "Paused. Send a message to continue.",
+                    hx + hw - 12.0 - 220.0,
+                    hy + 6.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 31,
+                    Some(220.0),
+                ));
+            }
+            if !self.queue_collapsed {
+                for (index, (rx, ry, rw, rh)) in self.queue_row_rects() {
+                    let Some(item) = self.queue.get(index) else {
+                        continue;
+                    };
+                    let editing = self
+                        .queue_edit
+                        .as_ref()
+                        .map(|edit| edit.item_id == item.id)
+                        .unwrap_or(false);
+                    if editing {
+                        let draft = self
+                            .queue_edit
+                            .as_ref()
+                            .map(|edit| edit.draft.clone())
+                            .unwrap_or_default();
+                        nodes.push(rounded(
+                            rx + 8.0,
+                            ry + 4.0,
+                            rw - 260.0,
+                            24.0,
+                            4.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 32,
+                        ));
+                        nodes.push(text_node(
+                            &draft,
+                            rx + 14.0,
+                            ry + 8.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 33,
+                            Some(rw - 276.0),
+                        ));
+                    } else {
+                        nodes.push(text_node(
+                            &item.text,
+                            rx + 12.0,
+                            ry + 8.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 32,
+                            Some(rw - 220.0),
+                        ));
+                    }
+                    let (edit_rect, remove_rect, send_rect) =
+                        self.queue_action_rects((rx, ry, rw, rh));
+                    let (ex, ey, ew, eh) = edit_rect;
+                    nodes.push(rounded(
+                        ex,
+                        ey,
+                        ew,
+                        eh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        if editing { "Save" } else { "Edit" },
+                        ex + 8.0,
+                        ey + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(ew - 16.0),
+                    ));
+                    if editing {
+                        let (cx2, cy2, cw2, ch2) = (
+                            remove_rect.0 - 4.0 - 56.0,
+                            remove_rect.1,
+                            56.0,
+                            remove_rect.3,
+                        );
+                        nodes.push(rounded(
+                            cx2,
+                            cy2,
+                            cw2,
+                            ch2,
+                            4.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 32,
+                        ));
+                        nodes.push(text_node(
+                            "Cancel",
+                            cx2 + 8.0,
+                            cy2 + 3.0,
+                            11.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 33,
+                            Some(cw2 - 16.0),
+                        ));
+                    }
+                    let (mx, my, mw, mh) = remove_rect;
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        "Remove",
+                        mx + 8.0,
+                        my + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(mw - 16.0),
+                    ));
+                    let (sx, sy, sw, sh) = send_rect;
+                    nodes.push(rounded(
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        "Send now",
+                        sx + 8.0,
+                        sy + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(sw - 16.0),
+                    ));
+                    let _ = (rh, ph, hh);
+                }
+            }
+        }
         // Parse parity: the /developer/parse playground's main-column
         // chrome, its own z-band above the overlays.
         if self.parse_screen && self.spec.name == "desktop" {
             nodes.extend(self.parse_overlay_nodes());
+        }
+        // Onboarding parity: the sidebar callout (React's sidebar footer,
+        // every dashboard page while the guide shows) and the /onboarding
+        // hub's main column.
+        if self.onboarding_callout_painted() {
+            nodes.extend(self.onboarding_callout_nodes());
+        }
+        if self.onboarding_screen && self.spec.name == "desktop" {
+            nodes.extend(self.onboarding_hub_nodes());
         }
         // Round 17: the search dialog — React's SearchChatsDialog built
         // from React's UI (no compiled modal donor): the centered card,
@@ -20932,8 +25552,17 @@ impl AppInteractions {
 
     /// The destinations-exclusive clear (the tags-open branch's list —
     /// every dashboard screen and its transient state leaves while a
-    /// full-frame page owns the frame).
+    /// full-frame page owns the frame). The ladder surfaces clear beside
+    /// them: the misc family ranks FIRST in the screen chain, so a
+    /// surface left open under a page would own the frame again the
+    /// moment the page closes.
     fn clear_other_screens_for_misc(&mut self) {
+        self.leave_admin_screen();
+        self.leave_dev_screen();
+        self.leave_settings_screen();
+        self.leave_codes_screen();
+        self.leave_parse_screen();
+        self.leave_onboarding_screen();
         self.leave_workflows_screen();
         self.leave_search_screen();
         self.projects_screen = false;
@@ -23208,6 +27837,44 @@ enum OrgBody {
 // The node constructors mirror the scene fields one-to-one; packing them
 // into a builder struct adds nothing over the field list.
 #[allow(clippy::too_many_arguments)]
+/// React's GitHub link URL the build card's SHA link carries
+/// (page.tsx's own href shape) and its commit-shaped test (the
+/// /^[0-9a-f]{7}/ rule).
+const DEV_GITHUB_URL_PREFIX: &str = "https://github.com/nomic-ai/drive-next/commit/";
+
+/// React's own commit-SHA test for the build card's GitHub link
+/// (the /^[0-9a-f]{7}/ rule: the first seven chars are lowercase hex).
+fn dev_sha_is_commit(sha: &str) -> bool {
+    sha.len() >= 7
+        && sha[..7]
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// One build info field's scanned value ("").
+fn dev_build_value(page: &DevPageData, key: &str) -> Option<String> {
+    match key {
+        "namespace" => page.build.namespace.clone(),
+        "buildSource" => page.build.build_source.clone(),
+        "gitCommitSha" => page.build.git_commit_sha.clone(),
+        "environment" => page.build.environment.clone(),
+        _ => None,
+    }
+}
+
+/// A scanned count's display text: a prisma count renders as an integer
+/// (41, never 41.0); a fractional count keeps its fraction.
+fn dev_count_text(number: f64) -> String {
+    if number.fract() == 0.0 {
+        format!("{}", number as u64)
+    } else {
+        format!("{number}")
+    }
+}
+
+// The node constructors mirror the scene fields one-to-one; packing them
+// into a builder struct adds nothing over the field list.
+#[allow(clippy::too_many_arguments)]
 fn rounded(
     x: f64,
     y: f64,
@@ -24265,6 +28932,10 @@ const SEARCH_BAR_SLIDERS_ZONE: (f64, f64) = (1796.0, 1824.0);
 const SEARCH_BAR_SUBMIT_ZONE: (f64, f64) = (1828.0, 1872.0);
 /// The sticky h1 (py-2 wrapper, h-11 row, text-base font-medium).
 const SEARCH_RESULTS_TITLE_Y: f64 = 108.0;
+/// The Drive-area action band's second header row (React's
+/// FileExplorerHeader: the h-12 band row + its pb-2). While the band
+/// shows, the page's flow shifts everything below it by this height.
+const SEARCH_BAND_ROW_HEIGHT: f64 = 56.0;
 /// The filter row (the triggers' border buttons, h-9 at px-3 py-2 text-sm).
 const SEARCH_TYPE_TRIGGER: (f64, f64, f64, f64) = (296.0, 140.0, 96.0, 36.0);
 const SEARCH_STATUS_TRIGGER: (f64, f64, f64, f64) = (408.0, 140.0, 104.0, 36.0);
@@ -24279,7 +28950,6 @@ const SEARCH_ROW_PITCH: f64 = 44.0;
 /// The painted table's row capacity: the viewport-filling list a 1080 frame
 /// shows. The infinite scroll's sentinel (React's IntersectionObserver) is
 /// "visible" while the list is shorter than this and hasMore stands.
-const SEARCH_TABLE_CAPACITY: usize = 19;
 /// The checkbox column (React's w-10) and the fixed column starts the
 /// colgroup widths produce at the main column's 1620px width
 /// (name = 1620 - 40 - 136 - 216 - 104 - 80 - 96 = 948).
@@ -24295,9 +28965,195 @@ const SEARCH_COL_ACTIONS_ZONE: (f64, f64) = (1840.0, 1896.0);
 /// The selection bar (React's FileSelectionBar) replaces the header's
 /// action-bar band while rows are selected.
 const SEARCH_SELECTION_BAR: (f64, f64, f64, f64) = (296.0, 96.0, 1580.0, 48.0);
+/// The persistent action-bar band's controls (React's actionBar on the
+/// unscoped page: the Add files button, Create folder, Start session).
+const SEARCH_BAND_ADD_FILES: (f64, f64, f64, f64) = (296.0, 96.0, 104.0, 40.0);
+const SEARCH_BAND_CREATE: (f64, f64, f64, f64) = (408.0, 96.0, 124.0, 40.0);
+const SEARCH_BAND_START: (f64, f64, f64, f64) = (540.0, 96.0, 116.0, 40.0);
+/// The ⌘K palette's card (React's DialogContent sm:max-w-xl, centered).
+const PALETTE_CARD: (f64, f64, f64) = (672.0, 244.0, 576.0);
+const PALETTE_INPUT_H: f64 = 48.0;
+const PALETTE_ROW_H: f64 = 44.0;
+/// React's CommandList max-h-[60vh] at the 1080 frame: the painted list's
+/// row capacity.
+const PALETTE_ROW_CAPACITY: usize = 8;
 
 /// The overlay z-band the page paints in (Z_OVERLAY + 300..).
 const SEARCH_Z_BASE: i64 = 300;
+
+// ── Admin parity (LPM-15): the admin route group's geometry, mapped onto
+// the desktop frame. React-derived (the compiled Figma snapshot carries no
+// admin frame — every admin surface is React-derived, documented in the
+// PR). The compiled app sidebar (x 0..256) is permanent chrome and stays;
+// the admin group's own chrome paints beside it.
+/// React's admin Sidebar (16rem = 256px) band, right of the app sidebar.
+const ADMIN_SIDEBAR_X: f64 = 256.0;
+const ADMIN_SIDEBAR_RIGHT: f64 = 512.0;
+/// The band's row inset (React's sidebar-content-px + group padding).
+const ADMIN_NAV_X: f64 = 268.0;
+const ADMIN_NAV_RIGHT: f64 = 500.0;
+/// The SurfaceSidebarHeader row (py-2): the back caret, the surface title.
+const ADMIN_HEADER_Y: f64 = 24.0;
+/// The nav groups start under the header.
+const ADMIN_GROUPS_TOP: f64 = 64.0;
+/// The nav row pitch (SidebarMenuButton size=sm rows) and the group
+/// label's band + the groups' gap.
+const ADMIN_NAV_ROW_PITCH: f64 = 30.0;
+const ADMIN_GROUP_LABEL_H: f64 = 26.0;
+const ADMIN_GROUP_GAP: f64 = 18.0;
+/// The content column: React's `mx-auto w-full max-w-7xl px-5` inside the
+/// main column's remainder (512..1920): the 1280 box centered, px-5 inset.
+const ADMIN_CONTENT_BOX_X: f64 = 576.0;
+const ADMIN_CONTENT_BOX_RIGHT: f64 = 1856.0;
+const ADMIN_CONTENT_X: f64 = 596.0;
+const ADMIN_CONTENT_RIGHT: f64 = 1836.0;
+/// The banner's py-2 wrapper + the p-4 card.
+const ADMIN_BANNER_Y: f64 = 36.0;
+const ADMIN_BANNER_H: f64 = 76.0;
+/// The banner's Review (sm outline button) and dismiss zones.
+const ADMIN_BANNER_REVIEW: (f64, f64, f64, f64) = (1728.0, 56.0, 64.0, 32.0);
+const ADMIN_BANNER_DISMISS: (f64, f64, f64, f64) = (1812.0, 58.0, 24.0, 28.0);
+/// gap-6 between the page's blocks; the title block; gap-6 to the cards.
+const ADMIN_TITLE_Y: f64 = 136.0;
+const ADMIN_TITLE_DESC_Y: f64 = 172.0;
+const ADMIN_CARDS_TOP: f64 = 224.0;
+/// Card padding (p-5) and the inter-card gap (gap-3).
+const ADMIN_CARD_INSET: f64 = 20.0;
+const ADMIN_CARD_GAP: f64 = 12.0;
+/// The chart plot's geometry (React's 288px plot with its margins).
+const ADMIN_CHART_H: f64 = 288.0;
+const ADMIN_CHART_MARGIN_LEFT: f64 = 32.0;
+const ADMIN_CHART_MARGIN_RIGHT: f64 = 16.0;
+const ADMIN_CHART_MARGIN_TOP: f64 = 24.0;
+const ADMIN_CHART_MARGIN_BOTTOM: f64 = 32.0;
+/// The nav gate the Outcomes sub-item hides behind (React's
+/// NavigationGate list, resolved by the layout into enabledGates).
+const ADMIN_OUTCOMES_GATE: &str = "admin_outcomes_panel";
+
+/// React's performSearch page size (`limit: '20'`).
+const SEARCH_PAGE_SIZE_RESULTS: u32 = 20;
+/// React's FileSearchBar suggestions limit (`limit: '10'`).
+const SEARCH_PAGE_SIZE_TYPEAHEAD: u32 = 10;
+
+// ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────────
+// The Figma-first geometry: the hub frame's verified measurements
+// (frame 1801:23501 "v2", June 10 — the worker-carried ones) — the
+// content column x 413..1763 (1350 wide, centered in the 1664 main
+// column), the task rows 1350x70 at a 78 pitch, and the sidebar footer's
+// callout instance 240x110. React (dev-alec) is the content and the
+// behavior spec; where the June frame predates React's shipped structure
+// (the task list on step 1), React wins and the delta is documented.
+const ONBOARDING_CONTENT_X: f64 = 413.0;
+const ONBOARDING_CONTENT_W: f64 = 1350.0;
+const ONBOARDING_TASK_ROW_H: f64 = 70.0;
+const ONBOARDING_TASK_ROW_PITCH: f64 = 78.0;
+const ONBOARDING_CALLOUT: (f64, f64, f64, f64) = (8.0, 910.0, 240.0, 110.0);
+/// The LearnBasics card's continue rows' y (the header's and the sticky
+/// footer's) — the paint and the tap dispatch share them.
+const ONBOARDING_LB_HEADER_ROW_Y: f64 = 288.0;
+const ONBOARDING_LB_FOOTER_ROW_Y: f64 = 916.0;
+/// The progress list's top (the interpolated rhythm: the UpNext card's
+/// band above, the "Your progress" h3 between — React's page order in
+/// the frame's measured column).
+const ONBOARDING_ROWS_TOP: f64 = 394.0;
+/// The overlay z-band the hub paints in (above the search page's band).
+const ONBOARDING_Z_BASE: i64 = 400;
+/// React's token composites over the compiled page background: the
+/// success teal-600, the surface-selected / muted teal-600 at 8% and 50%,
+/// the badge's gray-100, and the primary/20 progress track.
+const ONBOARDING_SUCCESS: Rgba = Rgba(72, 129, 109, 255);
+const ONBOARDING_SURFACE_SELECTED: Rgba = Rgba(240, 245, 243, 255);
+const ONBOARDING_MUTED_FILL: Rgba = Rgba(247, 250, 249, 255);
+const ONBOARDING_BADGE_FILL: Rgba = Rgba(241, 241, 234, 255);
+const ONBOARDING_TRACK: Rgba = Rgba(225, 235, 231, 255);
+const ONBOARDING_SELECTED_BORDER: Rgba = Rgba(210, 225, 220, 255);
+
+/// One registry entry (React's OnboardingTaskDefinition, the fields the
+/// shell consumes; the tour definitions ride the destination's own
+/// surface and stay the documented scope line).
+struct OnboardingTask {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    destination: OnboardingDestination,
+}
+
+/// Where the task's navigation lands (React's getTaskRoute minus the
+/// tour param): /onboarding stays on the hub, /assistant is the chat
+/// surface, /drive the drive area, /workflows the workflows surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnboardingDestination {
+    Hub,
+    Assistant,
+    Drive,
+    Workflows,
+}
+
+const ONBOARDING_TASKS: &[OnboardingTask] = &[
+    OnboardingTask {
+        id: "learn-basics",
+        title: "Learn the basics",
+        description: "What Nomic does that a generic AI tool can\u{2019}t \u{2014} read your drawings and specs together, mark up PDFs with cited findings, and check designs against the actual code text.",
+        destination: OnboardingDestination::Hub,
+    },
+    OnboardingTask {
+        id: "explore-files",
+        title: "Explore your files",
+        description: "Learn where project files live and how indexing works.",
+        destination: OnboardingDestination::Drive,
+    },
+    OnboardingTask {
+        id: "assistant-vs-workflow",
+        title: "Assistant vs Workflow",
+        description: "Learn when to use Assistant for one-off tasks and when to save a task as a repeatable Workflow.",
+        destination: OnboardingDestination::Assistant,
+    },
+    OnboardingTask {
+        id: "try-assistant",
+        title: "Try Assistant",
+        description: "Attach a drawing or project doc and have Nomic summarize it with citations.",
+        destination: OnboardingDestination::Assistant,
+    },
+    OnboardingTask {
+        id: "drawing-review",
+        title: "Run a drawing review",
+        description: "Run Drawing Review, upload a drawing set, and start a review.",
+        destination: OnboardingDestination::Workflows,
+    },
+    OnboardingTask {
+        id: "edit-workflow",
+        title: "Customize a workflow",
+        description: "Clone Drawing Review and narrow it to one discipline in the workflow builder.",
+        destination: OnboardingDestination::Workflows,
+    },
+    OnboardingTask {
+        id: "get-help",
+        title: "Get help and support",
+        description: "Find docs, contact support, and learn how to send feedback or report a bug.",
+        destination: OnboardingDestination::Hub,
+    },
+];
+
+/// React's getOnboardingProgressPercent: the rounded completedCount/7.
+fn onboarding_percent(completed_count: usize) -> i64 {
+    let total = ONBOARDING_TASKS.len();
+    if total == 0 {
+        return 0;
+    }
+    ((completed_count as f64 / total as f64) * 100.0).round() as i64
+}
+
+/// The adopted settings envelope (React's GettingStartedSettings; the
+/// progress fields the shell renders from).
+#[derive(Clone, PartialEq)]
+struct OnboardingSettings {
+    enabled: bool,
+    completed_tasks: Vec<String>,
+    current_task_id: Option<String>,
+    completed_count: usize,
+    total_tasks: usize,
+    is_complete: bool,
+}
 
 /// mimeTypeToFileType (packages/integrations/src/client/client-utils.ts):
 /// the display name a MIME renders as. Unknown MIMEs render as themselves.
@@ -24625,26 +29481,73 @@ fn search_absolute_stamp(iso: &str) -> String {
 }
 
 // ── Global-search parity: the /search page's state machine ──────────────────
+#[wasm_bindgen]
 impl AppInteractions {
-    /// Open the /search results page with a seeded query (React's
-    /// `/search?q=…` contract; the bridge consumes the Drive slice's
-    /// `drive-search-submit:<query>` intent here). The page mounts fresh —
-    /// no rows, no selection, offset 0 — and immediately runs React's first
-    /// performSearch when a query or a filter stands (an empty page mounts
-    /// without a fetch: React's "empty query alone is not a search").
-    /// Returns whether the screen changed.
-    pub fn open_search_screen(&mut self, query: String) -> bool {
-        self.open_search_screen_core(&query, None)
+    // ── Developer parity: the /dev tools screen ──────────────────────────────
+    /// Open the dev screen the way React mounts /dev: a fresh page view,
+    /// the composer unfocused (the page has neither a sidebar nor a
+    /// composer). The destinations are exclusive — entering leaves every
+    /// other screen the way React's navigation leaves them (the Tags
+    /// destination's own rule, applied to the full replacement surface).
+    fn enter_dev_screen(&mut self) {
+        if self.dev_screen {
+            return;
+        }
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        // Parse parity (the ladder's #459): the destinations are
+        // exclusive both ways — entering the dev surface leaves the
+        // parse playground too.
+        self.leave_parse_screen();
+        // Codes parity (the ladder's merge): the destinations are
+        // exclusive both ways — entering the dev surface leaves the
+        // codes destination too.
+        self.leave_codes_screen();
+        // The admin parity surface is exclusive both ways across the dev
+        // seam (React leaves /admin for /dev).
+        self.leave_admin_screen();
+        // Onboarding parity: the hub is exclusive both ways across the dev
+        // seam (React leaves /onboarding for /dev).
+        self.leave_onboarding_screen();
+        // Misc parity: the destinations are exclusive both ways across
+        // the dev seam (React leaves the gate routes for /dev).
+        self.misc_screen = None;
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.tag_create = None;
+        self.tag_create_committed = None;
+        self.dev_screen = true;
+        self.dev_scroll = 0.0;
+        self.focus = false;
+        self.caret_on = false;
     }
 
-    /// The scoped entry (the producer's TAB-suffix intent:
-    /// `drive-search-submit:<query>\t<slug>`). An empty slug degrades to
-    /// the unscoped page.
-    pub fn open_search_screen_scoped(&mut self, query: String, slug: String) -> bool {
-        let trimmed_slug = slug.trim().to_string();
-        self.open_search_screen_core(&query, Some(trimmed_slug).filter(|s| !s.is_empty()))
+    /// Leave the dev screen (React's navigation away unmounts the page).
+    fn leave_dev_screen(&mut self) {
+        self.dev_screen = false;
+        self.dev_scroll = 0.0;
     }
-
     fn open_search_screen_core(&mut self, query: &str, slug: Option<String>) -> bool {
         let trimmed = query.trim().to_string();
         if self.search_screen
@@ -24654,6 +29557,15 @@ impl AppInteractions {
             return false;
         }
         self.search_screen = true;
+        // The destinations are exclusive (React navigates away): entering
+        // the results page leaves the onboarding hub.
+        self.leave_onboarding_screen();
+        // The destinations are exclusive (React navigates away from
+        // /admin when it lands on /search).
+        self.leave_admin_screen();
+        // Destinations-exclusive: entering leaves the settings area (the
+        // React navigation rule in both directions).
+        self.leave_settings_screen();
         self.reset_search_page_state();
         self.search_integration_slug = slug;
         self.search_query = trimmed;
@@ -24671,25 +29583,260 @@ impl AppInteractions {
         true
     }
 
-    /// Leave the results page (React's navigation away unmounts it). The
-    /// page's state block stays published — the one-shot intents
-    /// (`searchOpenHit` / `searchOpenSession`) must stay readable for the
-    /// bridge — and the next open resets it.
-    pub fn leave_search_screen(&mut self) -> bool {
-        if !self.search_screen {
+    // ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────
+
+    /// The registry's first task the completed list does not include
+    /// (React's getFirstIncompleteTask).
+    fn onboarding_next_task(&self) -> Option<&'static OnboardingTask> {
+        let settings = self.onboarding_settings.as_ref()?;
+        ONBOARDING_TASKS
+            .iter()
+            .find(|task| !settings.completed_tasks.iter().any(|id| id == task.id))
+    }
+
+    /// Whether the callout paints (React's mount conditions: the guide
+    /// enabled AND incomplete AND the sidebar pref shows it; the sidebar
+    /// is a desktop surface).
+    fn onboarding_callout_painted(&self) -> bool {
+        self.spec.name == "desktop"
+            && self.onboarding_sidebar_pref
+            && self
+                .onboarding_settings
+                .as_ref()
+                .is_some_and(|settings| settings.enabled && !settings.is_complete)
+    }
+
+    /// Open the hub (React's /onboarding navigation): destinations-exclusive
+    /// with every other screen, and the view state resets the way React's
+    /// navigation remounts the page. Idempotent while already open.
+    pub fn open_onboarding_screen(&mut self) -> bool {
+        if self.onboarding_screen {
             return false;
         }
-        self.search_screen = false;
-        self.search_bar_open = false;
-        self.search_type_menu_open = false;
-        self.search_status_menu_open = false;
-        self.search_bar_filters_open = false;
-        self.search_row_menu = None;
-        self.search_bar_confirm = false;
-        if self.search_rename.is_some() {
-            self.search_rename = None;
+        self.onboarding_screen = true;
+        // The destinations are exclusive (React navigates away): opening
+        // the hub leaves the other screens (the tags-open precedent's
+        // exact clear list, plus the parse playground's lane).
+        // The ladder's later destinations are exclusive both ways across
+        // the hub seam: the screen chain resolves the hub slot last, so a
+        // surface left open under it would own the screen again the
+        // moment the hub leaves.
+        self.leave_admin_screen();
+        self.leave_settings_screen();
+        self.leave_dev_screen();
+        self.leave_codes_screen();
+        // Misc parity: the hub's open leaves a full-frame page too (React
+        // leaves the gate routes for /onboarding). The misc family ranks
+        // FIRST in the screen chain, so a page left open under the hub
+        // would keep owning the frame.
+        self.misc_screen = None;
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        self.leave_parse_screen();
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.focus = false;
+        self.caret_on = false;
+        self.last_action = "onboarding-open".to_string();
+        true
+    }
+
+    /// Leave the hub (React's navigation away). The adopted settings stay
+    /// — the callout renders from them on every dashboard page — and the
+    /// one-shot write observables stay readable for the bridge (the
+    /// search page's leave rule).
+    pub fn leave_onboarding_screen(&mut self) -> bool {
+        if !self.onboarding_screen {
+            return false;
+        }
+        self.onboarding_screen = false;
+        self.last_action = "onboarding-close".to_string();
+        true
+    }
+
+    /// Adopt the settings envelope (the bridge's fetch lane). A disabled
+    /// guide closes the hub — React's /onboarding redirects to
+    /// /settings/onboarding when disabled, and the shell's mirror is the
+    /// close on the disabled adopt. Returns 1 when the adoption changed
+    /// the rendered truth, 0 on an identical re-adopt; a malformed
+    /// envelope adopts nothing and errors.
+    fn apply_getting_started_settings_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(json)
+            .map_err(|err| format!("invalid settings envelope: {err}"))?;
+        let enabled = value
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "settings envelope carries no enabled flag".to_string())?;
+        let progress = value.get("progress");
+        // Unknown ids never enter the completed set (React's registry
+        // enum gates both writes; the adopt mirrors it read-side).
+        let completed_tasks: Vec<String> = progress
+            .and_then(|progress| progress.get("completedTasks"))
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| ONBOARDING_TASKS.iter().any(|task| task.id == *id))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current_task_id = progress
+            .and_then(|progress| progress.get("currentTaskId"))
+            .and_then(Value::as_str)
+            .filter(|id| ONBOARDING_TASKS.iter().any(|task| task.id == *id))
+            .map(str::to_string);
+        let is_complete = value
+            .get("isComplete")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                progress
+                    .and_then(|progress| progress.get("completedAt"))
+                    .is_some_and(|at| !at.is_null())
+            });
+        let settings = OnboardingSettings {
+            enabled,
+            completed_count: completed_tasks.len(),
+            completed_tasks,
+            current_task_id,
+            total_tasks: ONBOARDING_TASKS.len(),
+            is_complete,
+        };
+        let changed = self.onboarding_settings.as_ref() != Some(&settings);
+        let was_open = self.onboarding_screen;
+        self.onboarding_settings = Some(settings);
+        if was_open && !enabled {
+            self.leave_onboarding_screen();
+        }
+        Ok(u32::from(changed))
+    }
+
+    /// The learn-basics Continue (React's completeOnboardingTask): the
+    /// local apply mirrors the server's own semantics — the dedupe, the
+    /// current task, and the completedAt once every task is complete —
+    /// and publishes the one-shot the bridge turns into the real action
+    /// call plus the refetch. False while the guide is disabled or the
+    /// id is unknown (the server throws for both).
+    pub fn complete_onboarding_task(&mut self, task_id: &str) -> bool {
+        if !ONBOARDING_TASKS.iter().any(|task| task.id == task_id) {
+            return false;
+        }
+        let known = {
+            let Some(settings) = self.onboarding_settings.as_mut() else {
+                return false;
+            };
+            if !settings.enabled {
+                return false;
+            }
+            if !settings.completed_tasks.iter().any(|id| id == task_id) {
+                settings.completed_tasks.push(task_id.to_string());
+            }
+            settings.current_task_id = Some(task_id.to_string());
+            settings.completed_count = settings.completed_tasks.len();
+            if settings.completed_count == settings.total_tasks {
+                settings.is_complete = true;
+            }
+            true
+        };
+        self.onboarding_task_committed = Some(task_id.to_string());
+        self.last_action = format!("onboarding-complete:{task_id}");
+        known
+    }
+
+    /// A progress row's (or the UpNext card's) start (React's
+    /// setCurrentOnboardingTask then the task route's push): the local
+    /// apply sets the current task, the one-shot carries the id, and a
+    /// non-hub destination lands its screen (the tour machinery is the
+    /// documented scope line). False while the guide is disabled or the
+    /// id is unknown.
+    pub fn start_onboarding_task(&mut self, task_id: &str) -> bool {
+        let Some(task) = ONBOARDING_TASKS.iter().find(|task| task.id == task_id) else {
+            return false;
+        };
+        {
+            let Some(settings) = self.onboarding_settings.as_mut() else {
+                return false;
+            };
+            if !settings.enabled {
+                return false;
+            }
+            settings.current_task_id = Some(task_id.to_string());
+        }
+        self.onboarding_task_started = Some(task_id.to_string());
+        self.last_action = format!("onboarding-start:{task_id}");
+        match task.destination {
+            OnboardingDestination::Hub => {}
+            OnboardingDestination::Assistant => {
+                self.leave_onboarding_screen();
+            }
+            OnboardingDestination::Drive => {
+                self.leave_onboarding_screen();
+                self.open_drive_root();
+            }
+            OnboardingDestination::Workflows => {
+                self.leave_onboarding_screen();
+                self.enter_workflows_screen();
+            }
         }
         true
+    }
+
+    /// The progress rows' shared geometry — the paint and the tap dispatch
+    /// read the same generator (the driveFilePageRows contract). Empty
+    /// while the list view does not render (React hides the list on
+    /// step 1).
+    fn onboarding_row_geometries(&self) -> Vec<Value> {
+        let Some(settings) = self.onboarding_settings.as_ref() else {
+            return Vec::new();
+        };
+        let next = ONBOARDING_TASKS
+            .iter()
+            .find(|task| !settings.completed_tasks.iter().any(|id| id == task.id));
+        let list_visible = next.is_none_or(|task| task.id != "learn-basics");
+        if !list_visible {
+            return Vec::new();
+        }
+        ONBOARDING_TASKS
+            .iter()
+            .enumerate()
+            .map(|(index, task)| {
+                let complete = settings.completed_tasks.iter().any(|id| id == task.id);
+                let current = !complete
+                    && (settings.current_task_id.as_deref() == Some(task.id)
+                        || next.is_some_and(|next| next.id == task.id));
+                json!({
+                    "id": task.id,
+                    "index": index,
+                    "x": ONBOARDING_CONTENT_X,
+                    "y": ONBOARDING_ROWS_TOP + index as f64 * ONBOARDING_TASK_ROW_PITCH,
+                    "w": ONBOARDING_CONTENT_W,
+                    "h": ONBOARDING_TASK_ROW_H,
+                    "complete": complete,
+                    "current": current,
+                })
+            })
+            .collect()
     }
 
     /// The page's own fresh-mount state (React's remount rule).
@@ -24720,6 +29867,10 @@ impl AppInteractions {
         self.search_bar_open = false;
         self.search_integration_slug = None;
         self.search_scope_menu_open = false;
+        self.search_create_draft = None;
+        self.search_create_committed = None;
+        self.search_status_overlay.clear();
+        self.search_status_watch = None;
     }
 
     /// Whether React's performSearch would call the API at all: a trimmed
@@ -24755,6 +29906,7 @@ impl AppInteractions {
             file_types: self.search_file_type_mimes().join(","),
             statuses: self.search_statuses.join(","),
             integration_id: self.search_resolved_integration_id(),
+            limit: SEARCH_PAGE_SIZE_RESULTS,
             offset,
             append,
             seq: self.search_seq,
@@ -24764,6 +29916,9 @@ impl AppInteractions {
         } else {
             self.search_loading = true;
             self.search_loading_more = false;
+            // The replace path re-runs the page: the watch's scope follows
+            // once the rows land (the apply publishes it).
+            self.publish_search_status_watch();
         }
     }
 
@@ -24784,6 +29939,7 @@ impl AppInteractions {
             file_types: String::new(),
             statuses: String::new(),
             integration_id: None,
+            limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
             offset: 0,
             append: false,
             seq: self.search_suggestions_seq,
@@ -24902,56 +30058,6 @@ impl AppInteractions {
         true
     }
 
-    /// React's refreshFiles({ background: true }) → refreshVersion++ →
-    /// performSearch(0, false): the first page re-runs as a replace.
-    pub fn refresh_search(&mut self) -> bool {
-        if !self.search_screen || !self.search_runs() {
-            return false;
-        }
-        self.publish_search_request(false, 0);
-        true
-    }
-
-    /// A failed or non-ok fetch: React's finally clears the loading state
-    /// whatever the fetch did; the rows stay as they were.
-    pub fn search_fetch_failed(&mut self) -> bool {
-        let had = self.search_loading || self.search_loading_more;
-        self.search_loading = false;
-        self.search_loading_more = false;
-        self.search_request = None;
-        had
-    }
-
-    /// The blur path for the page's own captures (the glue's blur handler):
-    /// the bar's suggestions close while the query stays (React's rule),
-    /// the row rename abandons like the session rename does. A no-op when
-    /// neither capture is open.
-    pub fn cancel_search_capture(&mut self) -> TapOutcome {
-        let had = self.search_bar_open || self.search_rename.is_some();
-        self.search_bar_open = false;
-        self.search_suggestions_open = false;
-        self.search_cursor = None;
-        self.search_suggestions.clear();
-        self.search_suggestions_request = None;
-        if self.search_rename.take().is_some() {
-            self.last_action = "search-rename-cancel".to_string();
-        }
-        self.outcome(if had { 1 } else { 0 })
-    }
-
-    /// Close the typeahead's dropdown without touching the query or the
-    /// cached suggestions (React's Escape: the dropdown closes while the
-    /// field keeps its focus and value).
-    pub fn dismiss_search_suggestions(&mut self) -> bool {
-        if !self.search_suggestions_open && self.search_cursor.is_none() {
-            return false;
-        }
-        self.search_suggestions_open = false;
-        self.search_cursor = None;
-        self.search_suggestions_request = None;
-        true
-    }
-
     /// Close the typeahead's dropdown without touching the query or the
     /// cached suggestions (React's blur-on-click: the field blurs, the
     /// list refocus shows).
@@ -24960,59 +30066,6 @@ impl AppInteractions {
         self.search_suggestions_open = false;
         self.search_cursor = None;
         self.search_suggestions_request = None;
-    }
-
-    /// Move the typeahead's keyboard highlight (React's combobox rules:
-    /// ArrowDown clamps at the last row, ArrowUp from the first clears).
-    /// Positive is down. Returns whether the highlight changed.
-    pub fn move_search_cursor(&mut self, delta: i64) -> bool {
-        if self.search_suggestions.is_empty() {
-            return false;
-        }
-        let count = self.search_suggestions.len() as i64;
-        let next = match self.search_cursor {
-            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
-            Some(current) if delta < 0 => {
-                if current as i64 + delta < 0 {
-                    return self.search_cursor.take().is_some();
-                }
-                (current as i64 + delta) as usize
-            }
-            Some(current) => current,
-            None if delta > 0 => 0,
-            None => return false,
-        };
-        let changed = self.search_cursor != Some(next);
-        self.search_cursor = Some(next);
-        changed
-    }
-
-    /// Remove ids from the selection (the bridge's per-id delete rule:
-    /// only the succeeded ids leave, React's setFiles filter).
-    pub fn remove_search_selection_ids(&mut self, ids_json: String) -> bool {
-        let Ok(value) = serde_json::from_str::<Value>(&ids_json) else {
-            return false;
-        };
-        let Some(ids) = value.as_array() else {
-            return false;
-        };
-        let ids: Vec<String> = ids
-            .iter()
-            .filter_map(|id| id.as_str().map(str::to_string))
-            .collect();
-        if ids.is_empty() {
-            return false;
-        }
-        let before = self.search_selected.len();
-        self.search_selected
-            .retain(|selected| !ids.iter().any(|id| id == selected));
-        if self.search_selected.len() != before {
-            if self.search_selected.is_empty() {
-                self.search_bar_confirm = false;
-            }
-            return true;
-        }
-        false
     }
 
     /// The scope's slug resolved against the adopted set (React's
@@ -25025,16 +30078,6 @@ impl AppInteractions {
             .iter()
             .find(|integration| integration.service == slug)
             .map(|integration| integration.id.clone())
-    }
-
-    /// Adopt the available integrations (the Drive lane's published
-    /// `driveIntegrations` set — the same rows React's provider holds).
-    /// Malformed rows drop; a changed set re-runs the page's search when
-    /// the scope's resolution changed (React's effect dependency rule).
-    /// Returns the adopted count.
-    pub fn apply_search_integrations(&mut self, integrations_json: String) -> Result<u32, JsValue> {
-        self.apply_search_integrations_core(&integrations_json)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// The parse with plain error text, for the native error-path tests.
@@ -25146,7 +30189,7 @@ impl AppInteractions {
     /// The select-all checkbox's state over the selectable rows in view:
     /// React's `boolean | 'indeterminate'` as "all" / "indeterminate" /
     /// "none".
-    pub fn search_select_all_state(&self) -> &'static str {
+    fn search_select_all_state(&self) -> &'static str {
         let selectable: Vec<&SearchHit> = self
             .search_rows
             .iter()
@@ -25203,6 +30246,356 @@ impl AppInteractions {
     }
 }
 
+#[wasm_bindgen]
+impl AppInteractions {
+    /// The ⌘K chord's toggle (React's GlobalSearchShortcut): the palette
+    /// opens over any surface with a fresh query and results (React's
+    /// reopen-reset rule); the chord again closes it.
+    pub fn toggle_file_palette(&mut self) -> bool {
+        if let Some(palette) = self.file_palette.as_mut() {
+            if palette.query.trim().is_empty() && palette.rows.is_empty() {
+                // An untouched palette's close is the toggle's only effect.
+            }
+            self.file_palette = None;
+            self.last_action = "file-palette-close".to_string();
+            return true;
+        }
+        self.file_palette = Some(FilePalette {
+            query: String::new(),
+            rows: Vec::new(),
+            cursor: None,
+            request: None,
+            seq: 0,
+            applied_query: String::new(),
+            open_session: None,
+        });
+        self.last_action = "file-palette-open".to_string();
+        true
+    }
+
+    /// Whether the palette's field owns the hidden input (the glue's focus
+    /// routing).
+    pub fn file_palette_open(&self) -> bool {
+        self.file_palette.is_some()
+    }
+
+    /// A failed or non-ok palette fetch: React's catch clears the results
+    /// for the query, ending the Searching… state ("No files found.").
+    pub fn palette_fetch_failed(&mut self) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.request.is_none() {
+            return false;
+        }
+        palette.rows.clear();
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        true
+    }
+
+    /// Move the palette's keyboard highlight (React's cmdk rules: down
+    /// clamps at the last row, up from the first clears).
+    pub fn move_palette_cursor(&mut self, delta: i64) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.rows.is_empty() {
+            return false;
+        }
+        let count = palette.rows.len() as i64;
+        let next = match palette.cursor {
+            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
+            Some(current) if delta < 0 => {
+                if current as i64 + delta < 0 {
+                    return palette.cursor.take().is_some();
+                }
+                (current as i64 + delta) as usize
+            }
+            Some(current) => current,
+            None if delta > 0 => 0,
+            None => return false,
+        };
+        let changed = palette.cursor != Some(next);
+        palette.cursor = Some(next);
+        changed
+    }
+
+    /// Adopt the palette's results (React's CommandList): the rows land
+    /// with their producing query (React's isSearching guard), the cursor
+    /// resets, the pending request clears. Returns the adopted count.
+    pub fn apply_palette_results(
+        &mut self,
+        results_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_palette_results_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_palette_results_native(
+        &mut self,
+        results_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_palette_results_core(results_json, now_ms)
+    }
+
+    fn apply_palette_results_core(
+        &mut self,
+        results_json: &str,
+        _now_ms: f64,
+    ) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(results_json).map_err(|err| format!("palette envelope: {err}"))?;
+        let files = value
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "palette envelope carries no files array".to_string())?;
+        let mut rows = Vec::with_capacity(files.len());
+        for file in files {
+            if let Some(hit) = parse_search_row(file) {
+                rows.push(hit);
+            }
+        }
+        let adopted = rows.len() as u32;
+        let Some(palette) = self.file_palette.as_mut() else {
+            return Ok(0);
+        };
+        palette.rows = rows;
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        Ok(adopted)
+    }
+
+    /// Open one palette hit (React's openFile): the dialog closes, then a
+    /// chat upload opens the originating session and a Drive hit opens the
+    /// drive file page — the merged tree's own open path.
+    fn open_palette_hit(&mut self, index: usize) -> Option<String> {
+        let hit = self.file_palette.as_ref()?.rows.get(index)?.clone();
+        self.file_palette = None;
+        if let Some(session_id) = &hit.session_id {
+            self.search_open_session = Some((session_id.clone(), self.search_seq + 1));
+            self.search_screen = false;
+            self.search_bar_open = false;
+            self.file_palette = None;
+            return Some(format!("palette-open:{}", hit.id));
+        }
+        self.file_palette = None;
+        let row = drive_row_from_search_hit(&hit);
+        self.open_drive_hit(row);
+        Some(format!("palette-open:{}", hit.id))
+    }
+
+    /// The selection bar's Move (React's moveSelection): the allowed-items
+    /// policy — the picker carries whichever selected rows allow the move;
+    /// the rest are skipped.
+    pub fn move_search_selection(&mut self) -> bool {
+        if !self.search_screen || self.search_selected.is_empty() {
+            return false;
+        }
+        let movable: Vec<String> = self
+            .search_selected
+            .iter()
+            .filter(|id| {
+                self.search_rows
+                    .iter()
+                    .find(|row| &row.id == *id)
+                    .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if movable.is_empty() {
+            return false;
+        }
+        self.open_move_picker_ids(movable);
+        true
+    }
+
+    /// Adopt one file.status envelope (the /api/files/watch SSE): the
+    /// last-writer-wins merge keeps the lexicographically newer updatedAt
+    /// per operation, and the owning row's status re-derives live.
+    /// Returns whether any row's status changed.
+    pub fn apply_search_status_envelope(&mut self, envelope_json: String) -> Result<u32, JsValue> {
+        self.apply_search_status_envelope_core(&envelope_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_search_status_envelope_native(
+        &mut self,
+        envelope_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_search_status_envelope_core(envelope_json)
+    }
+
+    fn apply_search_status_envelope_core(&mut self, envelope_json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(envelope_json).map_err(|err| format!("status envelope: {err}"))?;
+        let file_id = value
+            .get("fileId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "the envelope carries no fileId".to_string())?
+            .to_string();
+        let operations = value
+            .get("operations")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "the envelope carries no operations".to_string())?;
+        let mut changed = 0u32;
+        for operation in operations {
+            let name = operation
+                .get("operation")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let status = operation
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let updated_at = operation
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if name.is_empty() || status.is_empty() || updated_at.is_empty() {
+                continue;
+            }
+            let message = operation
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let existing = self
+                .search_status_overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &file_id && op == name);
+            match existing {
+                Some((_, _, _, _, current)) if current.as_str() >= updated_at => {
+                    // The stored state is the later writer (React's
+                    // last-writer-wins token).
+                }
+                Some(_) => {
+                    if let Some(position) = self
+                        .search_status_overlay
+                        .iter()
+                        .position(|(id, op, _, _, _)| id == &file_id && op == name)
+                    {
+                        self.search_status_overlay[position].2 = status.to_string();
+                        self.search_status_overlay[position].3 = message.clone();
+                        self.search_status_overlay[position].4 = updated_at.to_string();
+                        changed += 1;
+                    }
+                }
+                None => {
+                    self.search_status_overlay.push((
+                        file_id.clone(),
+                        name.to_string(),
+                        status.to_string(),
+                        message,
+                        updated_at.to_string(),
+                    ));
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.rederive_search_row_statuses();
+        }
+        Ok(changed)
+    }
+
+    /// Re-derive every overlaid row's status (the provider's render-time
+    /// derivation: the effective operations are the snapshot's own, with
+    /// the live overlay's newer entries replacing them per operation).
+    fn rederive_search_row_statuses(&mut self) {
+        let overlay = self.search_status_overlay.clone();
+        for row in &mut self.search_rows {
+            let Some((_, _, overlay_status, overlay_message, overlay_at)) = overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &row.id && op == "ProcessChunksV2")
+            else {
+                continue;
+            };
+            let snapshot_newer = row
+                .snapshot_op
+                .as_ref()
+                .map(|(_, at)| at.as_str() >= overlay_at.as_str())
+                .unwrap_or(false);
+            let effective_status = if snapshot_newer {
+                row.snapshot_op.as_ref().map(|(status, _)| status.clone())
+            } else {
+                Some(overlay_status.clone())
+            };
+            let operations: Vec<(String, Option<String>)> = effective_status
+                .map(|status| vec![(status, overlay_message.clone())])
+                .unwrap_or_default();
+            let (status, label) =
+                search_row_status(&row.kind, &row.mime_type, &operations, row.indexed_snapshot);
+            row.status = status;
+            row.status_label = label;
+        }
+    }
+
+    /// React's reconcileOverrides over the fresh snapshot: a real
+    /// (server-derived) overlay drops when the snapshot's own state has
+    /// caught up — the snapshot's status rank at or above the overlay's,
+    /// and a FAILED overlay falls to a non-terminal snapshot only when the
+    /// snapshot's timestamp is newer (the pipeline-restart rule).
+    fn reconcile_search_status_overlay(&mut self) {
+        if self.search_status_overlay.is_empty() {
+            return;
+        }
+        let rank = |status: &str| match status {
+            "REQUESTED" => 0,
+            "RUNNING" => 1,
+            "READY" | "FAILED" => 2,
+            _ => -1,
+        };
+        let snapshots: Vec<(String, Option<(String, String)>)> = self
+            .search_rows
+            .iter()
+            .map(|row| (row.id.clone(), row.snapshot_op.clone()))
+            .collect();
+        self.search_status_overlay
+            .retain(|(id, op, status, _, updated_at)| {
+                let Some((_, snapshot_op)) = snapshots.iter().find(|(sid, _)| sid == id) else {
+                    // The row left the page: its overlay has nothing to serve.
+                    return false;
+                };
+                if op != "ProcessChunksV2" {
+                    return true;
+                }
+                let Some((snapshot_status, snapshot_at)) = snapshot_op else {
+                    return true;
+                };
+                // The snapshot wins at or above the overlay's rank; a FAILED
+                // overlay falls to a non-terminal snapshot only when the
+                // snapshot's timestamp is newer (the restart rule).
+                !(rank(snapshot_status) >= rank(status)
+                    && !(rank(status) == 2
+                        && rank(snapshot_status) < 2
+                        && snapshot_at.as_str() <= updated_at.as_str()))
+            });
+    }
+
+    /// The watch's subscription key over the visible rows (React's
+    /// getFileStatusSubscriptionIds with the search page's null folder):
+    /// the visible ids, deduped, sorted, comma-joined. Published so the
+    /// bridge opens the SSE on it; a contract change republishes.
+    fn publish_search_status_watch(&mut self) {
+        if !self.search_screen || self.search_rows.is_empty() {
+            self.search_status_watch = None;
+            return;
+        }
+        let mut ids: Vec<String> = self.search_rows.iter().map(|row| row.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        let key = ids.join(",");
+        self.search_status_watch = Some(key);
+    }
+}
+
 impl SearchHit {
     /// React's isDriveFileSelectable with the provider's own
     /// selectableFileTypes (['DOCUMENT', 'FOLDER']): every stored row
@@ -25212,20 +30605,8 @@ impl SearchHit {
     }
 }
 
+#[wasm_bindgen]
 impl AppInteractions {
-    /// Adopt one /api/files/search response (React's performSearch
-    /// continuation). The pending request decides replace-vs-append
-    /// (React's setFiles with the dedupe-by-id set on append); the
-    /// response's hasMore/nextOffset become the pagination state; the
-    /// consumed request clears; and the sentinel's chain publishes the
-    /// next page while the painted list has room and hasMore stands
-    /// (React's IntersectionObserver latch). Returns the adopted row
-    /// count.
-    pub fn apply_search_page(&mut self, results_json: String, now_ms: f64) -> Result<u32, JsValue> {
-        self.apply_search_page_core(&results_json, now_ms)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
     /// The parse with plain error text, for the native error-path tests.
     pub fn apply_search_page_native(
         &mut self,
@@ -25276,25 +30657,16 @@ impl AppInteractions {
         self.search_loading = false;
         self.search_loading_more = false;
         self.search_request = None;
+        self.reconcile_search_status_overlay();
+        self.publish_search_status_watch();
 
         // The sentinel: React's IntersectionObserver fires whenever the
         // loader row is in view and no load is running. The shell's fixed
         // list shows it while the rows leave room in the painted table.
-        if self.search_has_more && self.search_rows.len() < SEARCH_TABLE_CAPACITY {
+        if self.search_has_more && self.search_rows.len() < self.search_table_capacity() {
             self.publish_search_request(true, self.search_offset);
         }
         Ok(adopted)
-    }
-
-    /// Adopt the typeahead's hits (React's suggestions state; the debounced
-    /// limit-10 read). Returns the adopted count.
-    pub fn apply_search_suggestions(
-        &mut self,
-        suggestions_json: String,
-        now_ms: f64,
-    ) -> Result<u32, JsValue> {
-        self.apply_search_suggestions_core(&suggestions_json, now_ms)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// The parse with plain error text, for the native error-path tests.
@@ -25356,7 +30728,12 @@ impl AppInteractions {
             self.search_bar_open = false;
             return format!("search-suggestion-open:{}", hit.id);
         }
-        self.search_open_hit = Some((hit.id.clone(), hit.kind.clone(), self.search_seq + 1));
+        self.search_open_hit = None;
+        let row = drive_row_from_search_hit(hit);
+        self.open_drive_hit(row);
+        self.search_screen = false;
+        self.search_bar_open = false;
+        self.search_row_menu = None;
         format!("search-hit-open:{}", hit.id)
     }
 
@@ -25462,12 +30839,21 @@ impl AppInteractions {
         }
         if can_manage {
             options.push(("Rename".to_string(), true));
+            // Drive second pass: the parked Move rides the Drive slice's
+            // move picker (React's canMove = the manage capability; the
+            // same block the rename shares).
+            options.push(("Move".to_string(), true));
         }
         if can_open && row.session_id.is_none() {
             options.push(("Start session".to_string(), true));
         }
         if let Some(action) = search_index_action(row) {
             options.push((action.to_string(), true));
+        }
+        if can_manage {
+            // The parked Permissions rides the Drive slice's share panel
+            // (React's canShare = the same manage capability).
+            options.push(("Permissions".to_string(), true));
         }
         if can_manage {
             options.push(("Delete".to_string(), true));
@@ -25500,6 +30886,29 @@ impl AppInteractions {
                 }
                 self.search_row_menu = None;
                 self.last_action = "search-rename-open".to_string();
+            }
+            // Drive second pass: the parked Move hands the row to the
+            // Drive slice's move picker; the panel/sub-screen owns the
+            // region over the page (the screen chain's drive-move key).
+            "Move" => {
+                self.search_row_menu = None;
+                self.search_bar_open = false;
+                self.open_move_picker(file_id);
+                self.last_action = "search-move-open".to_string();
+            }
+            // The parked Permissions hands the row to the Drive slice's
+            // share panel (the drive-share key).
+            "Permissions" => {
+                let is_folder = self
+                    .search_rows
+                    .iter()
+                    .find(|row| row.id == file_id)
+                    .map(|row| row.kind == "directory")
+                    .unwrap_or(false);
+                self.search_row_menu = None;
+                self.search_bar_open = false;
+                self.open_share_panel(file_id, is_folder);
+                self.last_action = "search-share-open".to_string();
             }
             "Delete" => {
                 if let Some(menu) = self.search_row_menu.as_mut() {
@@ -25624,7 +31033,7 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
     // code says the file itself is unreadable shows the unopenable X;
     // everything else openable is ready, with the indexing sub-state when
     // the badge applies.
-    let operations: Vec<(String, Option<String>)> = file
+    let operations: Vec<(String, Option<String>, String)> = file
         .get("indexing")
         .and_then(|indexing| indexing.get("operations"))
         .and_then(Value::as_array)
@@ -25640,7 +31049,12 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
                         .get("message")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    Some((status, message))
+                    let updated_at = operation
+                        .get("updatedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Some((status, message, updated_at))
                 })
                 .collect()
         })
@@ -25651,7 +31065,11 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         .and_then(Value::as_array)
         .map(|members| members.iter().any(|m| m.as_str() == Some("CHUNK_V2")))
         .unwrap_or(false);
-    let (status, status_label) = search_row_status(&kind, &mime_type, &operations, indexed);
+    let status_ops: Vec<(String, Option<String>)> = operations
+        .iter()
+        .map(|(status, message, _)| (status.clone(), message.clone()))
+        .collect();
+    let (status, status_label) = search_row_status(&kind, &mime_type, &status_ops, indexed);
 
     Some(SearchHit {
         id,
@@ -25669,6 +31087,10 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         status_label,
         crumbs,
         session_id,
+        indexed_snapshot: indexed,
+        snapshot_op: operations
+            .first()
+            .map(|(status, _, updated_at)| (status.clone(), updated_at.clone())),
     })
 }
 
@@ -25702,14 +31124,64 @@ fn search_row_status(
         .any(|(status, _)| status == "RUNNING" || status == "REQUESTED");
     let all_ready =
         !operations.is_empty() && operations.iter().all(|(status, _)| status == "READY");
-    if all_ready || indexed {
+    // React's selectAggregateStatus precedence: all-ready wins, then any
+    // failure, then any running, then the snapshot's indexed membership.
+    if all_ready {
         (Some("indexed"), "Indexed")
     } else if any_failed {
         (Some("failed"), "Couldn't index")
     } else if any_running {
         (Some("indexing"), "Indexing…")
+    } else if indexed {
+        (Some("indexed"), "Indexed")
     } else {
         (Some("not-indexed"), "Not indexed")
+    }
+}
+
+/// The merged tree's open path: a /search hit drives the Drive slice's own
+/// open (the file page or the folder navigation) — React's
+/// hrefForFileSearchHit / navigateTo contract over the real screen.
+fn drive_row_from_search_hit(hit: &SearchHit) -> DriveRow {
+    DriveRow {
+        id: hit.id.clone(),
+        name: hit.name.clone(),
+        kind: if hit.kind == "directory" {
+            DriveKind::Directory
+        } else {
+            DriveKind::File
+        },
+        mime_type: Some(hit.mime_type.clone()),
+        size: hit.size,
+        updated_at: None,
+        stamp: hit.stamp.clone(),
+        path: None,
+        parent_id: None,
+        can_write: hit.admin,
+        can_admin: hit.admin,
+        download: hit.download_kind.as_deref().map(|kind| match kind {
+            "allowed" => DownloadKind::Allowed,
+            "connect" => DownloadKind::Connect,
+            _ => DownloadKind::Unavailable,
+        }),
+        creator: None,
+        source_service: hit.source_service.clone(),
+        source_url: hit.source_url.clone(),
+        status: hit.status.and_then(|status| match status {
+            "indexed" => Some(DriveStatus::Indexed),
+            "ready" => Some(DriveStatus::Ready),
+            "indexing" => Some(DriveStatus::Indexing),
+            "failed" => Some(DriveStatus::Failed),
+            "not-indexed" => Some(DriveStatus::NotIndexed),
+            "unopenable" => Some(DriveStatus::Unopenable),
+            _ => None,
+        }),
+        indexing_failed: hit.status == Some("failed"),
+        // The search hit carries the session binding but no `source.ownerId`
+        // (the search envelope's rows omit it), so the ownership clause
+        // fails closed exactly as React's own unknown-userId path does.
+        owner_id: None,
+        session_id: hit.session_id.clone(),
     }
 }
 
@@ -25720,6 +31192,860 @@ fn search_status_dot_color(status: Option<&str>) -> Option<Rgba> {
         Some("ready") | Some("indexed") => Some(Rgba(34, 197, 94, 255)),
         Some(_) => Some(Rgba(148, 163, 184, 255)),
         None => None,
+    }
+}
+
+// ── Onboarding parity: the getting-started surfaces' paint (LPM-13) ─────────
+/// One painted rect (the x/y/w/h tuple the paint and the dispatch share).
+type OnboardingRect = (f64, f64, f64, f64);
+
+/// The Continue/Docs pair's rects at one row's y (React's
+/// LearnBasicsContinueActions: "Next up" left, [Continue, Docs] right).
+/// The paint and the tap dispatch share this generator.
+fn onboarding_continue_row_rects(row_y: f64) -> (OnboardingRect, OnboardingRect) {
+    let right = ONBOARDING_CONTENT_X + ONBOARDING_CONTENT_W - 16.0;
+    let docs = (right - 64.0, row_y, 64.0, 32.0);
+    let cont = (right - 64.0 - 8.0 - 96.0, row_y, 96.0, 32.0);
+    (cont, docs)
+}
+
+/// One gallery slug (the React image src's stem) for the stable image id.
+fn onboarding_gallery_slug(index: usize) -> &'static str {
+    const SLUGS: [&str; 5] = [
+        "drawingreviews",
+        "specsanddrawings",
+        "codecompliance",
+        "proposals",
+        "submittals",
+    ];
+    SLUGS.get(index).copied().unwrap_or("drawingreviews")
+}
+
+impl AppInteractions {
+    /// The sidebar callout's paint (React's OnboardingSidebarCallout at
+    /// the Figma instance's 240x110): the separator, the rounded-xl
+    /// bordered card, the "Get started" + n/7 header, the progress bar,
+    /// and the "Next: {title}" + description block.
+    fn onboarding_callout_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + ONBOARDING_Z_BASE + offset;
+        let Some(settings) = self.onboarding_settings.clone() else {
+            return nodes;
+        };
+        let Some(task) = self.onboarding_next_task() else {
+            return nodes;
+        };
+        let (cx, cy, cw, ch) = ONBOARDING_CALLOUT;
+        // React's SidebarSeparator above the card.
+        nodes.push(SceneNode::Rect {
+            x: 12.0,
+            y: cy - 6.0,
+            width: 232.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(0),
+        });
+        // The card (mx-2 rounded-xl border bg-surface p-4).
+        nodes.push(rounded(
+            cx,
+            cy,
+            cw,
+            ch,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(1),
+        ));
+        nodes.push(text_node(
+            "Get started",
+            cx + 16.0,
+            cy + 16.0,
+            12.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        let count_label = format!("{}/{}", settings.completed_count, settings.total_tasks);
+        let count_width = self.measure_width(&count_label);
+        nodes.push(text_node(
+            &count_label,
+            cx + cw - 16.0 - count_width,
+            cy + 16.0,
+            12.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The progress bar (h-2 rounded-full): the track, then the fill at
+        // the adopted percent.
+        nodes.push(rounded(
+            cx + 16.0,
+            cy + 40.0,
+            cw - 32.0,
+            8.0,
+            4.0,
+            ONBOARDING_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        let fill_width =
+            ((cw - 32.0) * onboarding_percent(settings.completed_count) as f64 / 100.0).max(0.0);
+        if fill_width > 0.0 {
+            nodes.push(rounded(
+                cx + 16.0,
+                cy + 40.0,
+                fill_width,
+                8.0,
+                4.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(3),
+            ));
+        }
+        nodes.push(text_node_weighted(
+            &format!("Next: {}", task.title),
+            cx + 16.0,
+            cy + 56.0,
+            14.0,
+            COLOR_TEXT,
+            z(2),
+            Some(cw - 32.0),
+            600,
+        ));
+        nodes.push(text_node(
+            task.description,
+            cx + 16.0,
+            cy + 78.0,
+            12.0,
+            COLOR_MUTED,
+            z(2),
+            Some(cw - 32.0),
+        ));
+        nodes
+    }
+
+    /// The /onboarding hub's overlay paint (React's page in the Figma
+    /// frame's measured column; z >= Z_OVERLAY + ONBOARDING_Z_BASE). The
+    /// view follows React's shipped structure: the LearnBasics card while
+    /// step 1 is open (the task list hidden), the UpNext card + the task
+    /// list after it, and the done card once everything completes.
+    fn onboarding_hub_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + ONBOARDING_Z_BASE + offset;
+        let Some(settings) = self.onboarding_settings.clone() else {
+            return nodes;
+        };
+        let next = self.onboarding_next_task();
+        let step1 = next.is_some_and(|task| task.id == "learn-basics");
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        // The header band (React's AppProjectHeader trail title; the
+        // shell's page-title row).
+        nodes.push(text_node(
+            "Onboarding",
+            296.0,
+            62.0,
+            14.0,
+            COLOR_TEXT,
+            z(1),
+            None,
+        ));
+        // The title block: the h1 (2xl medium) and its sub.
+        let (h1, sub) = if step1 {
+            (
+                "Start here",
+                "Read a quick overview, then press Continue to begin the guided setup.",
+            )
+        } else {
+            (
+                "What should you do next",
+                "Follow these steps to get the most out of Nomic. Press Continue on the step below when you're ready.",
+            )
+        };
+        nodes.push(text_node_weighted(
+            h1,
+            x,
+            112.0,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+            500,
+        ));
+        nodes.push(text_node(sub, x, 152.0, 14.0, COLOR_MUTED, z(2), Some(w)));
+        if step1 {
+            self.onboarding_learn_basics_nodes(&mut nodes, z);
+        } else if settings.is_complete {
+            self.onboarding_done_card_nodes(&mut nodes, z);
+        } else if let Some(task) = next {
+            self.onboarding_up_next_nodes(&mut nodes, &settings, task, z);
+        }
+        // The progress list renders with the UpNext view and in the done
+        // view (React hides it only on step 1); its h3 labels the region.
+        let list_renders = self
+            .onboarding_row_geometries()
+            .iter()
+            .any(|row| row["index"].as_i64() == Some(0));
+        if list_renders {
+            nodes.push(text_node_weighted(
+                "Your progress",
+                x,
+                366.0,
+                16.0,
+                COLOR_TEXT,
+                z(9),
+                None,
+                500,
+            ));
+        }
+        for (index, row) in self.onboarding_row_geometries().into_iter().enumerate() {
+            let (rx, ry, rw, rh) = (
+                row["x"].as_f64().unwrap_or_default(),
+                row["y"].as_f64().unwrap_or_default(),
+                row["w"].as_f64().unwrap_or_default(),
+                row["h"].as_f64().unwrap_or_default(),
+            );
+            let complete = row["complete"] == Value::Bool(true);
+            let current = row["current"] == Value::Bool(true);
+            let (fill, stroke) = if current {
+                (ONBOARDING_SURFACE_SELECTED, ONBOARDING_SELECTED_BORDER)
+            } else if complete {
+                (ONBOARDING_MUTED_FILL, COLOR_BORDER)
+            } else {
+                (COLOR_WHITE, COLOR_BORDER)
+            };
+            nodes.push(rounded(rx, ry, rw, rh, 8.0, fill, stroke, 1.0, z(10)));
+            // The status circle (React's CheckCircleIcon filled success /
+            // CircleIcon muted outline; the glyph itself is the icon
+            // lane's — the interim paints the circle).
+            let circle_x = rx + 16.0;
+            let circle_y = ry + (rh - 20.0) / 2.0;
+            if complete {
+                nodes.push(rounded(
+                    circle_x,
+                    circle_y,
+                    20.0,
+                    20.0,
+                    10.0,
+                    ONBOARDING_SUCCESS,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(11),
+                ));
+            } else {
+                nodes.push(rounded(
+                    circle_x,
+                    circle_y,
+                    20.0,
+                    20.0,
+                    10.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_MUTED,
+                    2.0,
+                    z(11),
+                ));
+            }
+            let task = &ONBOARDING_TASKS[index];
+            nodes.push(text_node_weighted(
+                task.title,
+                circle_x + 32.0,
+                ry + 18.0,
+                14.0,
+                COLOR_TEXT,
+                z(11),
+                None,
+                500,
+            ));
+            nodes.push(text_node(
+                task.description,
+                circle_x + 32.0,
+                ry + 42.0,
+                12.0,
+                COLOR_MUTED,
+                z(11),
+                Some(rw - 96.0),
+            ));
+            if !complete {
+                // The caret's interim (the icon lane's): a thin bar at the
+                // row's right.
+                nodes.push(SceneNode::Rect {
+                    x: rx + rw - 24.0,
+                    y: ry + (rh - 12.0) / 2.0,
+                    width: 2.0,
+                    height: 12.0,
+                    color_rgba: COLOR_MUTED,
+                    z_index: z(11),
+                });
+            }
+        }
+        nodes
+    }
+
+    /// The LearnBasics card's paint (React's LearnBasicsSection): the
+    /// sticky header (badge, title, description, the Continue/Docs row),
+    /// the intro, the "What you can do" gallery (the five titled cards
+    /// with their image slots), and the "How it fits your team" pair,
+    /// then the sticky footer's continue row.
+    fn onboarding_learn_basics_nodes(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: impl Fn(i64) -> i64,
+    ) {
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        let card_y = 184.0;
+        // The measured column's interpolated rhythm: the card's band ends
+        // above the fold (the step-1 view paints no task list — React's
+        // rule — so the card owns the space).
+        let card_h = 780.0;
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            card_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(3),
+        ));
+        // The sticky header band (bg-surface/95 + the border-b): the
+        // rounded top corners via the card-radius band plus the squared
+        // bottom strip.
+        let header_h = 148.0;
+        let surface = Rgba(245, 245, 240, 255);
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            header_h + 12.0,
+            12.0,
+            surface,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(SceneNode::Rect {
+            x,
+            y: card_y + header_h,
+            width: w,
+            height: 12.0,
+            color_rgba: surface,
+            z_index: z(4),
+        });
+        nodes.push(SceneNode::Rect {
+            x,
+            y: card_y + header_h,
+            width: w,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(5),
+        });
+        // The badge (secondary: gray-100, h-5, px-2, text-xs).
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 16.0,
+            72.0,
+            20.0,
+            6.0,
+            ONBOARDING_BADGE_FILL,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(5),
+        ));
+        nodes.push(text_node(
+            "Step 1 of 7",
+            x + 24.0,
+            card_y + 20.0,
+            12.0,
+            COLOR_TEXT,
+            z(6),
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            "Learn the basics",
+            x + 16.0,
+            card_y + 44.0,
+            20.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Skim the examples below, then press Continue to start the guided setup.",
+            x + 16.0,
+            card_y + 74.0,
+            14.0,
+            COLOR_MUTED,
+            z(5),
+            Some(w - 32.0),
+        ));
+        // The header's continue row: "Next up" left, the buttons right.
+        let next_title = ONBOARDING_TASKS
+            .iter()
+            .position(|task| task.id == "learn-basics")
+            .and_then(|index| ONBOARDING_TASKS.get(index + 1))
+            .map(|task| task.title)
+            .unwrap_or("the next step");
+        let row_y = ONBOARDING_LB_HEADER_ROW_Y;
+        nodes.push(text_node(
+            &format!("Next up: {next_title}"),
+            x + 16.0,
+            row_y + 9.0,
+            14.0,
+            COLOR_MUTED,
+            z(5),
+            None,
+        ));
+        let (cont, docs) = onboarding_continue_row_rects(row_y);
+        nodes.push(rounded(
+            cont.0,
+            cont.1,
+            cont.2,
+            cont.3,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(5),
+        ));
+        nodes.push(text_node_weighted(
+            "Continue",
+            cont.0 + 20.0,
+            cont.1 + 8.0,
+            14.0,
+            COLOR_WHITE,
+            z(6),
+            None,
+            500,
+        ));
+        nodes.push(text_node_weighted(
+            "Docs",
+            docs.0 + 12.0,
+            docs.1 + 8.0,
+            14.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+            500,
+        ));
+        // The intro paragraph (React's CardContent's lead).
+        let intro = "Nomic is an AI workspace built for design and construction teams. Where a generic chat tool gives you guesses from the open internet, Nomic reads your actual project documents — drawings, specs, codes, proposals, tenders, contracts, RFIs, and submittals — and every answer points back to the exact sheet, page, or section it came from.";
+        nodes.push(text_node(
+            intro,
+            x + 16.0,
+            card_y + header_h + 24.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            Some(w - 32.0),
+        ));
+        // "What you can do" + the five titled cards (one row in the
+        // measured column; the images ride the stable asset ids — the
+        // unloaded-asset rule drops them, never fatally).
+        let gallery_y = card_y + header_h + 104.0;
+        nodes.push(text_node_weighted(
+            "What you can do",
+            x + 16.0,
+            gallery_y,
+            14.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            500,
+        ));
+        let cards_y = gallery_y + 28.0;
+        let gap = 12.0;
+        let card_w = (w - 32.0 - 4.0 * gap) / 5.0;
+        let image_h = (card_w - 20.0) * 10.0 / 16.0;
+        let gallery_titles = [
+            "Drawing reviews",
+            "Specs and drawings together",
+            "Code compliance",
+            "Proposals, tenders, and contracts",
+            "Submittals, RFIs, and project coordination",
+        ];
+        for (index, title) in gallery_titles.iter().enumerate() {
+            let card_x = x + 16.0 + index as f64 * (card_w + gap);
+            nodes.push(rounded(
+                card_x,
+                cards_y,
+                card_w,
+                196.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(4),
+            ));
+            nodes.push(SceneNode::Image {
+                image_id: format!("onboarding-{}", onboarding_gallery_slug(index)),
+                x: card_x + 10.0,
+                y: cards_y + 10.0,
+                width: card_w - 20.0,
+                height: image_h,
+                z_index: z(5),
+            });
+            nodes.push(text_node_weighted(
+                title,
+                card_x + 12.0,
+                cards_y + 14.0 + image_h,
+                14.0,
+                COLOR_TEXT,
+                z(5),
+                Some(card_w - 24.0),
+                500,
+            ));
+        }
+        // "How it fits your team" + the two icon cards.
+        let team_y = cards_y + 196.0 + 24.0;
+        nodes.push(text_node_weighted(
+            "How it fits your team",
+            x + 16.0,
+            team_y,
+            14.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            500,
+        ));
+        let team_cards_y = team_y + 28.0;
+        let team_card_w = (w - 32.0 - gap) / 2.0;
+        let team_titles = [
+            "Connected to where your files live",
+            "Get work done, then automate it",
+        ];
+        for (index, title) in team_titles.iter().enumerate() {
+            let card_x = x + 16.0 + index as f64 * (team_card_w + gap);
+            nodes.push(rounded(
+                card_x,
+                team_cards_y,
+                team_card_w,
+                84.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(4),
+            ));
+            // The icon tile (React's bg-primary/10 rounded-md; the glyph
+            // itself is the icon lane's interim).
+            nodes.push(rounded(
+                card_x + 12.0,
+                team_cards_y + 12.0,
+                32.0,
+                32.0,
+                8.0,
+                ONBOARDING_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(5),
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                card_x + 56.0,
+                team_cards_y + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z(5),
+                Some(team_card_w - 68.0),
+                500,
+            ));
+        }
+        // The sticky footer band (border-t + the same continue row).
+        let footer_row_y = ONBOARDING_LB_FOOTER_ROW_Y;
+        let footer_y = footer_row_y - 16.0;
+        nodes.push(SceneNode::Rect {
+            x,
+            y: footer_y,
+            width: w,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(5),
+        });
+        let footer_row_y = footer_y + 16.0;
+        nodes.push(text_node(
+            &format!("Next up: {next_title}"),
+            x + 16.0,
+            footer_row_y + 9.0,
+            14.0,
+            COLOR_MUTED,
+            z(5),
+            None,
+        ));
+        let (cont, docs) = onboarding_continue_row_rects(footer_row_y);
+        nodes.push(rounded(
+            cont.0,
+            cont.1,
+            cont.2,
+            cont.3,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(5),
+        ));
+        nodes.push(text_node_weighted(
+            "Continue",
+            cont.0 + 20.0,
+            cont.1 + 8.0,
+            14.0,
+            COLOR_WHITE,
+            z(6),
+            None,
+            500,
+        ));
+        nodes.push(text_node_weighted(
+            "Docs",
+            docs.0 + 12.0,
+            docs.1 + 8.0,
+            14.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+            500,
+        ));
+    }
+
+    /// The UpNext card's paint (React's OnboardingUpNextCard): the badge,
+    /// the task's title + description, and the footer's Continue.
+    fn onboarding_up_next_nodes(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        settings: &OnboardingSettings,
+        task: &OnboardingTask,
+        z: impl Fn(i64) -> i64,
+    ) {
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        let card_y = 184.0;
+        let card_h = 168.0;
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            card_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(3),
+        ));
+        let step_number = ONBOARDING_TASKS
+            .iter()
+            .position(|entry| entry.id == task.id)
+            .unwrap_or_default()
+            + 1;
+        let badge_label = format!("Step {step_number} of {}", settings.total_tasks);
+        let badge_w = 72.0 + 6.0 * (step_number as f64).log10().max(0.0);
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 16.0,
+            badge_w,
+            20.0,
+            6.0,
+            ONBOARDING_BADGE_FILL,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(text_node(
+            &badge_label,
+            x + 24.0,
+            card_y + 20.0,
+            12.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            task.title,
+            x + 16.0,
+            card_y + 44.0,
+            20.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            task.description,
+            x + 16.0,
+            card_y + 76.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            Some(w - 32.0),
+        ));
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 120.0,
+            96.0,
+            32.0,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(text_node_weighted(
+            "Continue",
+            x + 36.0,
+            card_y + 128.0,
+            14.0,
+            COLOR_WHITE,
+            z(5),
+            None,
+            500,
+        ));
+    }
+
+    /// The done card's paint (React's UpNextCard's isComplete branch).
+    fn onboarding_done_card_nodes(&mut self, nodes: &mut Vec<SceneNode>, z: impl Fn(i64) -> i64) {
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        let card_y = 184.0;
+        let card_h = 168.0;
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            card_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(3),
+        ));
+        nodes.push(text_node(
+            "All done",
+            x + 16.0,
+            card_y + 16.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            "You're all set",
+            x + 16.0,
+            card_y + 40.0,
+            20.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "You've explored Assistant and started a workflow. Jump back in anytime.",
+            x + 16.0,
+            card_y + 72.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            Some(w - 32.0),
+        ));
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 120.0,
+            120.0,
+            32.0,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(text_node_weighted(
+            "Go to Assistant",
+            x + 32.0,
+            card_y + 128.0,
+            14.0,
+            COLOR_WHITE,
+            z(5),
+            None,
+            500,
+        ));
+    }
+
+    /// The hub's own tap region (the main column while the page owns it):
+    /// the LearnBasics card's continue rows, the UpNext card's Continue,
+    /// the done card's button, and the progress rows. Taps inside the
+    /// page's column that hit nothing are swallowed by the page (React's
+    /// page region); taps outside fall through to the other regions.
+    fn dispatch_onboarding_hub_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.onboarding_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        if x < 256.0 {
+            return None;
+        }
+        let Some(settings) = self.onboarding_settings.clone() else {
+            return Some(self.outcome(0));
+        };
+        let next = self.onboarding_next_task();
+        let step1 = next.is_some_and(|task| task.id == "learn-basics");
+        if step1 {
+            for row_y in [ONBOARDING_LB_HEADER_ROW_Y, ONBOARDING_LB_FOOTER_ROW_Y] {
+                let (cont, docs) = onboarding_continue_row_rects(row_y);
+                let in_rect = |rect: OnboardingRect, x: f64, y: f64| {
+                    (rect.0..=rect.0 + rect.2).contains(&x)
+                        && (rect.1..=rect.1 + rect.3).contains(&y)
+                };
+                if in_rect(cont, x, y) {
+                    self.complete_onboarding_task("learn-basics");
+                    return Some(self.outcome(1));
+                }
+                if in_rect(docs, x, y) {
+                    self.last_action = "onboarding-docs-open".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            return Some(self.outcome(0));
+        }
+        if settings.is_complete {
+            // The done card's button (React's Link to /assistant).
+            let button = (ONBOARDING_CONTENT_X + 16.0, 304.0, 120.0, 32.0);
+            if (button.0..=button.0 + button.2).contains(&x)
+                && (button.1..=button.1 + button.3).contains(&y)
+            {
+                self.leave_onboarding_screen();
+                return Some(self.outcome(1));
+            }
+        } else if let Some(task) = next {
+            // The UpNext card's Continue.
+            let button = (ONBOARDING_CONTENT_X + 16.0, 304.0, 96.0, 32.0);
+            if (button.0..=button.0 + button.2).contains(&x)
+                && (button.1..=button.1 + button.3).contains(&y)
+            {
+                let id = task.id.to_string();
+                self.start_onboarding_task(&id);
+                return Some(self.outcome(1));
+            }
+        }
+        // The progress rows (the shared geometry; completed rows are
+        // inert — React's disabled button).
+        for row in self.onboarding_row_geometries() {
+            let (rx, ry, rw, rh) = (
+                row["x"].as_f64().unwrap_or_default(),
+                row["y"].as_f64().unwrap_or_default(),
+                row["w"].as_f64().unwrap_or_default(),
+                row["h"].as_f64().unwrap_or_default(),
+            );
+            if (rx..=rx + rw).contains(&x) && (ry..=ry + rh).contains(&y) {
+                if row["complete"] == Value::Bool(true) {
+                    return Some(self.outcome(0));
+                }
+                let id = row["id"].as_str().unwrap_or_default().to_string();
+                self.start_onboarding_task(&id);
+                return Some(self.outcome(1));
+            }
+        }
+        Some(self.outcome(0))
     }
 }
 
@@ -25787,6 +32113,13 @@ impl AppInteractions {
                 return Some(self.outcome(0));
             }
         }
+        // The header's persistent action-bar band (React's actionBar): the
+        // upload/create/start controls when no selection overlays it.
+        if !self.search_selected_nonempty_or_confirming() {
+            if let Some(outcome) = self.dispatch_search_band_tap(x, y) {
+                return Some(outcome);
+            }
+        }
         // The selection bar (React's FileSelectionBar) routes before the
         // header bar: it overlays the header's band while rows are selected.
         if self.search_selected_nonempty_or_confirming() {
@@ -25837,6 +32170,7 @@ impl AppInteractions {
         }
         // The filter row's triggers and the Clear Filters control.
         let (type_x, type_y, type_w, type_h) = SEARCH_TYPE_TRIGGER;
+        let type_y = type_y + self.search_content_shift();
         if x >= type_x && x <= type_x + type_w && y >= type_y && y <= type_y + type_h {
             self.search_type_menu_open = !self.search_type_menu_open;
             self.search_status_menu_open = false;
@@ -25848,6 +32182,7 @@ impl AppInteractions {
             return Some(self.outcome(1));
         }
         let (status_x, status_y, status_w, status_h) = SEARCH_STATUS_TRIGGER;
+        let status_y = status_y + self.search_content_shift();
         if x >= status_x && x <= status_x + status_w && y >= status_y && y <= status_y + status_h {
             self.search_status_menu_open = !self.search_status_menu_open;
             self.search_type_menu_open = false;
@@ -25860,13 +32195,15 @@ impl AppInteractions {
         }
         if self.search_has_filters() {
             let (clear_x, clear_y, clear_w, clear_h) = SEARCH_CLEAR_FILTERS;
+            let clear_y = clear_y + self.search_content_shift();
             if x >= clear_x && x <= clear_x + clear_w && y >= clear_y && y <= clear_y + clear_h {
                 self.clear_search_filters();
                 return Some(self.outcome(1));
             }
         }
         // The table's header checkbox (the select-all).
-        if (SEARCH_TABLE_HEADER_Y..SEARCH_ROWS_TOP).contains(&y) {
+        let shift = self.search_content_shift();
+        if ((SEARCH_TABLE_HEADER_Y + shift)..(SEARCH_ROWS_TOP + shift)).contains(&y) {
             if (SEARCH_COL_CHECKBOX_X - 8.0..=SEARCH_COL_CHECKBOX_X + 24.0).contains(&x) {
                 self.toggle_search_select_all();
                 self.last_action = "search-select-all-toggle".to_string();
@@ -25875,14 +32212,72 @@ impl AppInteractions {
             return None;
         }
         // The rows.
-        if y >= SEARCH_ROWS_TOP {
-            let row = ((y - SEARCH_ROWS_TOP) / SEARCH_ROW_PITCH).floor() as usize;
+        if y >= SEARCH_ROWS_TOP + shift {
+            let row = ((y - SEARCH_ROWS_TOP - shift) / SEARCH_ROW_PITCH).floor() as usize;
             if row >= self.search_rows.len() {
                 return None;
             }
             return Some(self.dispatch_search_row_tap(row, x, is_double, modifiers));
         }
         None
+    }
+
+    /// The create capture's commit (the Enter path and the /search band's
+    /// dialog card share it): an empty draft cancels; the one-shot
+    /// observable carries the parent — the viewed folder on the drive
+    /// pages, the empty parent (the drive root, published as null) from
+    /// the /search band's dialog (React's NewFolderDialog passes no
+    /// parent there).
+    fn commit_drive_create(&mut self) -> TapOutcome {
+        self.drive_create_committed.take();
+        if let Some(draft) = self.drive_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.focus = false;
+            if name.is_empty() {
+                self.last_action = "drive-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            let parent = self
+                .drive_target
+                .as_ref()
+                .map(|target| target.id.clone())
+                .unwrap_or_default();
+            self.drive_create_committed = Some((parent, name));
+            self.last_action = "drive-create-commit".to_string();
+            return self.outcome(1);
+        }
+        self.outcome(0)
+    }
+
+    /// React's DriveHeaderBar on the /search page: the action band's row
+    /// exists in the layout whenever showUploadControls does (unscoped,
+    /// or scoped to the upload integration) — the selection bar overlays
+    /// the same row without closing it (React's absolute overlay), so the
+    /// flow shift does not depend on the selection.
+    fn search_band_layout(&self) -> bool {
+        self.search_screen
+            && self.spec.name == "desktop"
+            && (self.search_integration_slug.is_none()
+                || self.search_integration_slug.as_deref() == Some("upload"))
+    }
+
+    /// The page's content shift while the band's row is in the layout
+    /// (React's flow: the second header row sits between the title row
+    /// and the content).
+    fn search_content_shift(&self) -> f64 {
+        if self.search_band_layout() {
+            SEARCH_BAND_ROW_HEIGHT
+        } else {
+            0.0
+        }
+    }
+
+    /// The painted table's row capacity: the viewport-filling list the
+    /// frame shows, computed from the rows region's room (the band's
+    /// shift shrinks it).
+    fn search_table_capacity(&self) -> usize {
+        let room = self.spec.height - SEARCH_ROWS_TOP - self.search_content_shift();
+        ((room / SEARCH_ROW_PITCH).floor() as usize).max(1)
     }
 
     /// Whether the selection bar's band is live (a selection, or its confirm
@@ -25920,7 +32315,7 @@ impl AppInteractions {
             }
             self.search_row_menu = Some(SearchRowMenu {
                 file_id: hit.id.clone(),
-                anchor: (x, y_at_row(row)),
+                anchor: (x, y_at_row(row, self.search_content_shift())),
                 confirming_delete: false,
             });
             self.last_action = "search-row-menu-open".to_string();
@@ -26100,11 +32495,12 @@ impl AppInteractions {
 }
 
 /// A row's own mid-line y (the tap dispatch's menu anchor).
-fn y_at_row(row: usize) -> f64 {
-    SEARCH_ROWS_TOP + row as f64 * SEARCH_ROW_PITCH + 22.0
+fn y_at_row(row: usize, shift: f64) -> f64 {
+    SEARCH_ROWS_TOP + shift + row as f64 * SEARCH_ROW_PITCH + 22.0
 }
 
 // ── Global-search parity: the ui_state projection + the native shims ────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// The /search page's published state (the bridge's lanes and the
     /// harnesses read it; the paint reads the same fields).
@@ -26208,11 +32604,18 @@ impl AppInteractions {
             "selectAll": self.search_select_all_state(),
             "rowMenu": row_menu,
             "barConfirm": self.search_bar_confirm,
+            "createDraft": self.search_create_draft,
+            "createCommitted": match &self.search_create_committed {
+                Some((parent, name)) => json!({"parentFileId": parent, "name": name}),
+                None => Value::Null,
+            },
+            "statusWatch": self.search_status_watch,
             "request": self.search_request.as_ref().map(|request| json!({
                 "query": request.query,
                 "fileTypes": request.file_types,
                 "statuses": request.statuses,
                 "integrationId": request.integration_id,
+                "limit": request.limit,
                 "offset": request.offset,
                 "append": request.append,
                 "seq": request.seq,
@@ -26262,8 +32665,2893 @@ fn single_download_target(selected: &[String], rows: &[SearchHit]) -> Option<Str
         .map(|row| row.id.clone())
 }
 
+// ── Admin parity (LPM-15): the admin route group's paint ────────────────────
+// React-derived (the compiled Figma snapshot carries no admin frame — the
+// call is documented per screen in the PR body): the admin Sidebar's band,
+// the Overview page's cards, and the tap geometry they publish. The icons'
+// glyphs ride the #447 icon lane; the icon slots paint as outlined circles
+// (the interim labeled-controls rule). The chart's line/area marks ride the
+// same interim: the scene carries no path nodes, so the series paints as
+// point markers connected by dotted segments.
+
+/// The nav row's spec (label, page slug, sub-item, collapsible caret).
+type AdminNavRowSpec = (&'static str, &'static str, bool, bool);
+/// The nav group's spec (the label, its rows).
+type AdminNavGroupSpec = (&'static str, &'static [AdminNavRowSpec]);
+/// The active-users chart's window totals (period, 24h, 7d, 30d).
+type AdminUsersTotals = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+
+/// The computed admin layout — the single geometry source the paint and
+/// the tap dispatch share.
+struct AdminNavRow {
+    label: &'static str,
+    slug: &'static str,
+    sub: bool,
+    caret: bool,
+    rect: (f64, f64, f64, f64),
+}
+
+struct AdminStepRow {
+    id: String,
+    row: (f64, f64, f64, f64),
+    panel: Option<(f64, f64, f64, f64)>,
+}
+
+/// The settings rail's tab rects (the tab id + its row rect) — the type
+/// the layout and the tab dispatch share.
+type AdminSettingsTabRects = Vec<(&'static str, (f64, f64, f64, f64))>;
+
+struct AdminLayout {
+    banner: Option<(f64, f64, f64, f64)>,
+    nav_rows: Vec<AdminNavRow>,
+    steps: Vec<AdminStepRow>,
+    setup_card: (f64, f64, f64, f64),
+    usage_cards: Vec<(f64, f64, f64, f64)>,
+    chart_card: (f64, f64, f64, f64),
+    chart_plot: (f64, f64, f64, f64),
+    chart_points: Vec<(f64, f64)>,
+    chart_x_labels: Vec<(String, f64, f64)>,
+    chart_y_labels: Vec<(String, f64, f64)>,
+    // The settings page's tab rail (React's SecondaryNav rows; the tabs'
+    // rects ride the rail column, computed only on the settings page).
+    settings_tabs: AdminSettingsTabRects,
+}
+
+fn admin_date_label(date: &str) -> String {
+    // React's x ticks render "%b %-d" ("Nov 16"); the ISO date's month
+    // and day map through the same shape.
+    let mut parts = date.split('-');
+    let year: u32 = parts.next().and_then(|y| y.parse().ok()).unwrap_or(0);
+    let month: usize = parts.next().and_then(|m| m.parse().ok()).unwrap_or(1);
+    let day: u32 = parts.next().and_then(|d| d.parse().ok()).unwrap_or(1);
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let _ = year;
+    format!("{} {}", MONTHS[(month.saturating_sub(1)) % 12], day)
+}
+
+fn admin_amount_text(used: f64, total: Option<f64>, currency: bool) -> String {
+    // React's null-total branch renders the bare used count (the
+    // currency formatting rides UsageAmountDisplay, which only the
+    // total-present branch reaches).
+    match total {
+        Some(total) => {
+            let used_text = if currency {
+                format!("${used:.2}")
+            } else {
+                format!("{}", used as u64)
+            };
+            let total_text = if currency {
+                format!("${total:.2}")
+            } else {
+                format!("{}", total as u64)
+            };
+            format!("{used_text} / {total_text}")
+        }
+        None => format!("{} / Unlimited", used as u64),
+    }
+}
+
+/// The settings rail row's label (React's adminSettingsTabs titles).
+fn admin_settings_tab_label(tab: &str) -> &'static str {
+    match tab {
+        "privacy-auth" => "Privacy & Auth",
+        "deployment" => "Deployment",
+        "parsing" => "Indexing",
+        "models" => "Models",
+        _ => "General",
+    }
+}
+
+/// The settings tab's PageTitle (React's tabHeaders map).
+fn admin_settings_tab_header(tab: &str) -> (&'static str, &'static str) {
+    match tab {
+        "privacy-auth" => (
+            "Privacy & Auth",
+            "Sign-in requirements, data governance, and security exports.",
+        ),
+        "deployment" => (
+            "Deployment",
+            "Infrastructure, network access, and data residency for this deployment.",
+        ),
+        "parsing" => (
+            "Indexing",
+            "Limits for document indexing across the organization.",
+        ),
+        "models" => (
+            "Models",
+            "Manage available models and capabilities across your organization.",
+        ),
+        _ => ("General", "Organization profile and basic configuration."),
+    }
+}
+
+impl AppInteractions {
+    /// The admin surface's computed layout: the nav rows, the banner, and
+    /// the Overview cards' rects at the React-derived geometry. The tap
+    /// dispatch and the paint share this — one source of truth.
+    fn admin_layout(&self) -> AdminLayout {
+        // The nav band: the four groups' rows at React's order, the
+        // analytics sub-items riding their gate + the collapsible state.
+        let gates_active = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.enabled_gates.iter().any(|g| g == ADMIN_OUTCOMES_GATE))
+            .unwrap_or(false);
+        let analytics_open = self.admin_analytics_open;
+        let groups: &[AdminNavGroupSpec] = &[
+            (
+                "Overview",
+                &[
+                    ("Overview", "overview", false, false),
+                    ("Settings", "settings", false, false),
+                ],
+            ),
+            (
+                "Manage",
+                &[
+                    ("Members", "members", false, false),
+                    ("Requests", "action-requests", false, false),
+                    ("Integrations", "integrations", false, false),
+                    ("MCPs", "mcp", false, false),
+                    ("Implementation", "implementation", false, false),
+                    ("Developer", "developer", false, false),
+                ],
+            ),
+            (
+                "Insights",
+                &[
+                    ("Usage", "usage", false, false),
+                    ("Forecast", "forecast", false, false),
+                    ("Analytics", "analytics", false, true),
+                    ("Outcomes", "analytics/outcomes", true, false),
+                    ("Projects", "projects", true, false),
+                    ("Workflows", "workflows", true, false),
+                    ("Parsing", "parsing", true, false),
+                    ("Audit Logs", "audit-logs", false, false),
+                ],
+            ),
+            (
+                "Account",
+                &[
+                    ("Billing", "billing", false, false),
+                    ("Budgets", "budgets", false, false),
+                ],
+            ),
+        ];
+        let mut nav_rows: Vec<AdminNavRow> = Vec::new();
+        let mut y = ADMIN_GROUPS_TOP;
+        for (_, rows) in groups {
+            y += ADMIN_GROUP_LABEL_H;
+            for (row_label, slug, sub, caret) in rows.iter().copied() {
+                if sub && slug == "analytics/outcomes" && !gates_active {
+                    continue;
+                }
+                if sub && slug != "analytics/outcomes" && !analytics_open {
+                    continue;
+                }
+                let row_x = if sub { ADMIN_NAV_X + 20.0 } else { ADMIN_NAV_X };
+                let row_w = ADMIN_NAV_RIGHT - row_x;
+                nav_rows.push(AdminNavRow {
+                    label: row_label,
+                    slug,
+                    sub,
+                    caret,
+                    rect: (row_x, y, row_w, ADMIN_NAV_ROW_PITCH - 2.0),
+                });
+                y += ADMIN_NAV_ROW_PITCH;
+            }
+            y += ADMIN_GROUP_GAP;
+        }
+        // The content stack.
+        let banner = self
+            .admin_data
+            .as_ref()
+            .and_then(|data| data.banner_count)
+            .filter(|count| *count > 0 && !self.admin_banner_dismissed)
+            .map(|_| {
+                (
+                    ADMIN_CONTENT_X,
+                    ADMIN_BANNER_Y,
+                    ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X,
+                    ADMIN_BANNER_H,
+                )
+            });
+        let mut cursor = ADMIN_CARDS_TOP;
+        // The setup card (hidden when every step is done or no steps
+        // landed — React's rule).
+        let steps = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.steps.clone())
+            .unwrap_or_default();
+        let all_done = !steps.is_empty() && steps.iter().all(|step| step.done == Some(true));
+        let mut step_rows: Vec<AdminStepRow> = Vec::new();
+        let mut setup_bottom = cursor;
+        if !all_done && !steps.is_empty() {
+            let mut inner = cursor + ADMIN_CARD_INSET;
+            inner += 24.0 + 12.0; // the h2 row + the list's gap
+            for step in &steps {
+                let selected = self.admin_selected_step.as_deref() == Some(step.id.as_str());
+                let row_h = if selected { 52.0 } else { 30.0 };
+                step_rows.push(AdminStepRow {
+                    id: step.id.clone(),
+                    row: (
+                        ADMIN_CONTENT_X,
+                        inner,
+                        ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X,
+                        row_h,
+                    ),
+                    panel: if selected {
+                        Some((
+                            ADMIN_CONTENT_X + 8.0,
+                            inner + row_h + 4.0,
+                            ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X - 8.0,
+                            36.0,
+                        ))
+                    } else {
+                        None
+                    },
+                });
+                inner += row_h + (if selected { 44.0 } else { 0.0 }) + 12.0;
+            }
+            let card_h = (inner + ADMIN_CARD_INSET) - cursor;
+            setup_bottom = cursor + card_h;
+            cursor = setup_bottom + ADMIN_CARD_GAP;
+        }
+        // The usage grid: one or two cards (React's grid).
+        let metrics = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.metrics.clone())
+            .unwrap_or_default();
+        let mut usage_cards: Vec<(f64, f64, f64, f64)> = Vec::new();
+        let mut usage_bottom = cursor;
+        if !metrics.is_empty() {
+            let card_w = if metrics.len() == 1 {
+                ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X
+            } else {
+                ((ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X) - ADMIN_CARD_GAP) / 2.0
+            };
+            let card_h = 188.0;
+            for (index, _) in metrics.iter().enumerate() {
+                let x = if metrics.len() == 1 {
+                    ADMIN_CONTENT_X
+                } else {
+                    ADMIN_CONTENT_X + (card_w + ADMIN_CARD_GAP) * index as f64
+                };
+                usage_cards.push((x, cursor, card_w, card_h));
+            }
+            usage_bottom = cursor + card_h;
+            cursor = usage_bottom + ADMIN_CARD_GAP;
+        }
+        // The active-users card (empty variant when no series landed).
+        let card_x = ADMIN_CONTENT_BOX_X;
+        let card_w = ADMIN_CONTENT_BOX_RIGHT - ADMIN_CONTENT_BOX_X;
+        let has_series = self
+            .admin_data
+            .as_ref()
+            .is_some_and(|data| !data.users_data.is_empty());
+        let plot_x = ADMIN_CONTENT_X;
+        let plot_w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let plot_y = cursor + ADMIN_CARD_INSET + 24.0 + 8.0 + 32.0 + 16.0;
+        let plot_h = if has_series { ADMIN_CHART_H } else { 96.0 };
+        let footer_h = if has_series { 84.0 } else { 0.0 };
+        let chart_card_h = ADMIN_CARD_INSET
+            + 24.0
+            + 8.0
+            + 32.0
+            + 16.0
+            + plot_h
+            + 20.0
+            + 1.0
+            + footer_h
+            + ADMIN_CARD_INSET;
+        // The series' points (the "all" category, React's single series).
+        let mut series: Vec<(String, f64)> = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.users_data.clone())
+            .unwrap_or_default();
+        series.sort_by(|a, b| a.0.cmp(&b.0));
+        let max_count = series
+            .iter()
+            .map(|(_, count)| *count)
+            .fold(0.0_f64, f64::max);
+        let y_max = (max_count * 1.15).ceil().max(1.0);
+        let points: Vec<(f64, f64)> = if series.len() == 1 {
+            vec![(
+                plot_x + ADMIN_CHART_MARGIN_LEFT,
+                plot_y
+                    + ADMIN_CHART_MARGIN_TOP
+                    + (plot_h - ADMIN_CHART_MARGIN_TOP - ADMIN_CHART_MARGIN_BOTTOM)
+                        * (1.0 - series[0].1 / y_max),
+            )]
+        } else {
+            series
+                .iter()
+                .enumerate()
+                .map(|(index, (_, count))| {
+                    let span = plot_w - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT;
+                    let t = index as f64 / (series.len() - 1).max(1) as f64;
+                    (
+                        plot_x + ADMIN_CHART_MARGIN_LEFT + t * span,
+                        plot_y
+                            + ADMIN_CHART_MARGIN_TOP
+                            + (plot_h - ADMIN_CHART_MARGIN_TOP - ADMIN_CHART_MARGIN_BOTTOM)
+                                * (1.0 - count / y_max),
+                    )
+                })
+                .collect()
+        };
+        // The x labels: React's time ticks (~10 at this width); the shell
+        // paints the series' first/mid/last dates (the documented interim).
+        let mut x_labels: Vec<(String, f64, f64)> = Vec::new();
+        if has_series && !series.is_empty() {
+            let span = plot_w - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT;
+            let label_y = plot_y + plot_h - ADMIN_CHART_MARGIN_BOTTOM + 14.0;
+            let picks = [0usize, series.len() / 2, series.len() - 1];
+            for (slot, index) in picks.into_iter().enumerate() {
+                let t = if series.len() == 1 {
+                    0.0
+                } else {
+                    index as f64 / (series.len() - 1) as f64
+                };
+                let label = admin_date_label(&series[index].0);
+                // The mid label shifts up-left of its tick (React's ticks
+                // center under the date); the ends align to the plot.
+                let x = if slot == 0 {
+                    plot_x + ADMIN_CHART_MARGIN_LEFT - 12.0
+                } else if slot == picks.len() - 1 {
+                    plot_x + ADMIN_CHART_MARGIN_LEFT + span - 24.0
+                } else {
+                    plot_x + ADMIN_CHART_MARGIN_LEFT + t * span - 18.0
+                };
+                x_labels.push((label, x, label_y));
+            }
+        }
+        // The y ticks: whole numbers, up to 4 (React's tick rule).
+        let mut y_labels: Vec<(String, f64, f64)> = Vec::new();
+        if has_series {
+            let ticks = y_max.min(4.0) as u32;
+            for tick in 0..=ticks {
+                let value = if ticks == 0 {
+                    0.0
+                } else {
+                    y_max * tick as f64 / ticks as f64
+                };
+                let ty = plot_y
+                    + ADMIN_CHART_MARGIN_TOP
+                    + (plot_h - ADMIN_CHART_MARGIN_TOP - ADMIN_CHART_MARGIN_BOTTOM)
+                        * (1.0 - value / y_max);
+                y_labels.push((format!("{}", value as u64), plot_x + 4.0, ty - 6.0));
+            }
+        }
+        AdminLayout {
+            banner,
+            nav_rows,
+            steps: step_rows,
+            setup_card: (
+                card_x,
+                ADMIN_CARDS_TOP,
+                card_w,
+                if setup_bottom > ADMIN_CARDS_TOP {
+                    setup_bottom - ADMIN_CARDS_TOP
+                } else {
+                    0.0
+                },
+            ),
+            usage_cards,
+            chart_card: (card_x, usage_bottom + ADMIN_CARD_GAP, card_w, chart_card_h),
+            chart_plot: (plot_x, plot_y, plot_w, plot_h),
+            chart_points: points,
+            chart_x_labels: x_labels,
+            chart_y_labels: y_labels,
+            settings_tabs: Self::admin_settings_tab_rects(),
+        }
+    }
+
+    /// The settings page's tab rail (React's SecondaryNav: the 234px
+    /// column left of the content, the rows at h-7 with the px-1 gap).
+    /// Static — the tabs don't move with the state.
+    fn admin_settings_tab_rects() -> AdminSettingsTabRects {
+        const TABS: [&str; 5] = ["general", "privacy-auth", "deployment", "parsing", "models"];
+        const RAIL_TOP: f64 = 136.0;
+        const ROW_H: f64 = 28.0;
+        const ROW_PITCH: f64 = 29.0;
+        TABS.iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                (
+                    *tab,
+                    (
+                        ADMIN_CONTENT_X,
+                        RAIL_TOP + ROW_PITCH * index as f64,
+                        234.0,
+                        ROW_H,
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// The admin surface's overlay paint (React's admin chrome mapped onto
+    /// the main column; z >= Z_OVERLAY + SEARCH_Z_BASE, the page band).
+    fn admin_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The main column's surface: the admin group's own background
+        // replaces the chat surface's (the clear-before-paint rule's
+        // overlay form — the page band covers the column).
+        nodes.push(SceneNode::Rect {
+            x: ADMIN_SIDEBAR_X,
+            y: 0.0,
+            width: 1920.0 - ADMIN_SIDEBAR_X,
+            height: 1080.0,
+            color_rgba: COLOR_WHITE,
+            z_index: z(0),
+        });
+        // The admin band's divider (React's sidebar border-r).
+        nodes.push(SceneNode::Rect {
+            x: ADMIN_SIDEBAR_RIGHT,
+            y: 0.0,
+            width: 1.0,
+            height: 1080.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(1),
+        });
+        // ── the SurfaceSidebarHeader: the back caret + the surface title ──
+        nodes.push(text_node(
+            "<",
+            ADMIN_NAV_X + 4.0,
+            ADMIN_HEADER_Y,
+            14.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Admin settings",
+            ADMIN_NAV_X + 28.0,
+            ADMIN_HEADER_Y,
+            14.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        // ── the nav groups ──
+        let layout = self.admin_layout();
+        let group_labels = ["Overview", "Manage", "Insights", "Account"];
+        let mut group_index = 0usize;
+        let mut last_row_bottom = ADMIN_GROUPS_TOP;
+        for row in &layout.nav_rows {
+            if row.rect.1 >= last_row_bottom + ADMIN_GROUP_LABEL_H {
+                // A new group's label sits above its first row.
+                if group_index < group_labels.len() {
+                    nodes.push(text_node(
+                        group_labels[group_index],
+                        ADMIN_NAV_X,
+                        row.rect.1 - ADMIN_GROUP_LABEL_H + 4.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z(2),
+                        None,
+                    ));
+                    group_index += 1;
+                }
+            }
+            last_row_bottom = row.rect.1 + row.rect.3;
+            // The row's active highlight (React's data-active).
+            let active = self.admin_nav.as_deref() == Some(row.slug);
+            if active {
+                nodes.push(rounded(
+                    row.rect.0,
+                    row.rect.1,
+                    row.rect.2,
+                    row.rect.3,
+                    6.0,
+                    COLOR_ROW_FILL,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(2),
+                ));
+            }
+            // The icon slot: the outlined-circle interim (the icon lane's;
+            // the sub-items' icons read smaller, React's h-3.5 vs h-4).
+            nodes.push(SceneNode::Circle {
+                cx: row.rect.0 + 8.0,
+                cy: row.rect.1 + row.rect.3 / 2.0,
+                radius: if row.sub { 5.0 } else { 6.0 },
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            nodes.push(text_node(
+                row.label,
+                row.rect.0 + 24.0,
+                row.rect.1 + 6.0,
+                13.0,
+                if active { COLOR_TEXT } else { COLOR_MUTED },
+                z(3),
+                None,
+            ));
+            if row.caret {
+                // The collapsible's caret (React's CaretDown/CaretRight).
+                let glyph = if self.admin_analytics_open { "v" } else { ">" };
+                nodes.push(text_node(
+                    glyph,
+                    ADMIN_NAV_RIGHT - 18.0,
+                    row.rect.1 + 7.0,
+                    11.0,
+                    COLOR_MUTED,
+                    z(3),
+                    None,
+                ));
+            }
+        }
+        // ── the active page's body ──
+        let body = match self.admin_nav.as_deref().unwrap_or("overview") {
+            "overview" => self.admin_overview_body(),
+            "settings" => self.admin_settings_body(),
+            "members" => {
+                Self::admin_titled_page_body("Members", None, Self::admin_members_skeleton_body())
+            }
+            "budgets" => Self::admin_titled_page_body(
+                "AI usage budgets",
+                None,
+                Self::admin_members_skeleton_body(),
+            ),
+            "action-requests" => Self::admin_titled_page_body(
+                "Requests",
+                None,
+                Self::admin_workflows_table_skeleton_body(0.0),
+            ),
+            "integrations" => Self::admin_integrations_empty_body(),
+            "mcp" => Self::admin_mcp_empty_body(),
+            "implementation" => Self::admin_implementation_fallback_body(),
+            "developer" => Self::admin_developer_empty_body(),
+            "usage" => Self::admin_titled_page_body("Usage", None, Self::admin_usage_skeleton_body()),
+            "forecast" => Self::admin_titled_page_body(
+                "Forecast",
+                Some(
+                    "See how AI spend is distributed across users, measured per active user-week and user-month.",
+                ),
+                Self::admin_usage_skeleton_body(),
+            ),
+            "analytics" => Self::admin_analytics_skeleton_body(),
+            "analytics/outcomes" => Self::admin_outcomes_skeleton_body(),
+            "projects" => Self::admin_projects_skeleton_body(),
+            "workflows" => Self::admin_workflows_skeleton_body(),
+            "parsing" => Self::admin_parsing_body(),
+            "audit-logs" => Self::admin_audit_logs_empty_body(),
+            "billing" => Self::admin_billing_skeleton_body(),
+            other => {
+                let _ = other;
+                Vec::new()
+            }
+        };
+        nodes.extend(body);
+        nodes
+    }
+
+    /// A PageTitle page's body: the title block over the page's body
+    /// nodes (the shared painters stay title-less; the pages own their
+    /// titles).
+    fn admin_titled_page_body(
+        title: &'static str,
+        description: Option<&'static str>,
+        body: Vec<SceneNode>,
+    ) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(&mut nodes, title, description, z(2));
+        nodes.extend(body);
+        nodes
+    }
+
+    /// The Overview page's own body: the banner, the PageTitle, the
+    /// setup card, the usage grid, and the active-users chart (the
+    /// adopted page data's cards).
+    fn admin_overview_body(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        let layout = self.admin_layout();
+        let data = self.admin_data.clone().unwrap_or_default();
+        if let Some((bx, by, bw, bh)) = layout.banner {
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                8.0,
+                Rgba(240, 240, 235, 255),
+                COLOR_BORDER,
+                1.0,
+                z(2),
+            ));
+            // The bell's stand-in: the light primary circle + the glyph dot.
+            nodes.push(SceneNode::Circle {
+                cx: bx + 32.0,
+                cy: by + bh / 2.0,
+                radius: 16.0,
+                fill_rgba: COLOR_BUBBLE_USER,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            nodes.push(SceneNode::Circle {
+                cx: bx + 32.0,
+                cy: by + bh / 2.0,
+                radius: 5.0,
+                fill_rgba: COLOR_PRIMARY,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(4),
+            });
+            let count = data.banner_count.unwrap_or(0);
+            let label = if count == 1 {
+                "1 pending request awaiting review".to_string()
+            } else {
+                format!("{count} pending requests awaiting review")
+            };
+            nodes.push(text_node(
+                &label,
+                bx + 60.0,
+                by + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            nodes.push(text_node(
+                "Members have requested access or spend-limit changes.",
+                bx + 60.0,
+                by + 40.0,
+                13.0,
+                COLOR_MUTED,
+                z(3),
+                None,
+            ));
+            // The Review outline button.
+            let (rx, ry, rw, rh) = ADMIN_BANNER_REVIEW;
+            nodes.push(rounded(
+                rx,
+                ry,
+                rw,
+                rh,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(3),
+            ));
+            nodes.push(text_node(
+                "Review",
+                rx + 16.0,
+                ry + 8.0,
+                13.0,
+                COLOR_TEXT,
+                z(4),
+                None,
+            ));
+            // The dismiss X: the two strokes' stand-in.
+            let (dx, dy, dw, dh) = ADMIN_BANNER_DISMISS;
+            let cx = dx + dw / 2.0;
+            let cy = dy + dh / 2.0;
+            nodes.push(SceneNode::Rect {
+                x: cx - 5.0,
+                y: cy - 0.75,
+                width: 10.0,
+                height: 1.5,
+                color_rgba: COLOR_MUTED,
+                z_index: z(4),
+            });
+            let _ = (cx, cy, dx, dy, dw, dh);
+        }
+        // The PageTitle.
+        nodes.push(text_node(
+            "Overview",
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Setup progress, seats and AI usage for your organization.",
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The setup card (the steps + the counts + the panels).
+        if layout.setup_card.3 > 0.0 {
+            let (sx, sy, sw, sh) = layout.setup_card;
+            nodes.push(rounded(
+                sx,
+                sy,
+                sw,
+                sh,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(2),
+            ));
+            nodes.push(text_node(
+                "Organization setup",
+                sx + ADMIN_CARD_INSET,
+                sy + ADMIN_CARD_INSET,
+                18.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            let done = data
+                .steps
+                .iter()
+                .filter(|step| step.done == Some(true))
+                .count();
+            let counter = format!("{done} of {}", data.steps.len());
+            let counter_x = sx + sw - ADMIN_CARD_INSET - self.measure_width(&counter);
+            nodes.push(text_node(
+                &counter,
+                counter_x,
+                sy + ADMIN_CARD_INSET + 3.0,
+                13.0,
+                COLOR_MUTED,
+                z(3),
+                None,
+            ));
+            for (step_row, step) in layout.steps.iter().zip(data.steps.iter()) {
+                let (_, ry, _, _rh) = step_row.row;
+                // The state icon's stand-in: filled (done) / outlined
+                // (todo) / warning (unknown) circle.
+                let (fill, stroke) = match step.done {
+                    Some(true) => (COLOR_RING, Rgba::TRANSPARENT),
+                    Some(false) => (Rgba::TRANSPARENT, COLOR_MUTED),
+                    None => (Rgba::TRANSPARENT, ADMIN_COLOR_WARNING),
+                };
+                nodes.push(SceneNode::Circle {
+                    cx: ADMIN_CONTENT_X + 8.0,
+                    cy: ry + 14.0,
+                    radius: 7.0,
+                    fill_rgba: fill,
+                    stroke_rgba: stroke,
+                    stroke_width: 1.5,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: z(3),
+                });
+                nodes.push(text_node(
+                    &step.title,
+                    ADMIN_CONTENT_X + 28.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z(3),
+                    None,
+                ));
+                if self.admin_selected_step.as_deref() == Some(step.id.as_str()) {
+                    // The selected row's subtitle (the description; a done
+                    // step carries its status summary).
+                    let subtitle = if step.done == Some(true) {
+                        step.summary.clone()
+                    } else {
+                        step.description.clone()
+                    };
+                    if let Some(subtitle) = subtitle {
+                        nodes.push(text_node(
+                            &subtitle,
+                            ADMIN_CONTENT_X + 28.0,
+                            ry + 28.0,
+                            13.0,
+                            COLOR_MUTED,
+                            z(3),
+                            Some(ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X - 40.0),
+                        ));
+                    }
+                    if let Some((px, py, _pw, ph)) = step_row.panel {
+                        // The panel: the status summary (when the step
+                        // reports proof) + the action buttons + Guide.
+                        let mut button_x = px;
+                        for (_, label) in &step.actions {
+                            let w = self.measure_width(label) + 32.0;
+                            nodes.push(rounded(
+                                button_x,
+                                py,
+                                w,
+                                ph,
+                                6.0,
+                                COLOR_PRIMARY,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                z(3),
+                            ));
+                            nodes.push(text_node(
+                                label,
+                                button_x + 16.0,
+                                py + 9.0,
+                                13.0,
+                                COLOR_WHITE,
+                                z(4),
+                                None,
+                            ));
+                            button_x += w + 8.0;
+                        }
+                        nodes.push(text_node(
+                            "Guide",
+                            button_x + 4.0,
+                            py + 9.0,
+                            13.0,
+                            COLOR_MUTED,
+                            z(4),
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+        // The usage grid.
+        for (card, metric) in layout.usage_cards.iter().zip(data.metrics.iter()) {
+            let (cx, cy, cw, ch) = *card;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(2),
+            ));
+            nodes.push(text_node(
+                &metric.label,
+                cx + ADMIN_CARD_INSET,
+                cy + ADMIN_CARD_INSET,
+                18.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            let amount = admin_amount_text(metric.used, metric.total, metric.show_dollar_sign);
+            nodes.push(text_node(
+                &amount,
+                cx + ADMIN_CARD_INSET,
+                cy + ADMIN_CARD_INSET + 36.0,
+                24.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            if let Some(percent) = metric.percent {
+                let track_y = cy + ADMIN_CARD_INSET + 84.0;
+                nodes.push(SceneNode::Rect {
+                    x: cx + ADMIN_CARD_INSET,
+                    y: track_y,
+                    width: cw - ADMIN_CARD_INSET * 2.0,
+                    height: 4.0,
+                    color_rgba: COLOR_TRACK,
+                    z_index: z(3),
+                });
+                let fill = (cw - ADMIN_CARD_INSET * 2.0) * (percent / 100.0).clamp(0.0, 1.0);
+                nodes.push(SceneNode::Rect {
+                    x: cx + ADMIN_CARD_INSET,
+                    y: track_y,
+                    width: fill,
+                    height: 4.0,
+                    color_rgba: COLOR_PRIMARY,
+                    z_index: z(4),
+                });
+            }
+            if let Some(badge) = &metric.badge {
+                let badge_w = self.measure_width(badge) + 20.0;
+                nodes.push(rounded(
+                    cx + ADMIN_CARD_INSET,
+                    cy + ADMIN_CARD_INSET + 104.0,
+                    badge_w,
+                    20.0,
+                    10.0,
+                    COLOR_BUBBLE_USER,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(3),
+                ));
+                nodes.push(text_node(
+                    badge,
+                    cx + ADMIN_CARD_INSET + 10.0,
+                    cy + ADMIN_CARD_INSET + 108.0,
+                    12.0,
+                    COLOR_PRIMARY,
+                    z(4),
+                    None,
+                ));
+            }
+            if let Some(detail) = &metric.detail {
+                nodes.push(text_node(
+                    detail,
+                    cx + ADMIN_CARD_INSET,
+                    cy + ADMIN_CARD_INSET + 136.0,
+                    13.0,
+                    COLOR_MUTED,
+                    z(3),
+                    Some(cw - ADMIN_CARD_INSET * 2.0),
+                ));
+            }
+            if metric.show_contact_link {
+                nodes.push(text_node(
+                    "Contact Nomic",
+                    cx + ADMIN_CARD_INSET,
+                    cy + ADMIN_CARD_INSET + 156.0,
+                    13.0,
+                    COLOR_PRIMARY,
+                    z(3),
+                    None,
+                ));
+            }
+        }
+        // The active-users card.
+        let (gx, gy, gw, gh) = layout.chart_card;
+        nodes.push(rounded(
+            gx,
+            gy,
+            gw,
+            gh,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "Active users",
+            gx + ADMIN_CARD_INSET,
+            gy + ADMIN_CARD_INSET,
+            18.0,
+            COLOR_TEXT,
+            z(3),
+            None,
+        ));
+        nodes.push(text_node(
+            "?",
+            gx + ADMIN_CARD_INSET + 110.0,
+            gy + ADMIN_CARD_INSET + 2.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        if let Some((period, _, _, _)) = data
+            .users_totals
+            .filter(|(period, _, _, _)| period.is_some())
+        {
+            let period = period.expect("filtered to Some");
+            nodes.push(text_node(
+                &format!("{}", period as u64),
+                gx + ADMIN_CARD_INSET,
+                gy + ADMIN_CARD_INSET + 32.0,
+                24.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+        }
+        let (px, py, pw, ph) = layout.chart_plot;
+        let has_series = !layout.chart_points.is_empty();
+        if has_series {
+            // The y grid (React's gridY): one line per y tick.
+            for (_, _, ty) in &layout.chart_y_labels {
+                nodes.push(SceneNode::Rect {
+                    x: px + ADMIN_CHART_MARGIN_LEFT,
+                    y: ty + 6.0,
+                    width: pw - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z(3),
+                });
+            }
+            // The series: the point markers connected by dotted segments
+            // (the path-node interim).
+            for (index, (x, y)) in layout.chart_points.iter().enumerate() {
+                if index > 0 {
+                    let (lx, ly) = layout.chart_points[index - 1];
+                    let steps = ((x - lx).abs() / 8.0).ceil().max(1.0);
+                    for step in 1..steps as usize {
+                        let t = step as f64 / steps;
+                        nodes.push(SceneNode::Circle {
+                            cx: lx + (x - lx) * t,
+                            cy: ly + (y - ly) * t,
+                            radius: 1.5,
+                            fill_rgba: COLOR_PRIMARY,
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: z(4),
+                        });
+                    }
+                }
+                nodes.push(SceneNode::Circle {
+                    cx: *x,
+                    cy: *y,
+                    radius: 3.0,
+                    fill_rgba: COLOR_PRIMARY,
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: z(5),
+                });
+            }
+            for (label, x, y) in &layout.chart_x_labels {
+                nodes.push(text_node(label, *x, *y, 12.0, COLOR_MUTED, z(3), None));
+            }
+            for (label, x, y) in &layout.chart_y_labels {
+                nodes.push(text_node(label, *x, *y, 12.0, COLOR_MUTED, z(3), None));
+            }
+            // The footer: the window totals + the export intents' zones.
+            let footer_y = py + ph + 20.0;
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: footer_y,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z(3),
+            });
+            let windows = [
+                ("Last 24h", data.users_totals.and_then(|(_, a, _, _)| a)),
+                ("Last 7d", data.users_totals.and_then(|(_, _, b, _)| b)),
+                ("Last 30d", data.users_totals.and_then(|(_, _, _, c)| c)),
+            ];
+            for (slot, (label, value)) in windows.iter().enumerate() {
+                let wx = px + (slot as f64) * 120.0;
+                nodes.push(text_node(
+                    label,
+                    wx,
+                    footer_y + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    z(3),
+                    None,
+                ));
+                nodes.push(text_node(
+                    &value
+                        .map(|v| format!("{}", v as u64))
+                        .unwrap_or_else(|| "-".to_string()),
+                    wx,
+                    footer_y + 38.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z(3),
+                    None,
+                ));
+            }
+            nodes.push(rounded(
+                pw + px - 108.0,
+                footer_y + 16.0,
+                48.0,
+                28.0,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(3),
+            ));
+            nodes.push(text_node(
+                "CSV",
+                pw + px - 98.0,
+                footer_y + 23.0,
+                11.0,
+                COLOR_MUTED,
+                z(4),
+                None,
+            ));
+            nodes.push(rounded(
+                pw + px - 56.0,
+                footer_y + 16.0,
+                48.0,
+                28.0,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(3),
+            ));
+            nodes.push(text_node(
+                "JSON",
+                pw + px - 46.0,
+                footer_y + 23.0,
+                11.0,
+                COLOR_MUTED,
+                z(4),
+                None,
+            ));
+        } else {
+            // React's empty variant.
+            nodes.push(text_node(
+                "No activity data for this period",
+                px,
+                py + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(3),
+                None,
+            ));
+        }
+        let _ = gh;
+        nodes
+    }
+
+    /// The settings page's body: React's SecondaryNav rail (the five
+    /// tabs; the active one on the secondary fill), the active tab's
+    /// PageTitle, and the tab's content — the MeasuredSuspense
+    /// fallback's SettingsCardSkeleton (the while-streaming shape; the
+    /// tab contents are server components with no shell lane yet).
+    fn admin_settings_body(&self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        let active_tab = self
+            .admin_settings_tab
+            .clone()
+            .unwrap_or_else(|| "general".to_string());
+        for (tab, (tx, ty, tw, th)) in Self::admin_settings_tab_rects() {
+            let active = tab == active_tab;
+            if active {
+                nodes.push(rounded(
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    4.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(2),
+                ));
+            }
+            // The icon slot (the interim outlined-circle rule).
+            nodes.push(SceneNode::Circle {
+                cx: tx + 16.0,
+                cy: ty + th / 2.0,
+                radius: 7.0,
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            nodes.push(text_node(
+                admin_settings_tab_label(tab),
+                tx + 32.0,
+                ty + 6.0,
+                13.0,
+                if active { COLOR_TEXT } else { COLOR_MUTED },
+                z(3),
+                None,
+            ));
+        }
+        // The tab column: React's `lg:gap-10` puts the content 40px
+        // right of the 234px rail.
+        const TAB_X: f64 = 870.0;
+        let (title, description) = admin_settings_tab_header(&active_tab);
+        nodes.push(text_node(
+            title,
+            TAB_X,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            description,
+            TAB_X,
+            ADMIN_TITLE_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The tab's content: the SettingsCardSkeleton (the card frame,
+        // the header row, the separator, and the three sections).
+        let (cx, cy, cw, ch) = (870.0, 224.0, 966.0, 420.0);
+        nodes.push(rounded(
+            cx,
+            cy,
+            cw,
+            ch,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        // The header row: the icon + title, the description line, and
+        // the trailing control.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 24.0, 20.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 48.0, cy + 21.0, 128.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 53.0, 192.0, 16.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 164.0, cy + 24.0, 144.0, 36.0, z(3));
+        // The separator.
+        nodes.push(SceneNode::Rect {
+            x: cx,
+            y: cy + 93.0,
+            width: cw,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(3),
+        });
+        // Section 1: the label + the input row + the hint.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 117.0, 112.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 149.0, 500.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 528.0, cy + 149.0, 64.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 201.0, 256.0, 12.0, z(3));
+        // Section 2: the label + the two avatar rows.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 237.0, 160.0, 20.0, z(3));
+        for row in 0..2 {
+            let ry = cy + 269.0 + 44.0 * row as f64;
+            nodes.push(SceneNode::Circle {
+                cx: cx + 36.0,
+                cy: ry + 14.0,
+                radius: 14.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 2.0, 192.0, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 22.0, 96.0, 12.0, z(3));
+        }
+        // Section 3: the label + the tall block.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 353.0, 128.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 385.0, cw - 40.0, 20.0, z(3));
+        nodes
+    }
+
+    /// The skeleton block (React's Skeleton: the rounded-md muted fill
+    /// the while-streaming bodies render).
+    fn admin_skeleton_rect(nodes: &mut Vec<SceneNode>, x: f64, y: f64, w: f64, h: f64, z: i64) {
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+    }
+
+    /// The card frame (React's Card: the white surface with its border).
+    fn admin_body_card(nodes: &mut Vec<SceneNode>, x: f64, y: f64, w: f64, h: f64, z: i64) {
+        nodes.push(rounded(x, y, w, h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+    }
+
+    /// The PageTitle (React's text-2xl semibold h1 + the muted
+    /// description line).
+    fn admin_page_title(
+        nodes: &mut Vec<SceneNode>,
+        title: &str,
+        description: Option<&str>,
+        z: i64,
+    ) {
+        nodes.push(text_node(
+            title,
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+        if let Some(description) = description {
+            nodes.push(text_node(
+                description,
+                ADMIN_CONTENT_X,
+                ADMIN_TITLE_DESC_Y,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+        }
+    }
+
+    /// The PageHeader (React's text-lg medium h1 — the header-shell
+    /// pages' title row).
+    fn admin_page_header(nodes: &mut Vec<SceneNode>, title: &str, z: i64) {
+        nodes.push(text_node(
+            title,
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+    }
+
+    /// The members page's body (and budgets'): the MembersPageSkeleton —
+    /// the stats band and the rows card with its header, toolbar, and
+    /// the seven pending rows.
+    fn admin_members_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The stats band (rounded-xl border, the two label/value groups
+        // and the two pills).
+        let (bx, by, bw, bh) = (596.0, 224.0, 1240.0, 56.0);
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        for column in 0..2 {
+            let group_x = bx + 16.0 + 104.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 12.0, 80.0, 12.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 28.0, 48.0, 16.0, z(3));
+        }
+        Self::admin_skeleton_rect(&mut nodes, bx + 240.0, by + 18.0, 96.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, bx + 352.0, by + 18.0, 112.0, 20.0, z(3));
+        // The rows card (the header row, the toolbar pills, and the six
+        // pending rows' avatars over the header row).
+        let (cx, cy, cw, ch) = (596.0, 292.0, 1240.0, 404.0);
+        Self::admin_body_card(&mut nodes, cx, cy, cw, ch, z(2));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 16.0, 256.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 448.0, cy + 16.0, 256.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 184.0, cy + 16.0, 96.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 80.0, cy + 16.0, 64.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 68.0, cw - 32.0, 40.0, z(3));
+        for row in 0..6 {
+            let ry = cy + 124.0 + 48.0 * row as f64;
+            nodes.push(SceneNode::Circle {
+                cx: cx + 32.0,
+                cy: ry + 16.0,
+                radius: 16.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 4.0, 128.0, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 24.0, 192.0, 12.0, z(3));
+        }
+        nodes
+    }
+
+    /// The workflows-table skeleton (the Requests page's fallback and
+    /// the workflows page's table card): the header row, the three
+    /// filters, and the six pending rows. `y_offset` shifts the card
+    /// under a page's own header block (the workflows stats band).
+    fn admin_workflows_table_skeleton_body(y_offset: f64) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        let (cx, cy, cw, ch) = (596.0, 224.0 + y_offset, 1240.0, 444.0);
+        Self::admin_body_card(&mut nodes, cx, cy, cw, ch, z(2));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 16.0, 128.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 52.0, 256.0, 16.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 84.0, 192.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 224.0, cy + 84.0, 128.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 368.0, cy + 84.0, 160.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 140.0, cw - 32.0, 40.0, z(3));
+        for row in 0..5 {
+            Self::admin_skeleton_rect(
+                &mut nodes,
+                cx + 16.0,
+                cy + 188.0 + 48.0 * row as f64,
+                cw - 32.0,
+                48.0,
+                z(3),
+            );
+        }
+        nodes
+    }
+
+    /// The workflows page's body: the PageHeader + the stats band + the
+    /// table card (the two MeasuredSuspense fallbacks).
+    fn admin_workflows_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_header(&mut nodes, "Workflows", z(2));
+        // The stats band (the three label/value groups).
+        let (bx, by, bw, bh) = (596.0, 224.0, 1240.0, 52.0);
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        for column in 0..3 {
+            let group_x = bx + 16.0 + 128.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 12.0, 80.0, 12.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 28.0, 40.0, 16.0, z(3));
+        }
+        // The table card rides the shared skeleton, shifted under the band.
+        nodes.extend(Self::admin_workflows_table_skeleton_body(68.0));
+        nodes
+    }
+
+    /// The parsing page's body: the breadcrumb header (React's
+    /// PageHeader's leftContent: the muted Analytics link, the separator,
+    /// and the current page) + the usage-page skeleton body.
+    fn admin_parsing_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        nodes.push(text_node(
+            "Analytics",
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "/",
+            688.0,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Parsing",
+            704.0,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.extend(Self::admin_usage_skeleton_body());
+        nodes
+    }
+
+    /// The usage-page skeleton (the usage, forecast, and parsing pages'
+    /// fallback): the two summary cards, the chart card, and the table
+    /// card.
+    fn admin_usage_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The two summary cards (grid-cols-2 gap-4).
+        for (cx, header_w, body_w, second_h) in
+            [(596.0, 128.0, 160.0, true), (1224.0, 160.0, 128.0, false)]
+        {
+            Self::admin_body_card(&mut nodes, cx, 224.0, 612.0, 150.0, z(2));
+            Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 240.0, header_w, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 272.0, body_w, 32.0, z(3));
+            if second_h {
+                Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 316.0, 580.0, 8.0, z(3));
+                Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 336.0, 112.0, 16.0, z(3));
+            } else {
+                Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 316.0, 192.0, 16.0, z(3));
+            }
+        }
+        // The chart card: the title + the description, the right-hand
+        // controls, and the 300px plot block.
+        Self::admin_body_card(&mut nodes, 596.0, 390.0, 1240.0, 420.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 406.0, 112.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 438.0, 192.0, 16.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 1604.0, 406.0, 112.0, 32.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 1724.0, 406.0, 96.0, 32.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 470.0, 1208.0, 300.0, z(3));
+        // The table card: the title, the three pills, the search row,
+        // and the five pending rows.
+        Self::admin_body_card(&mut nodes, 596.0, 826.0, 1240.0, 364.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 842.0, 112.0, 24.0, z(3));
+        for pill in 0..3 {
+            Self::admin_skeleton_rect(
+                &mut nodes,
+                1628.0 + 64.0 * pill as f64,
+                842.0,
+                64.0,
+                28.0,
+                z(3),
+            );
+        }
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 886.0, 256.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 884.0, 886.0, 112.0, 36.0, z(3));
+        for row in 0..5 {
+            Self::admin_skeleton_rect(
+                &mut nodes,
+                612.0,
+                942.0 + 48.0 * row as f64,
+                1208.0,
+                40.0,
+                z(3),
+            );
+        }
+        nodes
+    }
+
+    /// The analytics page's body: the PageHeader + the filter bar + the
+    /// analytics chart card + the leaderboard card (the two
+    /// MeasuredSuspense fallbacks).
+    fn admin_analytics_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_header(&mut nodes, "Analytics", z(2));
+        // The filter bar (the date field, the segmented control, and the
+        // three right-hand icon slots).
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 144.0, 36.0, z(2));
+        nodes.push(rounded(
+            756.0,
+            224.0,
+            104.0,
+            36.0,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        for slot in 0..3 {
+            nodes.push(SceneNode::Circle {
+                cx: 1696.0 + 44.0 * slot as f64 + 18.0,
+                cy: 242.0,
+                radius: 14.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+        }
+        // The chart card: the title + the help slot, the total, the
+        // 280px plot, the legend, and the three summary stats.
+        Self::admin_body_card(&mut nodes, 596.0, 276.0, 1240.0, 520.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 292.0, 112.0, 24.0, z(3));
+        nodes.push(SceneNode::Circle {
+            cx: 740.0,
+            cy: 304.0,
+            radius: 10.0,
+            fill_rgba: COLOR_TRACK,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z(3),
+        });
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 332.0, 48.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 396.0, 1208.0, 280.0, z(3));
+        for (_slot, (lw, lx)) in [
+            (0, (48.0, 612.0)),
+            (1, (96.0, 668.0)),
+            (2, (64.0, 772.0)),
+            (3, (48.0, 844.0)),
+        ] {
+            Self::admin_skeleton_rect(&mut nodes, lx, 692.0, lw, 16.0, z(3));
+        }
+        for column in 0..3 {
+            let group_x = 612.0 + 408.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, group_x, 724.0, 64.0, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, group_x, 748.0, 40.0, 32.0, z(3));
+        }
+        // The leaderboard card: the title, the header row, and the eight
+        // pending rows' avatars.
+        Self::admin_body_card(&mut nodes, 596.0, 812.0, 1240.0, 480.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 828.0, 160.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 868.0, 1208.0, 40.0, z(3));
+        for row in 0..8 {
+            let ry = 924.0 + 52.0 * row as f64;
+            nodes.push(SceneNode::Circle {
+                cx: 628.0,
+                cy: ry + 16.0,
+                radius: 16.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+        }
+        nodes
+    }
+
+    /// The outcomes page's body (the gated sub-item): the
+    /// OutcomesPanelSkeleton — the header row, the four-stat card with
+    /// its 256px block, and the two lower cards.
+    fn admin_outcomes_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Outcomes",
+            Some(
+                "How your organization uses Nomic, how far along the AI maturity ladder people are, and who to help next.",
+            ),
+            z(2),
+        );
+        // The header row's two blocks.
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 192.0, 36.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 1244.0, 232.0, 224.0, 16.0, z(2));
+        // The stat card: the four columns, the divider, and the block.
+        Self::admin_body_card(&mut nodes, 596.0, 276.0, 1240.0, 400.0, z(2));
+        for column in 0..4 {
+            let col_x = 612.0 + 302.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, col_x, 292.0, 96.0, 12.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, col_x, 312.0, 64.0, 28.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, col_x, 348.0, 112.0, 12.0, z(3));
+        }
+        nodes.push(SceneNode::Rect {
+            x: 596.0,
+            y: 384.0,
+            width: 1240.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(3),
+        });
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 400.0, 1208.0, 256.0, z(3));
+        // The two lower cards (the 2:1 grid).
+        Self::admin_body_card(&mut nodes, 596.0, 692.0, 796.0, 288.0, z(2));
+        Self::admin_body_card(&mut nodes, 1416.0, 692.0, 420.0, 288.0, z(2));
+        nodes
+    }
+
+    /// The projects page's body: the PageTitle + the single table block
+    /// (the MeasuredSuspense fallback's Skeleton h-16 w-full).
+    fn admin_projects_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(&mut nodes, "Projects", None, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 1240.0, 64.0, z(2));
+        nodes
+    }
+
+    /// The implementation page's body: the PageTitle + the shell's
+    /// two-block fallback (the h-28 and h-72 Skeletons).
+    fn admin_implementation_fallback_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Overview",
+            Some(
+                "The shared plan for rolling Nomic out here: who owns what, when it is due, and what this instance already shows as done.",
+            ),
+            z(2),
+        );
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 1240.0, 112.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 352.0, 1240.0, 288.0, z(2));
+        nodes
+    }
+
+    /// The billing page's body: the PageTitle + the billing card
+    /// skeleton (the three intro lines and the two cards).
+    fn admin_billing_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(&mut nodes, "Billing", None, z(2));
+        for (slot, w) in [(0, 192.0), (1, 384.0), (2, 288.0)] {
+            Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0 + 24.0 * slot as f64, w, 16.0, z(2));
+        }
+        for card in 0..2 {
+            let cy = 304.0 + 400.0 * card as f64;
+            Self::admin_body_card(&mut nodes, 596.0, cy, 1240.0, 384.0, z(2));
+            Self::admin_skeleton_rect(&mut nodes, 612.0, cy + 16.0, 128.0, 24.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, 612.0, cy + 48.0, 192.0, 16.0, z(3));
+            for row in 0..6 {
+                Self::admin_skeleton_rect(
+                    &mut nodes,
+                    612.0,
+                    cy + 88.0 + 48.0 * row as f64,
+                    1208.0,
+                    40.0,
+                    z(3),
+                );
+            }
+        }
+        nodes
+    }
+
+    /// The audit-logs page's body: the PageTitle + the MeasuredSuspense
+    /// fallback's card (events=[], no filter options yet — the centered
+    /// empty message).
+    fn admin_audit_logs_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Audit logs",
+            Some("Recent user activity and system events."),
+            z(2),
+        );
+        Self::admin_body_card(&mut nodes, 596.0, 224.0, 1240.0, 120.0, z(2));
+        nodes.push(text_node(
+            "No audit events found",
+            1146.0,
+            276.0,
+            14.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes
+    }
+
+    /// The integrations page's body: the org's configured-integration
+    /// rows are server data with no shell lane — the zero-rows render's
+    /// centered empty text (React's own "No integrations available.").
+    fn admin_integrations_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        nodes.push(text_node(
+            "No integrations available.",
+            596.0,
+            272.0,
+            14.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes
+    }
+
+    /// The MCPs page's body: the h1 + the description, the search row
+    /// with the Add MCP control, and the organization section's dashed
+    /// empty state (React's zero-plugins render; the Nomic-managed
+    /// section stays out with zero plugins).
+    fn admin_mcp_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The page's own h1 (px-5 inset — no PageTitle component).
+        nodes.push(text_node(
+            "MCPs",
+            616.0,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Choose which MCPs members can find in the marketplace and which are installed for everyone.",
+            616.0,
+            ADMIN_TITLE_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The search row: the input (the placeholder text) + the primary
+        // Add MCP control.
+        nodes.push(rounded(
+            596.0,
+            204.0,
+            1128.0,
+            40.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "Search MCPs...",
+            620.0,
+            216.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes.push(rounded(
+            1732.0,
+            204.0,
+            104.0,
+            40.0,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "Add MCP",
+            1760.0,
+            216.0,
+            13.0,
+            COLOR_WHITE,
+            z(3),
+            None,
+        ));
+        // The organization section: the title, the description, and the
+        // dashed empty surface.
+        nodes.push(text_node(
+            "Organization MCPs",
+            596.0,
+            284.0,
+            18.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Added by admins in your organization.",
+            596.0,
+            312.0,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes.push(rounded(
+            596.0,
+            340.0,
+            1240.0,
+            56.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "No organization MCPs yet. Choose Add MCP to connect one for everyone.",
+            616.0,
+            360.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes
+    }
+
+    /// The developer page's body: the PageTitle + the zero-keys render —
+    /// the three status tabs (each carrying its zero count) and the
+    /// active tab's dashed empty card (React's real zero-keys render;
+    /// the keys list is server data with no shell lane).
+    fn admin_developer_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Developer",
+            Some(
+                "Every API key in your organization. Revoke any key that is no longer needed or may have leaked; its owner can create a new one from the Developer API.",
+            ),
+            z(2),
+        );
+        // The TabsList (the muted container; the Active trigger on the
+        // raised fill) with the three zero counts.
+        nodes.push(rounded(
+            596.0,
+            224.0,
+            306.0,
+            36.0,
+            8.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        for (slot, label) in [(0, "Active"), (1, "Expired"), (2, "Revoked")] {
+            let tx = 600.0 + 102.0 * slot as f64;
+            if slot == 0 {
+                nodes.push(rounded(
+                    tx,
+                    228.0,
+                    98.0,
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(3),
+                ));
+            }
+            nodes.push(text_node(
+                label,
+                tx + 12.0,
+                235.0,
+                13.0,
+                if slot == 0 { COLOR_TEXT } else { COLOR_MUTED },
+                z(4),
+                None,
+            ));
+            nodes.push(text_node(
+                "0",
+                tx + 62.0,
+                235.0,
+                12.0,
+                COLOR_MUTED,
+                z(4),
+                None,
+            ));
+        }
+        // The Active tab's dashed empty card (the dashed border's
+        // stand-in: the plain border; the key icon's interim circle).
+        nodes.push(rounded(
+            596.0,
+            276.0,
+            1240.0,
+            150.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: 1216.0,
+            cy: 316.0,
+            radius: 18.0,
+            fill_rgba: COLOR_TRACK,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z(3),
+        });
+        nodes.push(text_node(
+            "No active keys.",
+            1171.0,
+            380.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes
+    }
+
+    /// The admin surface's tap dispatch: the nav rows navigate their
+    /// pages (React's router.push to the page's URL), the settings
+    /// page's tab rail switches the ?tab= param, the banner's
+    /// Review/dismiss and the setup steps' expanders ride the overview
+    /// page's own blocks, and the analytics collapsible toggles.
+    fn dispatch_admin_tap(
+        &mut self,
+        x: f64,
+        y: f64,
+        _is_double: bool,
+        _modifiers: Option<TapModifiers>,
+    ) -> Option<TapOutcome> {
+        if !self.admin_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        let nav = self
+            .admin_nav
+            .clone()
+            .unwrap_or_else(|| "overview".to_string());
+        let layout = self.admin_layout();
+        // The nav rows route first (the band owns its column).
+        for row in &layout.nav_rows {
+            let (rx, ry, rw, rh) = row.rect;
+            if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                if row.caret && x >= ADMIN_NAV_RIGHT - 28.0 {
+                    // The collapsible's caret zone toggles the sub-items.
+                    self.admin_analytics_open = !self.admin_analytics_open;
+                    self.last_action = if self.admin_analytics_open {
+                        "admin-analytics-open".to_string()
+                    } else {
+                        "admin-analytics-close".to_string()
+                    };
+                    return Some(self.outcome(1));
+                }
+                // The row navigates its page (React's router.push); a
+                // fresh page URL carries no settings ?tab.
+                self.admin_settings_tab = None;
+                self.admin_nav = Some(row.slug.to_string());
+                self.last_action = format!("admin-nav:{}", row.slug);
+                return Some(self.outcome(1));
+            }
+        }
+        // The settings page's tab rail (the ?tab= param's rows).
+        if nav == "settings" {
+            for (tab, rect) in &layout.settings_tabs {
+                let (tx, ty, tw, th) = *rect;
+                if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                    self.admin_settings_tab = Some(tab.to_string());
+                    self.last_action = format!("admin-settings-tab:{tab}");
+                    return Some(self.outcome(1));
+                }
+            }
+            return None;
+        }
+        if nav != "overview" {
+            return None;
+        }
+        // The banner's zones (the overview page's own block).
+        if let Some((bx, by, bw, bh)) = layout.banner {
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                let (rx, ry, rw, rh) = ADMIN_BANNER_REVIEW;
+                if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                    self.admin_settings_tab = None;
+                    self.admin_nav = Some("action-requests".to_string());
+                    self.last_action = "admin-nav:action-requests".to_string();
+                    return Some(self.outcome(1));
+                }
+                let (dx, dy, dw, dh) = ADMIN_BANNER_DISMISS;
+                if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                    self.admin_banner_dismissed = true;
+                    self.last_action = "admin-banner-dismiss".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        // The setup steps' expanders (React's selectedId toggle).
+        for step in &layout.steps {
+            let (sx, sy, sw, sh) = step.row;
+            if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                if self.admin_selected_step.as_deref() == Some(step.id.as_str()) {
+                    self.admin_selected_step = None;
+                    self.last_action = "admin-setup-step-collapse".to_string();
+                } else {
+                    self.admin_selected_step = Some(step.id.clone());
+                    self.last_action = format!("admin-setup-step:{}", step.id);
+                    // React's panel buttons ride the expansion; the
+                    // actions' intents publish on their own zones.
+                }
+                return Some(self.outcome(1));
+            }
+            if let Some((px, py, pw, ph)) = step.panel {
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    // The panel's action buttons publish their intents
+                    // (React navigates; the destinations land with their
+                    // pages' slices); the Guide link publishes the step's
+                    // guide href (React's external link).
+                    let step_data = self
+                        .admin_data
+                        .as_ref()
+                        .and_then(|data| data.steps.iter().find(|s| s.id == step.id).cloned());
+                    if let Some(step_data) = step_data.as_ref() {
+                        for (intent, label) in &step_data.actions {
+                            let w = self.measure_width(label) + 32.0;
+                            if x >= px && x <= px + w {
+                                self.last_action = format!("admin-setup-intent:{intent}");
+                                return Some(self.outcome(1));
+                            }
+                        }
+                    }
+                    self.last_action = format!(
+                        "admin-guide-intent:{}",
+                        step_data
+                            .as_ref()
+                            .and_then(|data| data.guide_href.as_deref())
+                            .unwrap_or("")
+                    );
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        // The chart's export zones (the downloads ride a later lane; the
+        // intents publish today).
+        if !layout.chart_points.is_empty() {
+            let (px, py, pw, ph) = layout.chart_plot;
+            let footer_y = py + ph + 20.0;
+            if y >= footer_y && y <= footer_y + 48.0 {
+                if x >= pw + px - 108.0 && x <= pw + px - 60.0 {
+                    self.last_action = "admin-export-csv".to_string();
+                    return Some(self.outcome(1));
+                }
+                if x >= pw + px - 56.0 && x <= pw + px - 8.0 {
+                    self.last_action = "admin-export-json".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        None
+    }
+}
+
+const ADMIN_COLOR_WARNING: Rgba = Rgba(176, 128, 32, 255);
+
 // ── Global-search parity: the /search page's paint ──────────────────────────
 impl AppInteractions {
+    // ── Developer parity: the /dev screen's paint (React-derived; the v3
+    // snapshot carries no Developer-area frames) ─────────────────────────────
+
+    /// The /dev page's overlay paint (React's dev-tools-chrome.tsx +
+    /// dev/(tools)/page.tsx mapped onto the whole frame; z >= Z_OVERLAY +
+    /// DEV_Z_BASE). No Figma frames exist for the Developer area — the
+    /// chrome is React-derived. While no scan has landed the page paints
+    /// React's own loading shape (the layout's h-screen Skeleton). The
+    /// Phosphor card icons are not in the icon register — the interim
+    /// paints the titles without the glyphs (documented); the emoji/word
+    /// glyph slots paint React's own text.
+    fn dev_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + DEV_Z_BASE + offset;
+        let (width, height) = (self.spec.width, self.spec.height);
+        // React's body: bg-background (gray-50) full-bleed.
+        nodes.push(SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            color_rgba: DEV_BG,
+            z_index: z(1),
+        });
+        let Some(page) = self.dev_page.clone() else {
+            // React's layout Suspense fallback: one full-height Skeleton
+            // (bg-accent, rounded-md) — the whole page, chrome included.
+            nodes.push(rounded(
+                0.0,
+                0.0,
+                width,
+                height,
+                8.0,
+                DEV_SKELETON,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(2),
+            ));
+            return nodes;
+        };
+        let (content_x, content_w, pad) = self.dev_container();
+        let x = content_x + pad;
+        let w = content_w - 2.0 * pad;
+        let scroll = self.dev_scroll;
+        // ── the chrome header (DevToolsChrome) — the page's own content,
+        // scrolling under the fixed viewport like React's document ──
+        nodes.push(text_node_weighted(
+            "Development Tools",
+            x,
+            pad - scroll,
+            30.0,
+            COLOR_TEXT,
+            z(2),
+            Some(w),
+            700,
+        ));
+        nodes.push(text_node(
+            "Internal debugging and data exploration tools",
+            x,
+            pad + 36.0 + 8.0 - scroll,
+            16.0,
+            DEV_MUTED,
+            z(2),
+            Some(w),
+        ));
+        // The rail and the card grid: one shared layout computation feeds
+        // the paint and the tap dispatch alike (a painted target is
+        // exactly a tappable one).
+        let layout = self.dev_layout(page.sandbox);
+        for link in &layout.rail {
+            nodes.push(text_node(
+                link.label,
+                link.x,
+                link.y,
+                16.0,
+                COLOR_PRIMARY,
+                z(3),
+                None,
+            ));
+        }
+        let cards: Vec<&DevCard> = DEV_CARDS
+            .iter()
+            .filter(|card| !card.sandbox_only || page.sandbox)
+            .collect();
+        let cols: usize = if self.spec.name == "desktop" { 3 } else { 1 };
+        let card_gap = 24.0;
+        let card_w = (w - (cols as f64 - 1.0) * card_gap) / cols as f64;
+        let mut index = 0;
+        let mut row_y = layout.grid_y;
+        while index < cards.len() {
+            let row = &cards[index..(index + cols).min(cards.len())];
+            // Each row's cards stretch to the row's tallest (React's grid
+            // stretch); the content flows from each card's own top.
+            let row_h = row
+                .iter()
+                .map(|card| self.dev_card_height(card, card_w))
+                .fold(0.0_f64, f64::max);
+            for (col, card) in row.iter().enumerate() {
+                let card_x = x + col as f64 * (card_w + card_gap);
+                let frame = DevCardFrame {
+                    x: card_x,
+                    y: row_y,
+                    w: card_w,
+                    h: row_h,
+                    z: z(10),
+                };
+                self.dev_card_nodes(card, &frame, &mut nodes);
+            }
+            row_y += row_h + card_gap;
+            index += cols;
+        }
+        // ── the tail: Build Information, Development Tools, the variable cards ──
+        self.dev_tail_nodes(row_y, &mut nodes);
+        nodes
+    }
+
+    /// The landing's tail blocks (React's space-y-6 rhythm): the Build
+    /// Information card (the scanned build strings), the Development
+    /// Tools card (React's own static three-column copy), and the three
+    /// variable cards (their own SSR state — the loading skeleton; the
+    /// variables lane fills them in a follow-up slice).
+    fn dev_tail_nodes(&mut self, start_y: f64, nodes: &mut Vec<SceneNode>) {
+        let (content_x, content_w, _pad) = self.dev_container();
+        let x = content_x + _pad;
+        let w = content_w - 2.0 * _pad;
+        let z = Z_OVERLAY + DEV_Z_BASE + 10;
+        let page = self.dev_page.clone();
+        let mut y = start_y;
+
+        // ── the Build Information card ──
+        let build_h = self.dev_build_card_height(w);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            build_h,
+            20.0,
+            COLOR_WHITE,
+            DEV_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Build Information",
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        // The muted box (bg-muted = teal-600 @ 8% over the white card),
+        // rounded-lg, p-4.
+        let box_x = x + 20.0;
+        let box_y = y + 20.0 + 20.0 + 20.0 + 16.0;
+        let box_w = w - 40.0;
+        let box_h = build_h - (box_y - y) - 16.0 - 20.0 - 20.0;
+        nodes.push(rounded(
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            8.0,
+            Rgba(240, 245, 243, 255),
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(text_node_weighted(
+            "Environment Information",
+            box_x + 16.0,
+            box_y + 16.0,
+            16.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(box_w - 32.0),
+            500,
+        ));
+        let mut row_y = box_y + 16.0 + 24.0 + 8.0;
+        if let Some(page) = &page {
+            for (label, key) in DEV_BUILD_ROWS {
+                let value = dev_build_value(page, key).unwrap_or_default();
+                nodes.push(text_node_weighted(
+                    label,
+                    box_x + 16.0,
+                    row_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 2,
+                    None,
+                    700,
+                ));
+                let label_w = self.measure_width_at(label, 14.0);
+                if !value.is_empty() {
+                    nodes.push(text_node(
+                        &value,
+                        box_x + 16.0 + label_w + 4.0,
+                        row_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 2,
+                        Some(box_w - 32.0 - label_w - 4.0),
+                    ));
+                }
+                row_y += DEV_LINE_14 + 4.0;
+            }
+        }
+        y += build_h + 24.0;
+
+        // ── the Development Tools card ──
+        let tools_h = self.dev_tools_card_height(w);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            tools_h,
+            20.0,
+            COLOR_WHITE,
+            DEV_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Development Tools",
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        let cols = 3.0;
+        let col_gap = 16.0;
+        let col_w = (w - 40.0 - (cols - 1.0) * col_gap) / cols;
+        for (col, (heading, bullets)) in DEV_TOOLS_CARD_COLUMNS.iter().enumerate() {
+            let col_x = x + 20.0 + col as f64 * (col_w + col_gap);
+            let col_y = y + 20.0 + 20.0 + 20.0 + 20.0;
+            nodes.push(text_node_weighted(
+                heading,
+                col_x,
+                col_y,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(col_w),
+                500,
+            ));
+            let mut bullet_y = col_y + 24.0;
+            for bullet in *bullets {
+                nodes.push(text_node(
+                    &format!("• {bullet}"),
+                    col_x,
+                    bullet_y,
+                    14.0,
+                    DEV_MUTED,
+                    z + 1,
+                    Some(col_w),
+                ));
+                bullet_y += self.measure_lines(bullet, col_w) as f64 * DEV_LINE_14 + 4.0;
+            }
+        }
+        y += tools_h + 24.0;
+
+        // ── the three variable cards (their own SSR loading state) ──
+        for (title, description) in DEV_VARIABLE_CARDS {
+            let card_h = self.dev_variable_card_height(title, description, w);
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                card_h,
+                20.0,
+                COLOR_WHITE,
+                DEV_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                x + 20.0,
+                y + 22.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(w - 40.0),
+                500,
+            ));
+            nodes.push(text_node(
+                description,
+                x + 20.0,
+                y + 22.0 + 28.0 + 8.0,
+                14.0,
+                DEV_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+            // The Separator under the header.
+            let sep_y = y + 22.0 + 28.0 + 8.0 + 20.0 + 17.0;
+            nodes.push(SceneNode::Rect {
+                x: x + 20.0,
+                y: sep_y,
+                width: w - 40.0,
+                height: 1.0,
+                color_rgba: DEV_BORDER,
+                z_index: z + 1,
+            });
+            // React's own skeleton content: four skeleton variable items
+            // (the key bar, the description bar, the value field, the
+            // action pill), pulse-filled in the accent fill.
+            let content_y = sep_y + 20.0;
+            let inner_w = w - 40.0;
+            let mut item_y = content_y;
+            for _i in 0..4 {
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y,
+                    128.0,
+                    20.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y + 28.0,
+                    192.0,
+                    16.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y + 52.0,
+                    inner_w - 72.0,
+                    40.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0 + inner_w - 64.0,
+                    item_y + 54.0,
+                    64.0,
+                    36.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                item_y += 92.0 + 16.0;
+            }
+            y += card_h + 24.0;
+        }
+    }
+
+    /// The dev page's shared layout (the paint and the tap dispatch's
+    /// one computation): the rail's link rects, the grid's start, the
+    /// card buttons' rects, and the content's bottom edge (the scroll
+    /// clamp's input; the tail cards extend it as they land).
+    fn dev_layout(&mut self, sandbox: bool) -> DevLayout {
+        let (content_x, content_w, pad) = self.dev_container();
+        let x = content_x + pad;
+        let w = content_w - 2.0 * pad;
+        let rail_top = pad + 36.0 + 8.0 + 24.0 + 16.0;
+        let gap = 16.0;
+        let mut rail = Vec::new();
+        let mut lx = x;
+        let mut ly = rail_top;
+        let links: Vec<(&'static str, &'static str)> = if sandbox {
+            let mut links = vec![DEV_ANALYTICS_LINK];
+            links.extend_from_slice(DEV_RAIL_LINKS);
+            links
+        } else {
+            DEV_RAIL_LINKS.to_vec()
+        };
+        for (label, href) in links {
+            let lw = self.measure_width_at(label, 16.0);
+            if lx > x && lx + lw > x + w {
+                lx = x;
+                ly += 24.0 + gap;
+            }
+            rail.push(DevRailLink {
+                label,
+                href: href.to_string(),
+                x: lx,
+                y: ly,
+                w: lw,
+            });
+            lx += lw + gap;
+        }
+        let grid_y = ly + 24.0 + 24.0;
+        // The card grid's buttons, in render order; each button rides its
+        // card's stat row (the paint's own geometry).
+        let mut buttons = Vec::new();
+        let cards: Vec<&DevCard> = DEV_CARDS
+            .iter()
+            .filter(|card| !card.sandbox_only || sandbox)
+            .collect();
+        let cols: usize = if self.spec.name == "desktop" { 3 } else { 1 };
+        let card_gap = 24.0;
+        let card_w = (w - (cols as f64 - 1.0) * card_gap) / cols as f64;
+        let mut index = 0;
+        let mut row_y = grid_y;
+        while index < cards.len() {
+            let row = &cards[index..(index + cols).min(cards.len())];
+            let row_h = row
+                .iter()
+                .map(|card| self.dev_card_height(card, card_w))
+                .fold(0.0_f64, f64::max);
+            for (col, card) in row.iter().enumerate() {
+                let card_x = x + col as f64 * (card_w + card_gap);
+                let btn_w = self.measure_width_at(card.button, 14.0) + 24.0;
+                let desc_lines = self.measure_lines(card.description, card_w - 40.0) as f64;
+                let stat_y = row_y + 60.0 + desc_lines * DEV_LINE_14 + 16.0;
+                buttons.push(DevCardButton {
+                    href: card.href,
+                    x: card_x + card_w - 20.0 - btn_w,
+                    y: stat_y + 10.0,
+                    w: btn_w,
+                    h: 32.0,
+                });
+            }
+            row_y += row_h + card_gap;
+            index += cols;
+        }
+        // The tail blocks (space-y-6 rhythm): the Build Information
+        // card, the Development Tools card, and the three variable
+        // cards — their heights feed the content bottom (the scroll
+        // clamp's input), and the GitHub link rides the rail when the
+        // scanned SHA is commit-shaped (React's own /^[0-9a-f]{7}/
+        // rule).
+        let mut tail_y = row_y;
+        tail_y += self.dev_build_card_height(w) + card_gap;
+        tail_y += self.dev_tools_card_height(w) + card_gap;
+        for (title, description) in DEV_VARIABLE_CARDS {
+            tail_y += self.dev_variable_card_height(title, description, w) + card_gap;
+        }
+        let sha = self
+            .dev_page
+            .as_ref()
+            .and_then(|page| page.build.git_commit_sha.clone());
+        if let Some(sha) = sha {
+            if dev_sha_is_commit(&sha) {
+                // The link rides its SHA row (React renders it beside the
+                // code element): the build box's top + the heading + the
+                // SHA row's pitch, the x after the bold label + the SHA.
+                let build_y = row_y;
+                let box_x = x + 20.0 + 16.0;
+                let sha_row_y = build_y
+                    + 20.0
+                    + 20.0
+                    + 20.0
+                    + 16.0
+                    + 16.0
+                    + 24.0
+                    + 8.0
+                    + 2.0 * (DEV_LINE_14 + 4.0);
+                let label_w = self.measure_width_at("Git Commit SHA:", 14.0);
+                let sha_w = self.measure_width_at(&sha, 14.0);
+                let link_w = self.measure_width_at("(View on GitHub)", 14.0);
+                rail.push(DevRailLink {
+                    label: "(View on GitHub)",
+                    href: format!("{DEV_GITHUB_URL_PREFIX}{sha}"),
+                    x: box_x + label_w + 4.0 + sha_w + 8.0,
+                    y: sha_row_y,
+                    w: link_w,
+                });
+            }
+        }
+        // The scroll shift: the rects publish in the VISIBLE band (the
+        // tap dispatch hit-tests what the paint drew); the content
+        // bottom stays the true content height (the clamp's input).
+        let scroll = self.dev_scroll;
+        for link in rail.iter_mut() {
+            link.y -= scroll;
+        }
+        for button in buttons.iter_mut() {
+            button.y -= scroll;
+        }
+        DevLayout {
+            rail,
+            grid_y: grid_y - scroll,
+            buttons,
+            content_bottom: tail_y,
+        }
+    }
+
+    /// The Build Information card's height: the title row, the gap-5,
+    /// the muted Environment Information box (the heading, the four
+    /// label+value rows, the p-4 paddings), and the card's own paddings.
+    fn dev_build_card_height(&mut self, card_w: f64) -> f64 {
+        let inner = card_w - 2.0 * 20.0 - 2.0 * 16.0;
+        let mut rows = 0.0;
+        for (label, _key) in DEV_BUILD_ROWS {
+            let label_w = self.measure_width_at(label, 14.0);
+            let _ = label_w;
+            rows += DEV_LINE_14 + 4.0;
+        }
+        let _ = inner;
+        20.0 + 20.0 + 20.0 + 16.0 + 16.0 + 24.0 + 8.0 + rows + 16.0 + 16.0 + 20.0 + 20.0
+    }
+
+    /// The Development Tools card's height: the title row, the gap-5,
+    /// the three-column grid (the tallest column's heading + its four
+    /// bullets), and the paddings.
+    fn dev_tools_card_height(&mut self, card_w: f64) -> f64 {
+        let cols = 3.0;
+        let col_w = (card_w - 2.0 * 20.0 - 2.0 * 16.0 - (cols - 1.0) * 16.0) / cols;
+        let mut tallest = 0.0_f64;
+        for (_heading, bullets) in DEV_TOOLS_CARD_COLUMNS {
+            let mut h = 24.0; // the heading's line
+            for bullet in *bullets {
+                let _lines = self.measure_lines(bullet, col_w);
+                h += 4.0 + self.measure_lines(bullet, col_w) as f64 * DEV_LINE_14;
+            }
+            tallest = tallest.max(h);
+        }
+        20.0 + 20.0 + 20.0 + 20.0 + tallest + 20.0 + 20.0
+    }
+
+    /// One variable card's height: the 18px title + the description +
+    /// the separator + React's own skeleton content (four skeleton
+    /// variable items).
+    fn dev_variable_card_height(&mut self, _title: &str, description: &str, card_w: f64) -> f64 {
+        let _lines = self.measure_lines(description, card_w - 40.0);
+        20.0 + 28.0 + 8.0 + 20.0 + 17.0 + 20.0 + 416.0 + 20.0 + 20.0
+    }
+
+    /// React's `container mx-auto p-6` at this frame: (content_x,
+    /// content_width, padding). The container caps at Tailwind's 2xl
+    /// (1536px) centered in the 1920 frame; the 390 frame is full-width.
+    fn dev_container(&self) -> (f64, f64, f64) {
+        if self.spec.name == "desktop" {
+            (192.0, 1536.0, 24.0)
+        } else {
+            (0.0, 390.0, 24.0)
+        }
+    }
+
+    /// One card's content height: the header row (the 16px title, the
+    /// icon slot's 20px row), the gap-5, the wrapped description, the
+    /// mb-4, the stat row (the 32px count line + the 20px label line),
+    /// and the py-5 paddings.
+    fn dev_card_height(&mut self, card: &DevCard, card_w: f64) -> f64 {
+        let inner = card_w - 2.0 * 20.0;
+        let desc_lines = self.measure_lines(card.description, inner) as f64;
+        20.0 + 20.0 + 20.0 + desc_lines * DEV_LINE_14 + 16.0 + 52.0 + 20.0
+    }
+
+    /// One card's paint: the white rounded card (radius-card 20, the
+    /// #E1E1E1 border), the title (16px semibold; the icon slot's interim
+    /// is documented), the wrapped muted description, and the stat row —
+    /// the count (24px bold) + label (14px muted) at the left, React's
+    /// default Button (h-8 px-3, teal, white 14px label) at the right.
+    fn dev_card_nodes(&mut self, card: &DevCard, frame: &DevCardFrame, nodes: &mut Vec<SceneNode>) {
+        let (x, y, w, h, z) = (frame.x, frame.y, frame.w, frame.h, frame.z);
+        nodes.push(rounded(x, y, w, h, 20.0, COLOR_WHITE, DEV_BORDER, 1.0, z));
+        nodes.push(text_node_weighted(
+            card.title,
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        let desc_y = y + 20.0 + 20.0 + 20.0;
+        nodes.push(text_node(
+            card.description,
+            x + 20.0,
+            desc_y,
+            14.0,
+            DEV_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        let desc_lines = self.measure_lines(card.description, w - 40.0) as f64;
+        let stat_y = desc_y + desc_lines * DEV_LINE_14 + 16.0;
+        let slot = match card.count_key {
+            Some(key) => {
+                let value = self.dev_count_value(key);
+                match value {
+                    Some(number) => dev_count_text(number),
+                    None => String::new(),
+                }
+            }
+            None => card.slot.to_string(),
+        };
+        if !slot.is_empty() {
+            nodes.push(text_node_weighted(
+                &slot,
+                x + 20.0,
+                stat_y,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(w - 40.0),
+                700,
+            ));
+        }
+        nodes.push(text_node(
+            self.dev_stat_label(card),
+            x + 20.0,
+            stat_y + 32.0,
+            14.0,
+            DEV_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        // React's default Button (h-8 px-3, radius-md 8): the teal pill
+        // with the white 14px medium label, bottom-right of the stat row.
+        let btn_w = self.measure_width_at(card.button, 14.0) + 24.0;
+        let btn_h = 32.0;
+        let btn_x = x + w - 20.0 - btn_w;
+        let btn_y = stat_y + (52.0 - btn_h) / 2.0;
+        nodes.push(rounded(
+            btn_x,
+            btn_y,
+            btn_w,
+            btn_h,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            card.button,
+            btn_x + 12.0,
+            btn_y + 9.0,
+            14.0,
+            COLOR_WHITE,
+            z + 2,
+            Some(btn_w - 24.0),
+        ));
+    }
+
+    /// The card's stat label (React's own count-slot label; the glyph
+    /// slots carry their own labels).
+    fn dev_stat_label(&self, card: &DevCard) -> &'static str {
+        match card.count_key {
+            Some("folderCount") => "Folders",
+            Some("mcpConnectionCount") => "Enabled Connections",
+            Some("driveSyncCount") => "Active Syncs",
+            Some("indexFileRequestCount") => "Total Requests",
+            Some("permissionSetCount") => "Permission Sets",
+            Some("workflowCount") => "Workflows",
+            Some("artifactCount") => "Artifacts",
+            Some("tagCount") => "Tags",
+            Some("projectCount") => "Projects",
+            Some("integrationCount") => "Integrations",
+            Some("spendEventCount") => "Spend Events",
+            Some("poolCount") => "Pools",
+            // The glyph cards' own labels (React's stat rows).
+            None => match card.title {
+                "Operations Explorer" => "Recent Ops",
+                "PDF Load Test" => "Queue Scaling",
+                "Folder Syncs" => "Folder Syncs",
+                "Onboarding" => "Tour Steps",
+                "Announcements" => "Catalog",
+                "Platform Upsell" => "Upsell Modal",
+                "Sandbox Setup" => "Setup Modal",
+                "Free-plan Billing" => "Plan ladder",
+                "Self-serve Stripe" => "Billing",
+                "Self-serve Analytics" => "Growth & revenue",
+                _ => "",
+            },
+            _ => "",
+        }
+    }
+
+    /// The scanned count for one stats key; None publishes as an empty
+    /// slot (a visible gap — never a guessed zero).
+    fn dev_count_value(&self, key: &str) -> Option<f64> {
+        let page = self.dev_page.as_ref()?;
+        let counts = &page.counts;
+        match key {
+            "folderCount" => counts.folder_count,
+            "mcpConnectionCount" => counts.mcp_connection_count,
+            "driveSyncCount" => counts.drive_sync_count,
+            "indexFileRequestCount" => counts.index_file_request_count,
+            "permissionSetCount" => counts.permission_set_count,
+            "workflowCount" => counts.workflow_count,
+            "artifactCount" => counts.artifact_count,
+            "tagCount" => counts.tag_count,
+            "projectCount" => counts.project_count,
+            "integrationCount" => counts.integration_count,
+            "spendEventCount" => counts.spend_event_count,
+            "poolCount" => counts.pool_count,
+            _ => None,
+        }
+    }
+
+    /// The dev surface owns every tap while the page is open: the
+    /// shell's own navigation affordance stays reachable (React leaves
+    /// /dev by browser navigation, which the canvas shell does not
+    /// have) — the home-pill opens its destinations menu above the page
+    /// — and every other tap absorbs (the covered chrome must not
+    /// respond through the page).
+    fn dev_surface_tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        // The shell's own navigation affordance stays reachable (React
+        // leaves /dev by browser navigation, which the canvas shell does
+        // not have): the home-pill opens its destinations menu above the
+        // page.
+        if let Some(index) = self
+            .spec
+            .controls
+            .iter()
+            .position(|control| control.id == "home-pill")
+        {
+            let (cx, cy, cw, ch) = self.effective_rect(&self.spec.controls[index]);
+            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                self.menu = Some(index);
+                self.last_action = "menu-open:home-pill".to_string();
+                return self.outcome(1);
+            }
+        }
+        // The page's own affordances (React's Links): a rail link or a
+        // card's button publishes the tool intent (React navigates; the
+        // tool pages are follow-up slices).
+        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+        let layout = self.dev_layout(page_sandbox);
+        for button in &layout.buttons {
+            if x >= button.x
+                && x <= button.x + button.w
+                && y >= button.y
+                && y <= button.y + button.h
+            {
+                self.last_action = format!("dev-tool-intent:{}", button.href);
+                self.set_selection("dev-tool-intent".to_string(), Value::from(button.href));
+                return self.outcome(1);
+            }
+        }
+        for link in &layout.rail {
+            if x >= link.x && x <= link.x + link.w && y >= link.y && y <= link.y + 24.0 {
+                self.last_action = format!("dev-tool-intent:{}", link.href);
+                self.set_selection(
+                    "dev-tool-intent".to_string(),
+                    Value::from(link.href.clone()),
+                );
+                return self.outcome(1);
+            }
+        }
+        // The header's own link (React's Link href="/dev" — the landing's
+        // self-navigation).
+        let (content_x, _content_w, pad) = self.dev_container();
+        let title_top = pad - self.dev_scroll;
+        let title_w = self.measure_width_at("Development Tools", 30.0);
+        if x >= content_x + pad
+            && x <= content_x + pad + title_w
+            && y >= title_top
+            && y <= title_top + 36.0
+        {
+            self.last_action = "dev-tool-intent:/dev".to_string();
+            self.set_selection("dev-tool-intent".to_string(), Value::from("/dev"));
+            return self.outcome(1);
+        }
+        self.last_action = "dev-surface".to_string();
+        self.outcome(0)
+    }
+
     /// The /search results page's overlay paint (React's SearchPageInner
     /// chrome mapped onto the main column; z >= Z_OVERLAY + SEARCH_Z_BASE).
     /// No Figma frames exist for the page — the chrome is React-derived.
@@ -26415,7 +35703,7 @@ impl AppInteractions {
         nodes.push(text_node(
             "Search Results",
             SEARCH_CONTENT_LEFT,
-            SEARCH_RESULTS_TITLE_Y,
+            SEARCH_RESULTS_TITLE_Y + self.search_content_shift(),
             16.0,
             COLOR_TEXT,
             z(10),
@@ -26427,6 +35715,7 @@ impl AppInteractions {
             self.paint_search_filter_row(&mut nodes, z(20));
             if self.search_has_filters() {
                 let (cx, cy, cw, ch) = SEARCH_CLEAR_FILTERS;
+                let cy = cy + self.search_content_shift();
                 nodes.push(rounded(
                     cx,
                     cy,
@@ -26465,6 +35754,117 @@ impl AppInteractions {
         // ── the selection bar (React's FileSelectionBar overlay) ──
         if !self.search_selected.is_empty() {
             self.paint_search_selection_bar(&mut nodes, z(60));
+        }
+
+        // ── the persistent action-bar band (React's actionBar) ──
+        if !self.search_selected_nonempty_or_confirming() {
+            let (ax, ay, aw, ah) = SEARCH_BAND_ADD_FILES;
+            nodes.push(rounded(
+                ax,
+                ay,
+                aw,
+                ah,
+                8.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Add files",
+                ax + 20.0,
+                ay + 12.0,
+                13.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            nodes.push(text_node(
+                "▾",
+                ax + aw - 18.0,
+                ay + 12.0,
+                12.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            let (cx, cy, cw, ch) = SEARCH_BAND_CREATE;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Create folder",
+                cx + 16.0,
+                cy + 12.0,
+                13.0,
+                COLOR_TEXT,
+                z(16),
+                None,
+            ));
+            if self.personal_uploads_folder_id.is_some() {
+                let (sx, sy, sw, sh) = SEARCH_BAND_START;
+                nodes.push(rounded(
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(15),
+                ));
+                nodes.push(text_node(
+                    "Start session",
+                    sx + 14.0,
+                    sy + 12.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(16),
+                    None,
+                ));
+            }
+            if let Some(draft) = self.search_create_draft.clone() {
+                nodes.push(rounded(
+                    cx - 4.0,
+                    cy + 44.0,
+                    (cw + 80.0).max(200.0),
+                    32.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(17),
+                ));
+                nodes.push(text_node(
+                    &draft,
+                    cx + 4.0,
+                    cy + 52.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(18),
+                    Some(cw + 68.0),
+                ));
+                if self.search_bar_open || !draft.is_empty() {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: cx + 4.0 + advance,
+                        y: cy + 52.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: z(18),
+                    });
+                }
+            }
         }
 
         // ── the open row menu ──
@@ -26527,7 +35927,8 @@ impl AppInteractions {
                 .iter()
                 .position(|row| row.id == rename.file_id)
             {
-                let row_y = SEARCH_ROWS_TOP + index as f64 * SEARCH_ROW_PITCH;
+                let row_y =
+                    SEARCH_ROWS_TOP + self.search_content_shift() + index as f64 * SEARCH_ROW_PITCH;
                 let (ex, ey, ew, eh) = (
                     SEARCH_COL_NAME_X - 4.0,
                     row_y + 2.0,
@@ -26575,6 +35976,7 @@ impl AppInteractions {
         // The Type trigger (React's button: the icon, the label, the count
         // badge, the caret).
         let (tx, ty, tw, th) = SEARCH_TYPE_TRIGGER;
+        let ty = ty + self.search_content_shift();
         nodes.push(rounded(
             tx,
             ty,
@@ -26630,6 +36032,7 @@ impl AppInteractions {
         ));
         // The Status trigger.
         let (sx, sy, sw, sh) = SEARCH_STATUS_TRIGGER;
+        let sy = sy + self.search_content_shift();
         nodes.push(rounded(
             sx,
             sy,
@@ -26686,12 +36089,12 @@ impl AppInteractions {
 
     fn paint_search_table(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
         // The column headers (React's TableHead row, muted 13px).
-        let header_y = SEARCH_TABLE_HEADER_Y + 8.0;
+        let header_y = SEARCH_TABLE_HEADER_Y + self.search_content_shift() + 8.0;
         // The select-all checkbox: React's boolean | 'indeterminate' state.
         let select_all = self.search_select_all_state();
         nodes.push(rounded(
             SEARCH_COL_CHECKBOX_X,
-            SEARCH_TABLE_HEADER_Y + 12.0,
+            SEARCH_TABLE_HEADER_Y + self.search_content_shift() + 12.0,
             16.0,
             16.0,
             4.0,
@@ -26707,7 +36110,7 @@ impl AppInteractions {
         if select_all == "indeterminate" {
             nodes.push(SceneNode::Rect {
                 x: SEARCH_COL_CHECKBOX_X + 3.0,
-                y: SEARCH_TABLE_HEADER_Y + 19.0,
+                y: SEARCH_TABLE_HEADER_Y + self.search_content_shift() + 19.0,
                 width: 10.0,
                 height: 2.0,
                 color_rgba: COLOR_RING,
@@ -26736,9 +36139,10 @@ impl AppInteractions {
             .search_rows
             .iter()
             .enumerate()
-            .take(SEARCH_TABLE_CAPACITY)
+            .take(self.search_table_capacity())
         {
-            let row_y = SEARCH_ROWS_TOP + index as f64 * SEARCH_ROW_PITCH;
+            let row_y =
+                SEARCH_ROWS_TOP + self.search_content_shift() + index as f64 * SEARCH_ROW_PITCH;
             if self.search_selected.iter().any(|id| id == &row.id) {
                 nodes.push(rounded(
                     SEARCH_PAGE_X,
@@ -26869,7 +36273,8 @@ impl AppInteractions {
         // pulse-filled placeholders (the shell paints the muted fill).
         let skeleton_fill = Rgba(229, 229, 224, 255);
         for index in 0..SEARCH_SKELETON_ROW_COUNT {
-            let row_y = SEARCH_ROWS_TOP + index as f64 * SEARCH_ROW_PITCH;
+            let row_y =
+                SEARCH_ROWS_TOP + self.search_content_shift() + index as f64 * SEARCH_ROW_PITCH;
             nodes.push(rounded(
                 SEARCH_COL_CHECKBOX_X,
                 row_y + 14.0,
@@ -27009,7 +36414,9 @@ impl AppInteractions {
     fn paint_search_page_loader(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
         // React's FileListPageLoader: a border-t row under the list; the
         // spinner while the next page loads, an empty spacer otherwise.
-        let loader_y = SEARCH_ROWS_TOP + self.search_rows.len() as f64 * SEARCH_ROW_PITCH;
+        let loader_y = SEARCH_ROWS_TOP
+            + self.search_content_shift()
+            + self.search_rows.len() as f64 * SEARCH_ROW_PITCH;
         if loader_y >= 1076.0 {
             return;
         }
@@ -27117,6 +36524,41 @@ impl AppInteractions {
                 None,
             ));
         }
+        // Drive second pass: Move (React's bar's first action; hidden while
+        // no selected row allows the move) and Permissions (React's
+        // single-selection share action). The flat bar parks them beside
+        // the other labels; the executions carry React's exact rules.
+        let movable = self.search_selection_movable_ids();
+        if !movable.is_empty() {
+            nodes.push(text_node(
+                "Move",
+                bx + bw - 544.0,
+                by + 16.0,
+                13.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+        }
+        if count == 1 {
+            let single_manageable = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == self.search_selected[0])
+                .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                .unwrap_or(false);
+            if single_manageable {
+                nodes.push(text_node(
+                    "Permissions",
+                    bx + bw - 464.0,
+                    by + 16.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 2,
+                    None,
+                ));
+            }
+        }
         // Download (a single selected row only, React's singleSelected rule)
         // and Delete (every selected item must allow it).
         if single_download_target(&self.search_selected, &self.search_rows).is_some() {
@@ -27141,6 +36583,82 @@ impl AppInteractions {
                 None,
             ));
         }
+    }
+
+    /// The ⌘K palette's taps (React's DialogContent): the input row takes
+    /// the keyboard, a result row opens, an outside tap closes.
+    fn dispatch_palette_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = self
+            .file_palette
+            .as_ref()
+            .map(|palette| palette.rows.len().min(PALETTE_ROW_CAPACITY))
+            .unwrap_or(0);
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        let inside_card =
+            x >= card_x && x <= card_x + card_w && y >= card_y && y <= card_y + card_h;
+        if inside_card {
+            if y >= card_y && y <= card_y + PALETTE_INPUT_H {
+                self.search_bar_open = false;
+                self.last_action = "file-palette-focus".to_string();
+                return Some(self.outcome(1));
+            }
+            let list_top = card_y + PALETTE_INPUT_H + 12.0;
+            if y >= list_top && rows > 0 {
+                let index = ((y - list_top) / PALETTE_ROW_H).floor() as usize;
+                if let Some(action) = self.open_palette_hit(index) {
+                    self.last_action = action;
+                    return Some(self.outcome(1));
+                }
+                return Some(self.outcome(0));
+            }
+            return Some(self.outcome(1));
+        }
+        // Outside the card: the dialog closes (React's outside dismissal).
+        self.file_palette = None;
+        self.last_action = "file-palette-close".to_string();
+        Some(self.outcome(1))
+    }
+
+    /// The persistent action-bar band's taps (React's showUploadControls
+    /// actionBar): Add files (the shared upload trigger), Create folder
+    /// (the edit-card capture), Start session (the uploads root's create
+    /// intent; hidden until the id is adopted).
+    fn dispatch_search_band_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.search_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        if self.search_create_draft.is_some() {
+            // The capture swallows band taps while it is open (its commit
+            // runs on Enter; an outside tap cancels).
+            self.search_create_draft = None;
+            self.search_bar_open = false;
+            self.last_action = "search-create-cancel".to_string();
+            return Some(self.outcome(1));
+        }
+        if y >= SEARCH_BAND_ADD_FILES.1 && y <= SEARCH_BAND_ADD_FILES.1 + SEARCH_BAND_ADD_FILES.3 {
+            if x >= SEARCH_BAND_ADD_FILES.0
+                && x <= SEARCH_BAND_ADD_FILES.0 + SEARCH_BAND_ADD_FILES.2
+            {
+                self.last_action = "drive-header-upload".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_CREATE.0 && x <= SEARCH_BAND_CREATE.0 + SEARCH_BAND_CREATE.2 {
+                self.search_create_draft = Some(String::new());
+                self.search_bar_open = false;
+                self.last_action = "search-create-open".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_START.0
+                && x <= SEARCH_BAND_START.0 + SEARCH_BAND_START.2
+                && self.personal_uploads_folder_id.is_some()
+            {
+                let root = self.personal_uploads_folder_id.clone().unwrap_or_default();
+                self.last_action = format!("search-header-start-session:{root}");
+                return Some(self.outcome(1));
+            }
+        }
+        None
     }
 
     /// The selection bar's own taps (React's bar's controls): the clear X,
@@ -27193,6 +36711,39 @@ impl AppInteractions {
             self.last_action = format!("search-bar-start-session:{ids}");
             return Some(self.outcome(1));
         }
+        // Drive second pass: Move (React's allowed-items policy — the
+        // picker carries whichever selected rows allow the move) and
+        // Permissions (the single-selection share action).
+        if x >= bx + bw - 560.0 && x <= bx + bw - 496.0 {
+            let movable = self.search_selection_movable_ids();
+            if movable.is_empty() {
+                return Some(self.outcome(0));
+            }
+            self.search_bar_open = false;
+            self.open_move_picker_ids(movable);
+            return Some(self.outcome(1));
+        }
+        if count == 1 && x >= bx + bw - 480.0 && x <= bx + bw - 416.0 {
+            let single_manageable = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == self.search_selected[0])
+                .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                .unwrap_or(false);
+            if !single_manageable {
+                return Some(self.outcome(0));
+            }
+            let id = self.search_selected[0].clone();
+            let is_folder = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.kind == "directory")
+                .unwrap_or(false);
+            self.search_bar_open = false;
+            self.open_share_panel(id, is_folder);
+            return Some(self.outcome(1));
+        }
         // Download (a single selected row only).
         if count == 1 {
             if let Some(id) = single_download_target(&self.search_selected, &self.search_rows) {
@@ -27222,6 +36773,24 @@ impl AppInteractions {
                     .map(|row| row.manageable(&self.personal_uploads_folder_id))
                     .unwrap_or(false)
             })
+    }
+
+    /// React's selection Move's allowed-items policy: whichever selected
+    /// rows allow the move (the manage capability) ride the picker; the
+    /// storage-blocked ones stay behind (React's describeSkipped note has
+    /// no shell surface — the picker simply carries the movable subset).
+    fn search_selection_movable_ids(&self) -> Vec<String> {
+        self.search_selected
+            .iter()
+            .filter(|id| {
+                self.search_rows
+                    .iter()
+                    .find(|row| row.id.as_str() == id.as_str())
+                    .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
     }
 
     fn paint_search_row_menu(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
@@ -27461,6 +37030,62 @@ struct PdfRequest {
     file_id: String,
     seq: u64,
 }
+
+// ── CAD viewers parity: the drawing pane's data layer ───────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId). The shell cannot run
+// the mlightcad embed (the React viewer's own canvas), so the pane paints
+// the drawing's OWN embedded preview image, parsed from the raw source
+// bytes the React viewer's source lane serves. The phase enum is React's
+// DwgFreeViewer load state; "loading" until a source adopt lands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CadPhase {
+    Loading,
+    Ready,
+    Unavailable,
+    Error,
+}
+
+impl CadPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            CadPhase::Loading => "loading",
+            CadPhase::Ready => "ready",
+            CadPhase::Unavailable => "unavailable",
+            CadPhase::Error => "error",
+        }
+    }
+}
+
+/// One decoded preview raster bound to the open drawing: the asset-table
+/// entry and the decoded dimensions (the paint aspect-fits with them).
+#[derive(Clone, PartialEq)]
+struct CadPreview {
+    asset_id: String,
+    width: f64,
+    height: f64,
+}
+
+/// The open CAD drawing — the file the Drive surface named (fileId), the
+/// version the source lane keyed on, and the load phase. `open` is the
+/// data-driven surface state (the tag-detail pattern: the producer decides
+/// what to view; the data decides when the surface appears).
+#[derive(Clone)]
+struct CadDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    open: bool,
+    phase: CadPhase,
+    can_save: Option<bool>,
+    preview: Option<CadPreview>,
+}
+
+/// The pending drawing request (the pdfRequest seq pattern).
+struct CadRequest {
+    file_id: String,
+    seq: u64,
+}
 /// The server's `capabilities.download` kinds (drive-next
 /// downloadCapabilitySchema): `allowed` = the stored original's bytes,
 /// `connect` = the viewer must connect the owning source first (offered
@@ -27511,6 +37136,14 @@ struct DriveRow {
     /// Whether any badge operation FAILED (React's
     /// `statuses.includes('FAILED')` — the relaunch gate).
     indexing_failed: bool,
+    /// The row's owner (`source.ownerId` in the raw payload) — the
+    /// Create-project-from-files gate's ownership clause (React's
+    /// willMoveIntoProject).
+    owner_id: Option<String>,
+    /// The row's session binding (`sessionId` on the search hits; the
+    /// directory pages carry none) — the selection bar's session-files
+    /// clause.
+    session_id: Option<String>,
 }
 /// One breadcrumb — the ancestor trail the folder page carries.
 #[derive(Clone)]
@@ -27554,6 +37187,8 @@ struct ParsedDriveRow {
     source_url: Option<String>,
     status: Option<DriveStatus>,
     indexing_failed: bool,
+    owner_id: Option<String>,
+    session_id: Option<String>,
 }
 /// The drive-next mime taxonomy's shell-side mirror
 /// (packages/operations/src/mime.ts) — only the classifications the Drive
@@ -27928,6 +37563,22 @@ fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
                     .and_then(Value::as_str)
                     .filter(|url| !url.trim().is_empty())
                     .map(str::to_string),
+                // The create-project gate's inputs (React's
+                // willMoveIntoProject's owner clause and the selection
+                // bar's session clause): the raw payload's ownerId rides
+                // the source block, the sessionId the row itself (the
+                // search route's enrichment).
+                owner_id: row
+                    .get("source")
+                    .and_then(|source| source.get("ownerId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
+                session_id: row
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
                 indexing_failed,
             })
         })
@@ -28195,6 +37846,8 @@ struct ProjectRow {
     /// The integration slug (null = a native Nomic project).
     integration: Option<String>,
     member_count: usize,
+    /// The created timestamp (the Created-on filter's match source).
+    created_at: Option<String>,
 }
 fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String> {
     let value: Value =
@@ -28228,6 +37881,11 @@ fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String>
                 .and_then(Value::as_str)
                 .filter(|u| !u.trim().is_empty())
                 .map(str::to_string);
+            let created_at = row
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .filter(|c| !c.trim().is_empty())
+                .map(str::to_string);
             let integration = row
                 .get("integration")
                 .and_then(Value::as_str)
@@ -28244,6 +37902,7 @@ fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String>
                 description,
                 project_number,
                 updated_at,
+                created_at,
                 integration,
                 member_count,
             })
@@ -28258,6 +37917,7 @@ struct ParsedProjectRow {
     description: Option<String>,
     project_number: Option<String>,
     updated_at: Option<String>,
+    created_at: Option<String>,
     integration: Option<String>,
     member_count: usize,
 }
@@ -29033,37 +38693,177 @@ const PARSE_YAML_H: f64 = 128.0;
 // case-insensitively; the matched rows are the table's visible ones.
 
 impl AppInteractions {
+    /// Projects second pass: set the Project type filter (React's select:
+    /// 'all' clears; the 'nomic' sentinel matches the null-integration
+    /// rows; otherwise the integration slug matches exactly).
+    pub fn apply_projects_filter_type(&mut self, value: String) {
+        let trimmed = value.trim().to_string();
+        self.projects_filter_type = if trimmed.is_empty() || trimmed == "all" {
+            None
+        } else {
+            Some(trimmed.clone())
+        };
+        self.last_action = format!("projects-filter-type:{}", trimmed);
+    }
+
+    /// Projects second pass: set the Created-on filter (the ISO date
+    /// prefix; empty clears).
+    pub fn apply_projects_filter_created_on(&mut self, value: String) {
+        let trimmed = value.trim().to_string();
+        self.projects_filter_created_on = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.clone())
+        };
+        self.last_action = format!("projects-filter-created:{}", trimmed);
+    }
+
+    /// Projects second pass: clear both filters (React's Clear filters
+    /// button).
+    pub fn clear_projects_filters(&mut self) {
+        self.projects_filter_type = None;
+        self.projects_filter_created_on = None;
+        self.last_action = "projects-filters-clear".to_string();
+    }
+
+    /// Whether any filter is active (the trigger's dot + the Clear
+    /// button's existence).
+    fn projects_has_active_filters(&self) -> bool {
+        self.projects_filter_type.is_some() || self.projects_filter_created_on.is_some()
+    }
+
+    /// The drawer's Project type options (React's derivation, in its
+    /// order): the all sentinel first, then each distinct integration the
+    /// scanned rows carry (the slug — the served title map is not in the
+    /// scan), with the 'nomic' sentinel when a null-integration row
+    /// exists.
+    fn project_type_options(&self) -> Vec<(String, String)> {
+        let mut options: Vec<(String, String)> =
+            vec![("all".to_string(), "All project types".to_string())];
+        let mut nomic = false;
+        for row in &self.projects {
+            match &row.integration {
+                Some(slug) => {
+                    if !options.iter().any(|(value, _)| value == slug) {
+                        options.push((slug.clone(), slug.clone()));
+                    }
+                }
+                None => nomic = true,
+            }
+        }
+        if nomic {
+            options.push(("nomic".to_string(), "Nomic".to_string()));
+        }
+        options
+    }
+
+    /// The open type-options card's row under a point (the card sits
+    /// under the select row; the row pitch is the app's menu row).
+    fn projects_type_option_at(&self, x: f64, y: f64) -> Option<usize> {
+        let (sx, sy, sw, _sh) = PROJECTS_TYPE_SELECT;
+        let card_y = sy + 36.0 + 4.0;
+        let count = self.project_type_options().len();
+        let height = count as f64 * MENU_ROW_HEIGHT + 8.0;
+        if x < sx || x > sx + sw || y < card_y || y > card_y + height {
+            return None;
+        }
+        let index = ((y - card_y - 4.0) / MENU_ROW_HEIGHT).floor() as usize;
+        if index < count {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
     /// The projects rows the search leaves visible, in scanned order (an
     /// empty query is every row).
     fn visible_projects(&self) -> Vec<&ProjectRow> {
-        let query = self.projects_search.to_lowercase();
-        if query.is_empty() {
-            return self.projects.iter().collect();
-        }
-        self.projects
-            .iter()
-            .filter(|p| {
-                p.name.to_lowercase().contains(&query)
-                    || p.project_number
-                        .as_deref()
-                        .map(|n| n.to_lowercase().contains(&query))
-                        .unwrap_or(false)
-            })
+        self.ordered_projects()
+            .into_iter()
+            .filter(|p| self.projects_row_matches(p))
             .collect()
     }
 
-    /// One row's search visibility (the published flag's source).
+    /// Projects second pass: sort the scanned rows pinned-first — React's
+    /// comparator (pinned first, newest-updated first WITHIN the pinned
+    /// group, the unpinned rows keeping their scanned order). Stable sort,
+    /// so the unpinned group never reorders.
+    fn ordered_projects(&self) -> Vec<&ProjectRow> {
+        let pinned = &self.pinned_project_ids;
+        let mut ordered: Vec<&ProjectRow> = self.projects.iter().collect();
+        ordered.sort_by(|a, b| {
+            let a_pinned = pinned.contains(&a.id);
+            let b_pinned = pinned.contains(&b.id);
+            if a_pinned != b_pinned {
+                return if a_pinned {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
+            }
+            if !a_pinned {
+                return std::cmp::Ordering::Equal;
+            }
+            let a_ms = a
+                .updated_at
+                .as_deref()
+                .and_then(iso8601_to_epoch_ms)
+                .unwrap_or(0.0);
+            let b_ms = b
+                .updated_at
+                .as_deref()
+                .and_then(iso8601_to_epoch_ms)
+                .unwrap_or(0.0);
+            b_ms.partial_cmp(&a_ms).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        ordered
+    }
+
+    /// One row's visibility (the published flag's source): the search
+    /// query (React matches the name OR the project number,
+    /// case-insensitively), the Project type filter (the 'nomic' sentinel
+    /// matches the null-integration rows), and the Created-on filter (the
+    /// createdAt's ISO date prefix) — React's three-part predicate.
     fn project_is_visible(&self, row: &ProjectRow) -> bool {
+        self.projects_row_matches(row)
+    }
+
+    fn projects_row_matches(&self, row: &ProjectRow) -> bool {
         let query = self.projects_search.to_lowercase();
-        if query.is_empty() {
-            return true;
-        }
-        row.name.to_lowercase().contains(&query)
+        let matches_search = query.is_empty()
+            || row.name.to_lowercase().contains(&query)
             || row
                 .project_number
                 .as_deref()
                 .map(|n| n.to_lowercase().contains(&query))
-                .unwrap_or(false)
+                .unwrap_or(false);
+        if !matches_search {
+            return false;
+        }
+        if let Some(filter) = &self.projects_filter_type {
+            let matches_type = match filter.as_str() {
+                "nomic" => row.integration.is_none(),
+                slug => row.integration.as_deref() == Some(slug),
+            };
+            if !matches_type {
+                return false;
+            }
+        }
+        if let Some(created_on) = &self.projects_filter_created_on {
+            let matches_date = row
+                .created_at
+                .as_deref()
+                .map(|at| {
+                    at.get(..10)
+                        .map(|d| d == created_on.as_str())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if !matches_date {
+                return false;
+            }
+        }
+        true
     }
 }
 const COLOR_TRACK: Rgba = Rgba(238, 238, 233, 255);
@@ -29117,6 +38917,18 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-question",
     "icon-user-minus",
 ];
+// Projects second pass: the filters drawer's React-derived geometry (no
+// Figma frame exists for the projects surface — the standing rule derives
+// from React and says so). The trigger sits beside the search input (the
+// toolbar's 8px gap); the drawer anchors below it, right-aligned to the
+// trigger (React's align=end, w-[360px]); the rows ride the drawer's 16px
+// padding and React's vertical rhythm.
+const PROJECTS_FILTER_TRIGGER: (f64, f64, f64, f64) = (672.0, 64.0, 104.0, 36.0);
+const PROJECTS_FILTER_DRAWER: (f64, f64, f64, f64) = (416.0, 108.0, 360.0, 252.0);
+const PROJECTS_TYPE_SELECT: (f64, f64, f64, f64) = (432.0, 198.0, 328.0, 36.0);
+const PROJECTS_DATE_INPUT: (f64, f64, f64, f64) = (432.0, 272.0, 328.0, 36.0);
+const PROJECTS_CLEAR_BUTTON: (f64, f64, f64, f64) = (666.0, 324.0, 94.0, 32.0);
+
 // Workflows parity: the browse table's layout constants (React's
 // /workflows page mapped onto the desktop frame's main column,
 // x 276..1896; no Figma frames exist for the page, so the geometry is
@@ -29132,11 +38944,13 @@ const WORKFLOWS_SEARCH_RECT: (f64, f64, f64, f64) = (276.0, 112.0, 448.0, 36.0);
 #[derive(Clone, Copy, PartialEq)]
 enum WorkflowsVisibility {
     Private,
+    Nomic,
 }
 impl WorkflowsVisibility {
     fn as_str(self) -> &'static str {
         match self {
             Self::Private => "private",
+            Self::Nomic => "nomic",
         }
     }
 
@@ -29145,7 +38959,11 @@ impl WorkflowsVisibility {
     /// with the gallery slice, the Organization chip with the org
     /// context).
     fn chips() -> &'static [(&'static str, Option<Self>)] {
-        &[("All", None), ("Private", Some(Self::Private))]
+        &[
+            ("All", None),
+            ("Private", Some(Self::Private)),
+            ("Nomic", Some(Self::Nomic)),
+        ]
     }
 }
 /// One tab chip's layout: (label, visibility, x, y, width, height).
@@ -29166,6 +38984,7 @@ fn workflows_section_copy(visibility: Option<WorkflowsVisibility>) -> (&'static 
             "Private workflows",
             "Workflows only you and invited collaborators can see and run.",
         ),
+        Some(WorkflowsVisibility::Nomic) => ("", ""),
         _ => (
             "All workflows",
             "Private and organization workflows you can see and run.",
@@ -29208,9 +39027,122 @@ struct ParsedWorkflow {
     last_activity_at: Option<String>,
     project_id: Option<String>,
 }
-/// The stored workflows row (the paint layer derives the display
-/// stamp — the relative last-activity label — without touching the
-/// parser).
+// ── Developer parity: the /dev landing's scanned state ──────────────────────
+/// The fields the React landing renders (dev/(tools)/page.tsx): the
+/// sandbox gate, the twelve count-backed cards' counts, and the build
+/// info strings. A field the scan could not read structurally stays None
+/// (the shell paints a visible gap — never a guessed zero; a real zero
+/// publishes zero).
+#[derive(Clone)]
+struct DevPageData {
+    sandbox: bool,
+    counts: DevCounts,
+    build: DevBuildInfo,
+}
+
+#[derive(Clone)]
+struct DevCounts {
+    folder_count: Option<f64>,
+    mcp_connection_count: Option<f64>,
+    drive_sync_count: Option<f64>,
+    index_file_request_count: Option<f64>,
+    permission_set_count: Option<f64>,
+    workflow_count: Option<f64>,
+    artifact_count: Option<f64>,
+    tag_count: Option<f64>,
+    project_count: Option<f64>,
+    integration_count: Option<f64>,
+    spend_event_count: Option<f64>,
+    pool_count: Option<f64>,
+}
+
+#[derive(Clone)]
+struct DevBuildInfo {
+    namespace: Option<String>,
+    build_source: Option<String>,
+    git_commit_sha: Option<String>,
+    environment: Option<String>,
+}
+
+/// Parse the bridge's getDevPageData() output. The envelope must be an
+/// object (the extractor's contract); unknown keys ignore (React may add
+/// stats), a count that is neither a number nor a numeric string reads
+/// None, a build field that is not a string reads None.
+fn parse_dev_page_data(page_json: &str) -> Result<DevPageData, String> {
+    let value: Value =
+        serde_json::from_str(page_json).map_err(|err| format!("malformed dev page: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "malformed dev page: not an object".to_string())?;
+    let mut counts = DevCounts {
+        folder_count: None,
+        mcp_connection_count: None,
+        drive_sync_count: None,
+        index_file_request_count: None,
+        permission_set_count: None,
+        workflow_count: None,
+        artifact_count: None,
+        tag_count: None,
+        project_count: None,
+        integration_count: None,
+        spend_event_count: None,
+        pool_count: None,
+    };
+    if let Some(counts_value) = object.get("counts") {
+        if let Some(counts_object) = counts_value.as_object() {
+            let read = |key: &str| -> Option<f64> {
+                match counts_object.get(key) {
+                    Some(Value::Number(number)) => number.as_f64(),
+                    Some(Value::String(text)) => text.parse::<f64>().ok(),
+                    _ => None,
+                }
+            };
+            counts.folder_count = read("folderCount");
+            counts.mcp_connection_count = read("mcpConnectionCount");
+            counts.drive_sync_count = read("driveSyncCount");
+            counts.index_file_request_count = read("indexFileRequestCount");
+            counts.permission_set_count = read("permissionSetCount");
+            counts.workflow_count = read("workflowCount");
+            counts.artifact_count = read("artifactCount");
+            counts.tag_count = read("tagCount");
+            counts.project_count = read("projectCount");
+            counts.integration_count = read("integrationCount");
+            counts.spend_event_count = read("spendEventCount");
+            counts.pool_count = read("poolCount");
+        }
+    }
+    let build = match object.get("build") {
+        Some(build_value) => {
+            let read = |key: &str| -> Option<String> {
+                build_value
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            DevBuildInfo {
+                namespace: read("namespace"),
+                build_source: read("buildSource"),
+                git_commit_sha: read("gitCommitSha"),
+                environment: read("environment"),
+            }
+        }
+        None => DevBuildInfo {
+            namespace: None,
+            build_source: None,
+            git_commit_sha: None,
+            environment: None,
+        },
+    };
+    Ok(DevPageData {
+        sandbox: object
+            .get("sandbox")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        counts,
+        build,
+    })
+}
+
 #[derive(Clone)]
 struct WorkflowRow {
     id: String,
@@ -29239,6 +39171,178 @@ impl WorkflowRow {
         self.is_organization_wide || !self.placements.is_empty() || self.hidden_placement_count > 0
     }
 }
+/// Parse the scanned admin Overview page data (the invoker's
+/// extractAdminOverviewPageData shape): the setup steps, the usage
+/// metrics, the active-users chart block, the pending-requests banner
+/// count, and the nav gates. Tolerant per row (a malformed step or
+/// metric skips); the envelope itself must be an object.
+fn parse_admin_overview_data(json: &str) -> Result<AdminOverviewData, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid admin envelope: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "admin page data is not an object".to_string())?;
+    let mut data = AdminOverviewData::default();
+    if let Some(steps) = object.get("steps").and_then(Value::as_array) {
+        for step in steps {
+            let Some(id) = step.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let Some(title) = step.get("title").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if title.is_empty() {
+                continue;
+            }
+            data.steps.push(AdminSetupStep {
+                id: id.to_string(),
+                title: title.to_string(),
+                description: step
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                guide_href: step
+                    .get("guideHref")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                done: step
+                    .get("status")
+                    .and_then(|status| status.get("done"))
+                    .and_then(Value::as_bool),
+                summary: step
+                    .get("status")
+                    .and_then(|status| status.get("summary"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                actions: step
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .map(|actions| {
+                        actions
+                            .iter()
+                            .filter_map(|action| {
+                                // The button's display label: a link
+                                // action's own label; an integration
+                                // action derives React's "Set up
+                                // {title}" from the slug (the shell
+                                // carries no IntegrationConfigs table —
+                                // the title-case derivation is the
+                                // documented interim).
+                                let slug = action
+                                    .get("slug")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .unwrap_or("");
+                                let label = action
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty());
+                                let kind =
+                                    action.get("kind").and_then(Value::as_str).unwrap_or("link");
+                                let intent = if kind == "integration" {
+                                    slug.to_string()
+                                } else {
+                                    action
+                                        .get("href")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .unwrap_or("")
+                                        .to_string()
+                                };
+                                let display = match (label, slug.is_empty()) {
+                                    (Some(label), _) => label.to_string(),
+                                    (None, false) => {
+                                        let mut chars = slug.chars();
+                                        match chars.next() {
+                                            Some(first) => format!(
+                                                "Set up {}{}",
+                                                first.to_ascii_uppercase(),
+                                                chars.as_str()
+                                            ),
+                                            None => return None,
+                                        }
+                                    }
+                                    (None, true) => return None,
+                                };
+                                if intent.is_empty() {
+                                    return None;
+                                }
+                                Some((intent, display))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    if let Some(metrics) = object.get("metrics").and_then(Value::as_array) {
+        for metric in metrics {
+            let Some(label) = metric.get("label").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if label.is_empty() {
+                continue;
+            }
+            data.metrics.push(AdminUsageMetric {
+                label: label.to_string(),
+                used: metric.get("used").and_then(Value::as_f64).unwrap_or(0.0),
+                total: metric.get("total").and_then(Value::as_f64),
+                percent: metric.get("percent").and_then(Value::as_f64),
+                badge: metric
+                    .get("badge")
+                    .and_then(|badge| badge.get("label"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                detail: metric
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                show_dollar_sign: metric
+                    .get("showDollarSign")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                show_contact_link: metric
+                    .get("showContactLink")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+    }
+    if let Some(users) = object.get("users") {
+        if let Some(rows) = users.get("data").and_then(Value::as_array) {
+            data.users_data = rows
+                .iter()
+                .filter_map(|row| {
+                    let date = row.get("date").and_then(Value::as_str)?;
+                    let count = row.get("count").and_then(Value::as_f64)?;
+                    Some((date.trim().to_string(), count))
+                })
+                .collect();
+        }
+        if let Some(totals) = users.get("totals") {
+            data.users_totals = Some((
+                totals.get("period").and_then(Value::as_f64),
+                totals.get("last24h").and_then(Value::as_f64),
+                totals.get("last7d").and_then(Value::as_f64),
+                totals.get("last30d").and_then(Value::as_f64),
+            ));
+        }
+    }
+    data.banner_count = object.get("count").and_then(Value::as_u64);
+    if let Some(gates) = object.get("enabledGates").and_then(Value::as_array) {
+        data.enabled_gates = gates
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+    }
+    Ok(data)
+}
+
 /// Parse the scanned workflows-page array (a bare JSON array — the
 /// bridge already unwrapped the named `workflows` prop). Rows without
 /// an id or a name are skipped; a non-array envelope is rejected
@@ -29333,6 +39437,4255 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
         });
     }
     Ok(workflows)
+}
+// ── Settings parity: the /settings pages (LPM-14; React is the spec) ────────
+//
+// The personal settings surfaces: the secondary-nav rail (React's
+// settings-nav groups) plus each page's content in the main column. The
+// data rides the page scans the invoker serves (the drive-next LPM-14
+// suite): getNomicSettingsOverview / getNomicNotificationPreferences /
+// getNomicOnboardingSettings / getNomicMcpCatalog / getNomicIntegrationsPage
+// / getNomicUsagePage; the write lanes invoke setEmailPreference /
+// setGettingStartedEnabled / resetGettingStartedProgress. No Figma frame
+// inventory exists for these screens — the geometry is React-derived (the
+// /workflows and /search precedents), documented per screen below.
+
+/// The settings pages the shell carries (React's route family under
+/// /settings). The carried set is the pages whose data rides the page
+/// scans: General's identity rides the client auth provider (no scan),
+/// Nomic MCP the hosted-OAuth gate, Billing the sandbox branch — all
+/// follow-ups, and the rail lists the acting items only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SettingsPage {
+    Overview,
+    General,
+    Notifications,
+    Onboarding,
+    Integrations,
+    Mcps,
+    Usage,
+}
+
+impl SettingsPage {
+    pub(crate) fn slug(self) -> &'static str {
+        match self {
+            Self::Overview => "overview",
+            Self::General => "general",
+            Self::Notifications => "notifications",
+            Self::Onboarding => "onboarding",
+            Self::Integrations => "integrations",
+            Self::Mcps => "mcps",
+            Self::Usage => "usage",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::General => "General",
+            Self::Notifications => "Notifications",
+            Self::Onboarding => "Onboarding",
+            Self::Integrations => "Integrations",
+            Self::Mcps => "MCPs",
+            Self::Usage => "Usage",
+        }
+    }
+}
+
+/// The overview page's account card (the scanned props; the avatar image
+/// rides the icon lane — the interim paints the initial chip).
+#[derive(Clone, Debug, Default)]
+struct SettingsAccount {
+    name: Option<String>,
+    email: Option<String>,
+    account_label: Option<String>,
+    badge: Option<String>,
+}
+
+/// The raw allowance the scans pass through (the shapes describeAllowance
+/// words: memberCap / uncapped / selfServe). The cents fields carry the
+/// shape's own names — memberCap spends `spentCents` against `limitCents`,
+/// selfServe uses `usedCents` against `grantedCents` — unified here so the
+/// painter's one describe reads the right pair.
+#[derive(Clone, Debug)]
+struct SettingsAllowance {
+    kind: String,
+    used_cents: Option<f64>,
+    limit_cents: Option<f64>,
+    plan: Option<String>,
+    period: Option<String>,
+    on_demand_cents: Option<f64>,
+}
+
+/// The overview usage card (the scanned insights + the allowance).
+#[derive(Clone, Debug)]
+struct SettingsOverviewUsage {
+    total_usd: f64,
+    previous_total_usd: f64,
+    session_usd: f64,
+    days: u32,
+    daily: Vec<(String, f64)>,
+    sources: Vec<SettingsUsageSource>,
+    allowance: Option<SettingsAllowance>,
+}
+
+/// One top-spend source row (React's breakdowns.source slice).
+#[derive(Clone, Debug)]
+struct SettingsUsageSource {
+    label: Option<String>,
+    cost_usd: f64,
+}
+
+/// The overview page's six cards (the connections card's rows stay raw —
+/// the member policy's derivations ride the painter).
+#[derive(Clone, Debug)]
+struct SettingsOverview {
+    account: SettingsAccount,
+    usage: Option<SettingsOverviewUsage>,
+    getting_started: Option<(u32, u32)>,
+    notifications_card: Option<(u32, u32)>,
+    integrations: Option<Vec<(String, bool)>>,
+    mcp_plugins: Vec<Value>,
+}
+
+/// One notifications-page preference row (the scan's raw pass-through; the
+/// shell's bounds drop rows outside the schema's groups).
+#[derive(Clone, Debug, PartialEq)]
+struct SettingsNotificationPref {
+    group: String,
+    enabled: bool,
+}
+
+/// The General page's account identity row (the /api/docs-session lane the
+/// bridge feeds — React's ProfileCard rides the client auth context, whose
+/// shell equivalent is the greeting lane's own endpoint). Empty strings
+/// stay absent (React's fullName trim; a missing name promotes the email
+/// to the title line).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SettingsProfile {
+    name: Option<String>,
+    email: Option<String>,
+}
+
+/// The onboarding page's settings (the card's full shape).
+#[derive(Clone, Debug)]
+struct SettingsOnboarding {
+    enabled: bool,
+    is_complete: bool,
+    completed_count: u32,
+    total_tasks: u32,
+}
+
+/// The integrations page's branch: the org render's per-service rows or
+/// the sandbox upsell's marker.
+#[derive(Clone, Debug)]
+struct SettingsIntegrations {
+    sandbox: bool,
+    rows: Vec<(Option<String>, Vec<Value>)>,
+}
+
+/// The usage page's scanned window (the range shell's range plus the
+/// summary tiles' allowance/insights/sessionCount and the spend
+/// breakdowns the breakdown card renders).
+#[derive(Clone, Debug)]
+struct SettingsUsage {
+    preset: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    days: u32,
+    allowance: Option<SettingsAllowance>,
+    total_usd: f64,
+    previous_total_usd: f64,
+    session_usd: f64,
+    daily: Vec<(String, f64)>,
+    session_count: u32,
+    breakdowns: Vec<(String, Vec<SettingsUsageSource>)>,
+}
+
+/// React's fixed email groups (emailPreferenceGroupSchema.options) with
+/// the card's own copy (email-preferences-card.tsx GROUP_COPY).
+const SETTINGS_EMAIL_GROUPS: [(&str, &str, &str); 3] = [
+    (
+        "requestsToReview",
+        "Requests to review",
+        "Someone asks you to approve a spend limit, top-up, or access.",
+    ),
+    ("projects", "Projects", "You are added to a project."),
+    (
+        "workflows",
+        "Workflows",
+        "You are added to a workflow or become its owner.",
+    ),
+];
+
+/// The usage page's preset chips (React's USAGE_RANGE_PRESET_OPTIONS; the
+/// custom calendar range rides the date-picker lane — a follow-up).
+const SETTINGS_USAGE_PRESETS: [&str; 3] = ["7d", "30d", "90d"];
+
+/// The overlay z-band the settings pages paint in (Z_OVERLAY + 400..: the
+/// pages sit above the /search band like every later screen slice).
+const SETTINGS_Z_BASE: i64 = 400;
+
+/// The layout frame (React-derived, documented): the settings layout's
+/// `p-5` (20px) inside the main column, the rail's `lg:w-[234px]`
+/// (secondaryNavColumnClassName), the flex gap-6 (24px) between the rail
+/// and the content, the content's right inset mirroring the left pad.
+const SETTINGS_RAIL_X: f64 = 296.0;
+const SETTINGS_RAIL_W: f64 = 234.0;
+const SETTINGS_RAIL_Y: f64 = 116.0;
+const SETTINGS_CONTENT_X: f64 = 554.0;
+const SETTINGS_CONTENT_RIGHT: f64 = 1876.0;
+/// The rail's rows (secondaryNavItemClassName: h-7) and the group blocks
+/// (label text-xs, the group's gap-1, the groups' gap-4).
+const SETTINGS_NAV_ROW_H: f64 = 28.0;
+const SETTINGS_GROUP_LABEL_H: f64 = 16.0;
+const SETTINGS_GROUP_INNER_GAP: f64 = 4.0;
+const SETTINGS_GROUP_GAP: f64 = 16.0;
+/// The page's title block (PageTitle: title text-lg font-semibold, the
+/// description text-sm muted) and where the cards start (the space-y-6).
+const SETTINGS_TITLE_Y: f64 = 116.0;
+const SETTINGS_DESC_Y: f64 = 142.0;
+const SETTINGS_PAGE_TOP: f64 = 180.0;
+const SETTINGS_CARD_RADIUS: f64 = 12.0;
+const SETTINGS_CARD_PAD: f64 = 20.0;
+/// The overview grid (lg:grid-cols-2 gap-4: the 16px gap rides the right
+/// column's fixed start at 1223).
+const SETTINGS_COL_W: f64 = 653.0;
+const SETTINGS_OVERVIEW_COL_X: f64 = 1223.0;
+/// The painted switches (React's Switch: w-9 h-5, the knob the rest).
+const SETTINGS_SWITCH_W: f64 = 36.0;
+const SETTINGS_SWITCH_H: f64 = 20.0;
+/// The mcp rows' cap (the connections card's MAX_MCP_ROWS).
+const SETTINGS_MAX_MCP_ROWS: usize = 5;
+/// The sparkline's capacity (the 30d window; the scan's array caps here).
+const SETTINGS_SPARKLINE_CAP: usize = 62;
+
+/// The rail layout's shared shape (the group labels' y positions and each
+/// item's painted tap rect — one geometry for the paint and the dispatch).
+type SettingsNavLayout = (
+    Vec<(&'static str, f64)>,
+    Vec<(SettingsPage, f64, f64, f64, f64)>,
+);
+
+impl AppInteractions {
+    /// Open the settings area the way React mounts /settings: the Overview
+    /// page, a fresh view state (no confirmation open). Destinations
+    /// exclusive like every screen: entering leaves the other screens (the
+    /// React navigation rule in both directions).
+    fn enter_settings_screen(&mut self) {
+        if self.settings_screen {
+            return;
+        }
+        self.settings_screen = true;
+        // Misc parity: the destinations are exclusive both ways across
+        // the settings seam (React leaves the gate routes for /settings).
+        self.misc_screen = None;
+        self.settings_page = SettingsPage::Overview;
+        self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
+        self.focus = false;
+        self.caret_on = false;
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        // Onboarding parity: the hub is exclusive both ways across the
+        // settings seam (React leaves /onboarding for /settings).
+        self.leave_onboarding_screen();
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.selected_tag = None;
+        // The admin parity surface is exclusive both ways across the
+        // settings seam (React leaves /admin for /settings).
+        self.leave_admin_screen();
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.selected_project = None;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+    }
+
+    /// Leave the settings area (React's navigation away unmounts the
+    /// pages; the scans' data stays cached like the tags list — a return
+    /// shows the cached page and the bridge refetches on the open).
+    fn leave_settings_screen(&mut self) {
+        if !self.settings_screen {
+            return;
+        }
+        self.settings_screen = false;
+        self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
+    }
+
+    /// The rail's page switch (React's navigation to the route): a fresh
+    /// view state per page, the bridge refetches the page's scan on the
+    /// published change. A no-op on the open page.
+    fn select_settings_page(&mut self, page: SettingsPage) {
+        if !self.settings_screen || self.settings_page == page {
+            return;
+        }
+        self.settings_page = page;
+        self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
+        self.settings_usage_breakdown = None;
+        self.last_action = format!("settings-page:{}", page.slug());
+    }
+
+    /// Flip one email preference (React's Switch onCheckedChange with the
+    /// card's useOptimistic: the flip paints immediately, the one-shot
+    /// observable drives the action, the refetch's truth lands after).
+    /// Rows outside the schema's groups never toggle (the shell's bounds).
+    fn toggle_settings_notification(&mut self, group: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Notifications {
+            return false;
+        }
+        if !SETTINGS_EMAIL_GROUPS
+            .iter()
+            .any(|(known, _, _)| *known == group)
+        {
+            return false;
+        }
+        let Some(prefs) = self.settings_notifications.as_mut() else {
+            return false;
+        };
+        let Some(row) = prefs.iter_mut().find(|row| row.group == group) else {
+            return false;
+        };
+        row.enabled = !row.enabled;
+        let enabled = row.enabled;
+        self.settings_seq += 1;
+        self.settings_email_committed = Some((group.to_string(), enabled));
+        self.last_action = format!("settings-email:{group}:{enabled}");
+        true
+    }
+
+    /// The reset confirmation's open state (React's ConfirmationDialog).
+    fn set_settings_reset_confirm(&mut self, open: bool) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Onboarding {
+            return false;
+        }
+        if self.settings_reset_confirm == open {
+            return false;
+        }
+        self.settings_reset_confirm = open;
+        self.last_action = if open {
+            "settings-reset-open".to_string()
+        } else {
+            "settings-reset-cancel".to_string()
+        };
+        true
+    }
+
+    /// The confirmed reset (React's dialog's Reset): the one-shot
+    /// observable drives resetGettingStartedProgress; the refetch's
+    /// truth lands after (the optimistic zero paints when the adopt
+    /// consumes the observable).
+    fn commit_settings_onboarding_reset(&mut self) -> bool {
+        if !self.settings_screen
+            || self.settings_page != SettingsPage::Onboarding
+            || !self.settings_reset_confirm
+        {
+            return false;
+        }
+        self.settings_reset_confirm = false;
+        self.settings_seq += 1;
+        self.settings_onboarding_reset_committed = Some(self.settings_seq);
+        if let Some(onboarding) = self.settings_onboarding.as_mut() {
+            onboarding.completed_count = 0;
+        }
+        self.last_action = "settings-reset-commit".to_string();
+        true
+    }
+
+    /// The theme select's pick (React's Select onValueChange): the state
+    /// adopts, the menu closes, and the observable carries the value the
+    /// bridge's localStorage writer binds. The current value's pick closes
+    /// without a republish (React's Select only fires on a change).
+    fn pick_settings_theme(&mut self, value: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::General {
+            return false;
+        }
+        if !SETTINGS_THEME_OPTIONS.contains(&value) {
+            return false;
+        }
+        self.settings_theme_menu = false;
+        if self.settings_theme.as_deref() == Some(value) {
+            return true;
+        }
+        self.settings_theme = Some(value.to_string());
+        self.last_action = format!("settings-theme:{value}");
+        true
+    }
+
+    /// The guide sidebar's switch (React's Switch onCheckedChange): the
+    /// state flips and the observable carries it — the same localStorage
+    /// key the General page's switch binds (one setting, two rows).
+    fn toggle_settings_guide_sidebar(&mut self) -> bool {
+        if !self.settings_screen {
+            return false;
+        }
+        let shown = !self.settings_guide_sidebar.unwrap_or(true);
+        self.settings_guide_sidebar = Some(shown);
+        self.last_action = format!("settings-guide-sidebar:{shown}");
+        true
+    }
+
+    /// The usage page's preset chip (React's QuickSelectButtonGroup → the
+    /// URL's ?range=; the shell publishes the preset and the bridge
+    /// refetches the scan with it).
+    fn set_settings_usage_preset(&mut self, preset: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Usage {
+            return false;
+        }
+        if !SETTINGS_USAGE_PRESETS.contains(&preset) {
+            return false;
+        }
+        let current = self
+            .settings_usage
+            .as_ref()
+            .and_then(|usage| usage.preset.clone())
+            .unwrap_or_else(|| "30d".to_string());
+        if current == preset {
+            return false;
+        }
+        if let Some(usage) = self.settings_usage.as_mut() {
+            usage.preset = Some(preset.to_string());
+        }
+        self.last_action = format!("settings-usage-preset:{preset}");
+        true
+    }
+
+    /// The breakdown card's slice-family switch (React's local select).
+    fn select_settings_usage_breakdown(&mut self, key: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::Usage {
+            return false;
+        }
+        if !matches!(key, "source" | "workflow" | "project" | "model") {
+            return false;
+        }
+        let current = self
+            .settings_usage_breakdown
+            .clone()
+            .unwrap_or_else(|| "source".to_string());
+        if current == key {
+            return false;
+        }
+        self.settings_usage_breakdown = Some(key.to_string());
+        self.last_action = format!("settings-usage-breakdown:{key}");
+        true
+    }
+
+    /// The portable core behind `apply_settings_overview` (String errors),
+    /// the native tests' entry.
+    pub fn apply_settings_overview_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_overview_core(json)
+    }
+
+    fn apply_settings_overview_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings overview: {err}"))?;
+        let account_value = value
+            .get("account")
+            .ok_or_else(|| "settings overview: no account card".to_string())?;
+        let account = SettingsAccount {
+            name: string_prop(account_value, "name"),
+            email: string_prop(account_value, "email"),
+            account_label: string_prop(account_value, "accountLabel"),
+            badge: string_prop(account_value, "badge"),
+        };
+        let usage = value.get("usageCard").and_then(parse_settings_usage_card);
+        let getting_started = value.get("gettingStarted").and_then(|card| {
+            Some((
+                u32_prop(card, "completedCount")?,
+                u32_prop(card, "totalTasks")?,
+            ))
+        });
+        let notifications_card = value.get("notificationsCard").and_then(|card| {
+            Some((
+                u32_prop(card, "enabledCount")?,
+                u32_prop(card, "totalCount")?,
+            ))
+        });
+        let (integrations, mcp_plugins) = match value.get("connections") {
+            Some(connections) => {
+                let integrations = connections.get("integrations").and_then(|rows| {
+                    rows.as_array().map(|rows| {
+                        rows.iter()
+                            .filter_map(|row| {
+                                Some((
+                                    row.get("service")?.as_str()?.to_string(),
+                                    row.get("needsReauth").and_then(Value::as_bool)?,
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                });
+                let mcp_plugins = connections
+                    .get("mcpPlugins")
+                    .and_then(Value::as_array)
+                    .map(|rows| rows.to_vec())
+                    .unwrap_or_default();
+                (integrations, mcp_plugins)
+            }
+            None => (None, Vec::new()),
+        };
+        self.settings_overview = Some(SettingsOverview {
+            account,
+            usage,
+            getting_started,
+            notifications_card,
+            integrations,
+            mcp_plugins,
+        });
+        Ok(1)
+    }
+
+    pub fn apply_settings_notifications_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_notifications_core(json)
+    }
+
+    fn apply_settings_notifications_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings notifications: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "settings notifications: not a list".to_string())?;
+        let prefs: Vec<SettingsNotificationPref> = rows
+            .iter()
+            .filter_map(|row| {
+                Some(SettingsNotificationPref {
+                    group: row.get("group")?.as_str()?.to_string(),
+                    enabled: row.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
+            .collect();
+        let count = prefs.len() as u32;
+        self.settings_notifications = Some(prefs);
+        Ok(count)
+    }
+
+    pub fn apply_settings_onboarding_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_onboarding_core(json)
+    }
+
+    fn apply_settings_onboarding_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings onboarding: {err}"))?;
+        self.settings_onboarding = Some(SettingsOnboarding {
+            enabled: value
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            is_complete: value
+                .get("isComplete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            completed_count: u32_prop(&value, "completedCount").unwrap_or(0),
+            total_tasks: u32_prop(&value, "totalTasks").unwrap_or(0),
+        });
+        Ok(1)
+    }
+
+    pub fn apply_settings_mcp_catalog_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_mcp_catalog_core(json)
+    }
+
+    fn apply_settings_mcp_catalog_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings mcp: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "settings mcp: not a list".to_string())?
+            .to_vec();
+        let count = rows.len() as u32;
+        self.settings_mcp_plugins = Some(rows);
+        Ok(count)
+    }
+
+    pub fn apply_settings_integrations_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_integrations_core(json)
+    }
+
+    fn apply_settings_integrations_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings integrations: {err}"))?;
+        let sandbox = value.get("mode").and_then(Value::as_str) == Some("sandbox");
+        let rows = value
+            .get("integrations")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        (
+                            string_prop(row, "service"),
+                            row.get("userIntegrations")
+                                .and_then(Value::as_array)
+                                .map(|rows| rows.to_vec())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let count = rows.len() as u32;
+        self.settings_integrations = Some(SettingsIntegrations { sandbox, rows });
+        Ok(count)
+    }
+
+    pub fn apply_settings_usage_native(&mut self, json: &str) -> Result<u32, String> {
+        self.apply_settings_usage_core(json)
+    }
+
+    /// The portable core behind `set_settings_theme` (String errors),
+    /// the native tests' entry.
+    pub fn set_settings_theme_native(&mut self, theme: &str) -> Result<(), String> {
+        self.set_settings_theme_core(theme)
+    }
+
+    fn set_settings_theme_core(&mut self, theme: &str) -> Result<(), String> {
+        if !SETTINGS_THEME_OPTIONS.contains(&theme) {
+            return Err("settings theme: unknown value".to_string());
+        }
+        self.settings_theme = Some(theme.to_string());
+        Ok(())
+    }
+
+    fn apply_settings_usage_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(json).map_err(|err| format!("settings usage: {err}"))?;
+        let range = value
+            .get("range")
+            .ok_or_else(|| "settings usage: no range".to_string())?;
+        let insights_raw = value.get("insights");
+        let (total_usd, previous_total_usd, session_usd, daily) = match insights_raw {
+            Some(insights) => (
+                f64_prop(insights, "totalUsd").unwrap_or(0.0),
+                f64_prop(insights, "previousTotalUsd").unwrap_or(0.0),
+                f64_prop(insights, "sessionUsd").unwrap_or(0.0),
+                parse_daily_points(insights),
+            ),
+            None => (0.0, 0.0, 0.0, Vec::new()),
+        };
+        self.settings_usage = Some(SettingsUsage {
+            preset: string_prop(range, "preset"),
+            from: string_prop(range, "from"),
+            to: string_prop(range, "to"),
+            days: u32_prop(range, "days").unwrap_or(30),
+            allowance: value.get("allowance").and_then(parse_settings_allowance),
+            total_usd,
+            previous_total_usd,
+            session_usd,
+            daily,
+            session_count: u32_prop(&value, "sessionCount").unwrap_or(0),
+            breakdowns: ["source", "workflow", "project", "model"]
+                .iter()
+                .filter_map(|key| {
+                    let slices = insights_raw
+                        .and_then(|insights| insights.get("breakdowns"))?
+                        .get(*key)?
+                        .as_array()?
+                        .iter()
+                        .map(|row| SettingsUsageSource {
+                            label: string_prop(row, "label"),
+                            cost_usd: f64_prop(row, "costUsd").unwrap_or(0.0),
+                        })
+                        .collect::<Vec<_>>();
+                    Some(((*key).to_string(), slices))
+                })
+                .collect(),
+        });
+        Ok(1)
+    }
+}
+
+/// One string prop out of a scanned object (absent stays absent).
+fn string_prop(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn f64_prop(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(Value::as_f64)
+}
+
+fn u32_prop(value: &Value, key: &str) -> Option<u32> {
+    value
+        .get(key)
+        .and_then(Value::as_f64)
+        .map(|count| count.max(0.0) as u32)
+}
+
+/// The insights' daily points (the [{date, count}] rows, capped at the
+/// sparkline's window).
+fn parse_daily_points(insights: &Value) -> Vec<(String, f64)> {
+    insights
+        .get("daily")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    (
+                        string_prop(row, "date").unwrap_or_default(),
+                        f64_prop(row, "count").unwrap_or(0.0),
+                    )
+                })
+                .take(SETTINGS_SPARKLINE_CAP)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The scanned allowance's shape (the raw kinds; unknown kinds drop —
+/// describeAllowance's unhandled arm is a React panic, the shell's
+/// fail-soft drops the meter instead).
+fn parse_settings_allowance(value: &Value) -> Option<SettingsAllowance> {
+    let kind = value.get("kind")?.as_str()?.to_string();
+    if !matches!(kind.as_str(), "memberCap" | "uncapped" | "selfServe") {
+        return None;
+    }
+    Some(SettingsAllowance {
+        kind,
+        used_cents: f64_prop(value, "usedCents").or_else(|| f64_prop(value, "spentCents")),
+        limit_cents: f64_prop(value, "limitCents").or_else(|| f64_prop(value, "grantedCents")),
+        plan: string_prop(value, "plan"),
+        period: string_prop(value, "period"),
+        on_demand_cents: f64_prop(value, "onDemandCents"),
+    })
+}
+
+/// The overview's usageCard shape (a null/absent card stays absent — the
+/// page renders the card only when the insights exist).
+fn parse_settings_usage_card(value: &Value) -> Option<SettingsOverviewUsage> {
+    if !value.is_object() {
+        return None;
+    }
+    Some(SettingsOverviewUsage {
+        total_usd: f64_prop(value, "totalUsd").unwrap_or(0.0),
+        previous_total_usd: f64_prop(value, "previousTotalUsd").unwrap_or(0.0),
+        session_usd: f64_prop(value, "sessionUsd").unwrap_or(0.0),
+        days: u32_prop(value, "days").unwrap_or(30),
+        daily: parse_daily_points(value),
+        sources: value
+            .get("sources")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| SettingsUsageSource {
+                        label: string_prop(row, "label"),
+                        cost_usd: f64_prop(row, "costUsd").unwrap_or(0.0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        allowance: value.get("allowance").and_then(parse_settings_allowance),
+    })
+}
+
+impl AppInteractions {
+    /// The settings pages' published state (the ui_state's "settings"
+    /// key): the page, the rail's tap rects, the pages' scanned data, and
+    /// the write lanes' one-shot observables.
+    fn settings_state_json(&mut self) -> Value {
+        let nav = self
+            .settings_nav_layout()
+            .1
+            .iter()
+            .map(|(page, x, y, w, h)| {
+                json!({
+                    "slug": page.slug(),
+                    "label": page.label(),
+                    "x": x,
+                    "y": y,
+                    "width": w,
+                    "height": h,
+                })
+            })
+            .collect::<Vec<_>>();
+        let overview = self.settings_overview.as_ref().map(|overview| {
+            let mut card = json!({
+                "account": {
+                    "name": overview.account.name,
+                    "email": overview.account.email,
+                    "accountLabel": overview.account.account_label,
+                    "badge": overview.account.badge,
+                },
+                "gettingStarted": match overview.getting_started {
+                    Some((completed, total)) => json!({
+                        "completedCount": completed,
+                        "totalTasks": total,
+                    }),
+                    None => Value::Null,
+                },
+                "notificationsCard": match overview.notifications_card {
+                    Some((enabled, total)) => json!({
+                        "enabledCount": enabled,
+                        "totalCount": total,
+                    }),
+                    None => Value::Null,
+                },
+            });
+            if let Some(usage) = &overview.usage {
+                card["usageCard"] = json!({
+                    "totalUsd": usage.total_usd,
+                    "previousTotalUsd": usage.previous_total_usd,
+                    "sessionUsd": usage.session_usd,
+                    "days": usage.days,
+                    "daily": usage
+                        .daily
+                        .iter()
+                        .map(|(date, count)| json!({"date": date, "count": count}))
+                        .collect::<Vec<_>>(),
+                    "sources": usage
+                        .sources
+                        .iter()
+                        .map(|source| {
+                            json!({"label": source.label, "costUsd": source.cost_usd})
+                        })
+                        .collect::<Vec<_>>(),
+                    "allowance": settings_allowance_json(usage.allowance.as_ref()),
+                });
+            }
+            let mcps = settings_available_mcps(&overview.mcp_plugins);
+            let broken = overview
+                .integrations
+                .as_ref()
+                .map(|rows| rows.iter().filter(|(_, needs)| *needs).count())
+                .unwrap_or(0)
+                + mcps.iter().filter(|row| row.auth == "reconnect").count();
+            card["connections"] = json!({
+                "integrations": match &overview.integrations {
+                    Some(rows) => Value::from(
+                        rows.iter()
+                            .map(|(service, needs_reauth)| {
+                                json!({"service": service, "needsReauth": needs_reauth})
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    None => Value::Null,
+                },
+                "mcps": mcps
+                    .iter()
+                    .map(|row| {
+                        json!({
+                            "slug": row.slug,
+                            "name": row.name,
+                            "auth": row.auth,
+                            "needsConnection": row.needs_connection,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                "broken": broken,
+            });
+            card
+        });
+        json!({
+            "page": self.settings_page.slug(),
+            "nav": nav,
+            "overview": overview,
+            "notifications": self.settings_notifications.as_ref().map(|rows| {
+                rows.iter()
+                    .map(|row| json!({"group": row.group, "enabled": row.enabled}))
+                    .collect::<Vec<_>>()
+            }),
+            "onboarding": self.settings_onboarding.as_ref().map(|onboarding| {
+                json!({
+                    "enabled": onboarding.enabled,
+                    "isComplete": onboarding.is_complete,
+                    "completedCount": onboarding.completed_count,
+                    "totalTasks": onboarding.total_tasks,
+                })
+            }),
+            "resetConfirm": self.settings_reset_confirm,
+            "integrations": self.settings_integrations.as_ref().map(|page| {
+                json!({
+                    "mode": if page.sandbox { "sandbox" } else { "org" },
+                    "integrations": page
+                        .rows
+                        .iter()
+                        .map(|(service, rows)| {
+                            json!({"service": service, "userIntegrations": rows})
+                        })
+                        .collect::<Vec<_>>(),
+                })
+            }),
+            "mcpPlugins": self.settings_mcp_plugins.clone().unwrap_or_default(),
+            "usage": self.settings_usage.as_ref().map(|usage| {
+                json!({
+                    "preset": usage.preset,
+                    "from": usage.from,
+                    "to": usage.to,
+                    "days": usage.days,
+                    "allowance": settings_allowance_json(usage.allowance.as_ref()),
+                    "totalUsd": usage.total_usd,
+                    "previousTotalUsd": usage.previous_total_usd,
+                    "sessionUsd": usage.session_usd,
+                    "daily": usage
+                        .daily
+                        .iter()
+                        .map(|(date, count)| json!({"date": date, "count": count}))
+                        .collect::<Vec<_>>(),
+                    "sessionCount": usage.session_count,
+                })
+            }),
+            "emailCommitted": match &self.settings_email_committed {
+                Some((group, enabled)) => json!({"group": group, "enabled": enabled}),
+                None => Value::Null,
+            },
+            "onboardingResetCommitted": match self.settings_onboarding_reset_committed {
+                Some(seq) => json!({ "seq": seq }),
+                None => Value::Null,
+            },
+            "guideOpenCommitted": match self.settings_guide_open_committed {
+                Some(seq) => json!({ "seq": seq }),
+                None => Value::Null,
+            },
+            "profile": self.settings_profile.as_ref().map(|profile| {
+                json!({
+                    "name": profile.name,
+                    "email": profile.email,
+                })
+            }),
+            "theme": self
+                .settings_theme
+                .clone()
+                .unwrap_or_else(|| "system".to_string()),
+            "guideSidebar": self.settings_guide_sidebar.unwrap_or(true),
+            "themeMenu": self.settings_theme_menu,
+        })
+    }
+
+    /// The rail's layout (React's visibleGroups with the carried pages:
+    /// Account [Overview, Notifications, Onboarding], Connections
+    /// [Integrations, MCPs], and the lone Usage item — a lone item names
+    /// its group, React's own rule). One geometry both the paint and the
+    /// tap dispatch read, so the two can never drift: the group labels'
+    /// y positions and each item's painted tap rect.
+    fn settings_nav_layout(&self) -> SettingsNavLayout {
+        let groups: [(&str, &[SettingsPage]); 3] = [
+            (
+                "Account",
+                &[
+                    SettingsPage::Overview,
+                    SettingsPage::General,
+                    SettingsPage::Notifications,
+                    SettingsPage::Onboarding,
+                ],
+            ),
+            (
+                "Connections",
+                &[SettingsPage::Integrations, SettingsPage::Mcps],
+            ),
+            ("Usage", &[SettingsPage::Usage]),
+        ];
+        let mut labels = Vec::new();
+        let mut items = Vec::new();
+        let mut y = SETTINGS_RAIL_Y;
+        for (group, pages) in groups {
+            labels.push((group, y));
+            // The group label (text-xs) then the items (h-7, gap-px).
+            y += SETTINGS_GROUP_LABEL_H + SETTINGS_GROUP_INNER_GAP;
+            for (index, page) in pages.iter().enumerate() {
+                if index > 0 {
+                    y += 1.0;
+                }
+                items.push((
+                    *page,
+                    SETTINGS_RAIL_X,
+                    y,
+                    SETTINGS_RAIL_W,
+                    SETTINGS_NAV_ROW_H,
+                ));
+                y += SETTINGS_NAV_ROW_H;
+            }
+            y += SETTINGS_GROUP_GAP;
+        }
+        (labels, items)
+    }
+
+    /// The rail item under the point (the painted geometry's own rule).
+    fn settings_nav_page_at(&self, x: f64, y: f64) -> Option<SettingsPage> {
+        self.settings_nav_layout()
+            .1
+            .into_iter()
+            .find(|(_, ix, iy, iw, ih)| x >= *ix && x <= ix + iw && y >= *iy && y <= iy + ih)
+            .map(|(page, _, _, _, _)| page)
+    }
+
+    /// The settings pages' tap regions (the search dispatch's contract:
+    /// Some while the screen owns the main column — an affordance hit
+    /// dispatches, any other covered tap swallows; None lets the shell's
+    /// own controls keep working, React's sidebar persists).
+    fn dispatch_settings_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.settings_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        // The reset confirmation is a modal: its buttons route first, an
+        // outside tap closes it (the house dialogs' dismissal rule).
+        if self.settings_reset_confirm {
+            if let Some(label) = self.settings_confirm_button_at(x, y) {
+                if label == "Reset" {
+                    self.commit_settings_onboarding_reset();
+                } else {
+                    self.set_settings_reset_confirm(false);
+                }
+                return Some(self.outcome(1));
+            }
+            self.set_settings_reset_confirm(false);
+            return Some(self.outcome(1));
+        }
+        // The rail: the page switch (React's route navigation).
+        if let Some(page) = self.settings_nav_page_at(x, y) {
+            self.select_settings_page(page);
+            return Some(self.outcome(1));
+        }
+        // The page's own affordances (each returns whether it acted).
+        let acted = match self.settings_page {
+            SettingsPage::Overview => self.dispatch_overview_tap(x, y),
+            SettingsPage::General => self.dispatch_general_tap(x, y),
+            SettingsPage::Notifications => self.dispatch_notifications_tap(x, y),
+            SettingsPage::Onboarding => self.dispatch_onboarding_tap(x, y),
+            SettingsPage::Usage => self.dispatch_usage_tap(x, y),
+            // The integrations and MCPs pages paint rows and statuses;
+            // their connect/reconnect actions ride the integration OAuth
+            // flows (external URLs) — a follow-up lane.
+            SettingsPage::Integrations | SettingsPage::Mcps => false,
+        };
+        Some(self.outcome(u32::from(acted)))
+    }
+
+    /// The overview page's acting links (React's CardLinks): Details →
+    /// the usage page, Continue → the onboarding page, the notifications
+    /// card's Manage → the notifications page, the connections card's
+    /// Manage → the integrations page and Browse → the MCPs page, and
+    /// the account card's Preferences button → the General page
+    /// (React's /settings/general).
+    fn dispatch_overview_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if self.settings_overview.is_none() {
+            return false;
+        }
+        if hits(settings_overview_preferences_rect()) {
+            self.select_settings_page(SettingsPage::General);
+            return true;
+        }
+        if hits(settings_usage_details_rect()) {
+            self.select_settings_page(SettingsPage::Usage);
+            return true;
+        }
+        if self
+            .settings_overview
+            .as_ref()
+            .is_some_and(|overview| overview.getting_started.is_some())
+            && hits(settings_getting_started_link_rect())
+        {
+            self.select_settings_page(SettingsPage::Onboarding);
+            return true;
+        }
+        if self
+            .settings_overview
+            .as_ref()
+            .is_some_and(|overview| overview.notifications_card.is_some())
+            && hits(settings_notifications_card_link_rect(
+                self.settings_overview
+                    .as_ref()
+                    .is_some_and(|overview| overview.getting_started.is_some()),
+            ))
+        {
+            self.select_settings_page(SettingsPage::Notifications);
+            return true;
+        }
+        if hits(settings_connections_manage_rect()) {
+            self.select_settings_page(SettingsPage::Integrations);
+            return true;
+        }
+        if hits(settings_connections_browse_rect()) {
+            self.select_settings_page(SettingsPage::Mcps);
+            return true;
+        }
+        false
+    }
+
+    /// The General page's affordances (React's ProfileCard and
+    /// AppearanceCard): the theme select's trigger and menu, the guide
+    /// sidebar's switch, and the Log out ghost.
+    fn dispatch_general_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        // The open menu owns its area (the house menus' rule): an option
+        // pick routes, an outside tap closes (swallowed either way).
+        if self.settings_theme_menu {
+            if let Some(value) = settings_general_theme_option_at(x, y) {
+                return self.pick_settings_theme(value);
+            }
+            self.settings_theme_menu = false;
+            return true;
+        }
+        if hits(settings_general_theme_trigger_rect()) {
+            self.settings_theme_menu = true;
+            self.last_action = "settings-theme-menu-open".to_string();
+            return true;
+        }
+        if hits(settings_general_guide_switch_rect()) {
+            return self.toggle_settings_guide_sidebar();
+        }
+        if hits(settings_general_logout_rect()) {
+            // The bridge's signOut watcher consumes any action ending
+            // "Log out" (the hamburger menu's mapping is the same shape).
+            self.last_action = "settings-log-out:Log out".to_string();
+            return true;
+        }
+        false
+    }
+
+    /// The notifications page's switches (React's Switch rows; the flip
+    /// is optimistic and the observable carries it).
+    fn dispatch_notifications_tap(&mut self, x: f64, y: f64) -> bool {
+        let Some(index) = self.settings_notification_switch_at(x, y) else {
+            return false;
+        };
+        let Some(prefs) = self.settings_notifications.as_ref() else {
+            return false;
+        };
+        let group = prefs[index].group.clone();
+        self.toggle_settings_notification(&group)
+    }
+
+    /// The onboarding page's bottom row: the guide sidebar's switch (the
+    /// General page's same setting), the Open guide button (React's
+    /// handleOpenGuide publishes its one-shot; the bridge ensures the
+    /// guide is enabled and opens it), and the Reset progress ghost (the
+    /// confirm dialog opens from it; React disables it at zero progress —
+    /// the disabled button executes nothing).
+    fn dispatch_onboarding_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if hits(settings_onboarding_guide_switch_rect()) {
+            return self.toggle_settings_guide_sidebar();
+        }
+        if hits(settings_onboarding_open_guide_rect()) {
+            self.settings_seq += 1;
+            self.settings_guide_open_committed = Some(self.settings_seq);
+            self.last_action = "settings-open-guide-commit".to_string();
+            return true;
+        }
+        let enabled = self
+            .settings_onboarding
+            .as_ref()
+            .is_some_and(|onboarding| onboarding.completed_count > 0);
+        if !enabled {
+            return false;
+        }
+        let (rx, ry, rw, rh) = settings_onboarding_reset_rect();
+        if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+            return self.set_settings_reset_confirm(true);
+        }
+        false
+    }
+
+    /// The usage page's preset chips (React's QuickSelectButtonGroup) and
+    /// the breakdown card's slice-family chips.
+    fn dispatch_usage_tap(&mut self, x: f64, y: f64) -> bool {
+        if let Some(preset) = settings_usage_preset_at(x, y) {
+            return self.set_settings_usage_preset(preset);
+        }
+        if let Some(key) = settings_usage_breakdown_at(x, y) {
+            return self.select_settings_usage_breakdown(key);
+        }
+        false
+    }
+
+    /// The open notifications row's switch index under the point.
+    fn settings_notification_switch_at(&self, x: f64, y: f64) -> Option<usize> {
+        let prefs = self.settings_notifications.as_ref()?;
+        SETTINGS_EMAIL_GROUPS
+            .iter()
+            .enumerate()
+            .filter(|(index, (group, _, _))| {
+                prefs.iter().any(|row| &row.group == group)
+                    && settings_notification_switch_rect(*index).is_some()
+            })
+            .find(|(index, _)| {
+                let (sx, sy, sw, sh) = settings_notification_switch_rect(*index).unwrap();
+                x >= sx && x <= sx + sw && y >= sy && y <= sy + sh
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// The confirm dialog's button under the point.
+    fn settings_confirm_button_at(&self, x: f64, y: f64) -> Option<&'static str> {
+        let (cancel, reset) = settings_confirm_button_rects();
+        for (label, (bx, by, bw, bh)) in [("Cancel", cancel), ("Reset", reset)] {
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                return Some(label);
+            }
+        }
+        None
+    }
+}
+
+/// formatUsd (React's usage-format: the USD currency style, two decimals,
+/// grouped thousands).
+fn settings_format_usd(amount: f64) -> String {
+    let rounded = (amount * 100.0).round() / 100.0;
+    let whole = rounded.trunc().abs() as i64;
+    let cents = ((rounded.abs() - rounded.abs().trunc()) * 100.0).round() as i64;
+    let sign = if rounded < 0.0 { "-" } else { "" };
+    let grouped = {
+        let digits = whole.to_string();
+        let mut out = String::new();
+        for (index, ch) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+        out
+    };
+    format!("{sign}${grouped}.{cents:02}")
+}
+
+/// formatCents (the cents-shaped allowances render through the same USD
+/// style).
+fn settings_format_cents(cents: f64) -> String {
+    settings_format_usd(cents / 100.0)
+}
+
+/// The allowances' shared wording (describeAllowance): the label, the
+/// meter (None when the kind measures nothing), and the detail line.
+fn settings_describe_allowance(
+    allowance: &SettingsAllowance,
+) -> (String, Option<(f64, f64)>, String) {
+    match allowance.kind.as_str() {
+        "memberCap" => {
+            let (label, window) = match allowance.period.as_deref() {
+                Some("DAILY") => ("Daily spending limit", "today"),
+                Some("WEEKLY") => ("Weekly spending limit", "this week"),
+                Some("MONTHLY") => ("Monthly spending limit", "this month"),
+                _ => ("Spending limit", "in total"),
+            };
+            let meter = allowance
+                .used_cents
+                .zip(allowance.limit_cents)
+                .filter(|(_, limit)| *limit > 0.0);
+            let detail = match meter {
+                Some((used, limit)) => {
+                    format!("{:.0}% used {window}", (used / limit * 100.0).min(100.0))
+                }
+                None => format!("100% used {window}"),
+            };
+            (label.to_string(), meter, detail)
+        }
+        "uncapped" => (
+            "Spending limit".to_string(),
+            None,
+            "Your organization hasn't capped your usage.".to_string(),
+        ),
+        _ => {
+            // selfServe: the meter rides used/granted; the status line
+            // names the on-demand balance, a lapsed subscription, or the
+            // plan (sandboxPlanName).
+            let individual = matches!(
+                allowance.plan.as_deref(),
+                Some("individual") | Some("expired")
+            );
+            let label = if individual {
+                "Monthly included AI usage"
+            } else {
+                "Included AI usage"
+            };
+            let meter = allowance
+                .used_cents
+                .zip(allowance.limit_cents)
+                .filter(|(_, limit)| *limit > 0.0);
+            let status = if allowance.on_demand_cents.is_some() {
+                format!(
+                    "{} on-demand balance",
+                    settings_format_cents(allowance.on_demand_cents.unwrap_or(0.0))
+                )
+            } else if allowance.plan.as_deref() == Some("expired") {
+                "Subscription expired".to_string()
+            } else {
+                match allowance.plan.as_deref() {
+                    Some("individual") | Some("expired") => "Individual".to_string(),
+                    Some("paused") => "Paused".to_string(),
+                    _ => "Free plan".to_string(),
+                }
+            };
+            let detail = match meter {
+                Some((used, limit)) => {
+                    format!("{:.0}% used · {status}", (used / limit * 100.0).min(100.0))
+                }
+                None => format!("0% used · {status}"),
+            };
+            (label.to_string(), meter, detail)
+        }
+    }
+}
+
+/// SpendDelta's copy (the current window against the prior one).
+fn settings_spend_delta(current: f64, previous: f64, days: u32) -> String {
+    let window = if days == 1 {
+        "prior 1 day".to_string()
+    } else {
+        format!("prior {days} days")
+    };
+    if previous == 0.0 {
+        return if current == 0.0 {
+            "No spend in this period".to_string()
+        } else {
+            format!("No spend in the {window}")
+        };
+    }
+    let change = (current - previous) / previous;
+    let arrow = if change >= 0.0 { "↑" } else { "↓" };
+    format!(
+        "{arrow} {:.0}% {} than the {window}",
+        (change.abs() * 100.0),
+        if change >= 0.0 { "more" } else { "less" }
+    )
+}
+
+/// The overview card rows' derived MCP view (mcpAvailableServers: the
+/// installed plugins only, the member auth derived, problems first).
+struct SettingsMcpRow {
+    slug: String,
+    name: String,
+    auth: &'static str,
+    needs_connection: bool,
+}
+
+/// mcpInstalledForMember: on the member's list unless they opted out —
+/// added, or installed for everyone by default.
+fn settings_mcp_installed(plugin: &Value) -> bool {
+    if plugin
+        .get("optedOut")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    plugin
+        .get("added")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || plugin
+            .get("offering")
+            .and_then(|offering| offering.get("installMode"))
+            .and_then(Value::as_str)
+            == Some("default_on")
+}
+
+/// mcpMemberAuth: reconnect beats ready beats the not-signed-in kinds.
+fn settings_mcp_auth(plugin: &Value) -> &'static str {
+    if plugin
+        .get("needsReauth")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return "reconnect";
+    }
+    let connected = plugin
+        .get("connected")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let auth_kind = plugin
+        .get("authKind")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    if auth_kind == "none" || connected {
+        return "ready";
+    }
+    if auth_kind == "oauth" {
+        "signIn"
+    } else {
+        "credentials"
+    }
+}
+
+/// mcpAuthorizeLabel: the sign-in button's copy per auth kind.
+fn settings_mcp_authorize_label(auth: &str) -> &'static str {
+    match auth {
+        "signIn" => "Sign in",
+        "credentials" => "Connect",
+        _ => "Reconnect",
+    }
+}
+
+/// authRank (problems first: reconnect, then the not-signed-in kinds,
+/// then ready).
+fn settings_mcp_auth_rank(auth: &str) -> u8 {
+    match auth {
+        "reconnect" => 0,
+        "ready" => 2,
+        _ => 1,
+    }
+}
+
+fn settings_available_mcps(plugins: &[Value]) -> Vec<SettingsMcpRow> {
+    let mut rows: Vec<SettingsMcpRow> = plugins
+        .iter()
+        .filter(|plugin| settings_mcp_installed(plugin))
+        .filter_map(|plugin| {
+            Some(SettingsMcpRow {
+                slug: plugin.get("slug")?.as_str()?.to_string(),
+                name: plugin
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                auth: settings_mcp_auth(plugin),
+                needs_connection: !plugin
+                    .get("added")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        })
+        .collect();
+    rows.sort_by_key(|row| settings_mcp_auth_rank(row.auth));
+    rows
+}
+
+fn settings_allowance_json(allowance: Option<&SettingsAllowance>) -> Value {
+    match allowance {
+        Some(allowance) => json!({
+            "kind": allowance.kind,
+            "usedCents": allowance.used_cents,
+            "limitCents": allowance.limit_cents,
+            "plan": allowance.plan,
+            "period": allowance.period,
+        }),
+        None => Value::Null,
+    }
+}
+
+// ── Settings parity: the painted geometry (React-derived; one source for
+// the paint and the tap dispatch) ────────────────────────────────────────────
+
+/// The overview page's account card (the content row: the 48px avatar, the
+/// name + `email · label` lines, the badge pill at the right).
+const SETTINGS_ACCOUNT_CARD: (f64, f64, f64, f64) = (554.0, 180.0, 1322.0, 88.0);
+/// The overview grid's top (the space-y-6 after the account card) and its
+/// two columns (lg:grid-cols-2 at the 1322px content width; the gap-4's
+/// 16px rides the two columns' fixed starts).
+const SETTINGS_OVERVIEW_GRID_Y: f64 = 292.0;
+/// The usage card (header + the total block + the 48px sparkline + up to
+/// three source rows + the allowance summary behind the border-t).
+const SETTINGS_USAGE_CARD_H: f64 = 448.0;
+/// The compact cards' height (the icon chip + the two text lines).
+const SETTINGS_COMPACT_CARD_H: f64 = 88.0;
+/// The connections card's height (the header + both sections' rows).
+const SETTINGS_CONNECTIONS_CARD_H: f64 = 448.0;
+/// The connections card's content start (the header's two text lines) and
+/// the row pitch (ConnectionRow min-h-9).
+const SETTINGS_CONNECTIONS_CONTENT_Y: f64 = 392.0;
+const SETTINGS_CONNECTIONS_ROW_PITCH: f64 = 36.0;
+/// The notifications page's card (h3 "Email" + the three rows, py-4
+/// separated).
+const SETTINGS_NOTIF_CARD_Y: f64 = 212.0;
+const SETTINGS_NOTIF_ROW_PITCH: f64 = 76.0;
+const SETTINGS_NOTIF_ROW_COUNT: usize = 3;
+/// The onboarding page's card and its inner progress box.
+const SETTINGS_ONBOARDING_CARD_H: f64 = 276.0;
+const SETTINGS_ONBOARDING_BOX: (f64, f64, f64, f64) = (574.0, 252.0, 1282.0, 100.0);
+/// The reset confirmation's dialog (the house dialog band, centered).
+const SETTINGS_CONFIRM_BOX: (f64, f64, f64, f64) = (750.0, 456.0, 420.0, 168.0);
+/// The usage page's summary tiles (lg:grid-cols-3 gap-3) and the two
+/// report cards below (lg:grid-cols-5: the chart 3 cols, the breakdown 2).
+const SETTINGS_TILE_W: f64 = 432.7;
+const SETTINGS_TILE_H: f64 = 132.0;
+const SETTINGS_USAGE_CHART_W: f64 = 786.0;
+const SETTINGS_USAGE_REPORT_H: f64 = 264.0;
+
+fn settings_usage_card_rect() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_OVERVIEW_GRID_Y,
+        SETTINGS_COL_W,
+        SETTINGS_USAGE_CARD_H,
+    )
+}
+
+fn settings_connections_card_rect() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_OVERVIEW_COL_X,
+        SETTINGS_OVERVIEW_GRID_Y,
+        SETTINGS_COL_W,
+        SETTINGS_CONNECTIONS_CARD_H,
+    )
+}
+
+fn settings_usage_details_rect() -> (f64, f64, f64, f64) {
+    let (x, y, w, _) = settings_usage_card_rect();
+    (x + w - 20.0 - 64.0, y + 22.0, 64.0, 20.0)
+}
+
+/// The compact cards ride the grid's left column, stacked after the usage
+/// card (the flex gap-4); the notifications card shifts down when the
+/// getting-started card renders (React's own conditional stack).
+fn settings_getting_started_card_rect(
+    getting_started_present: bool,
+) -> Option<(f64, f64, f64, f64)> {
+    if !getting_started_present {
+        return None;
+    }
+    let (_, gy, _, gh) = settings_usage_card_rect();
+    Some((
+        SETTINGS_CONTENT_X,
+        gy + gh + 16.0,
+        SETTINGS_COL_W,
+        SETTINGS_COMPACT_CARD_H,
+    ))
+}
+
+fn settings_notifications_card_rect(getting_started_present: bool) -> (f64, f64, f64, f64) {
+    let base = settings_getting_started_card_rect(getting_started_present)
+        .map(|(_, y, _, h)| y + h + 16.0)
+        .unwrap_or_else(|| {
+            let (_, gy, _, gh) = settings_usage_card_rect();
+            gy + gh + 16.0
+        });
+    (
+        SETTINGS_CONTENT_X,
+        base,
+        SETTINGS_COL_W,
+        SETTINGS_COMPACT_CARD_H,
+    )
+}
+
+fn settings_getting_started_link_rect() -> (f64, f64, f64, f64) {
+    let (_, y, w, _) = settings_getting_started_card_rect(true).expect("present when queried");
+    (SETTINGS_CONTENT_X + w - 20.0 - 84.0, y + 24.0, 84.0, 20.0)
+}
+
+fn settings_notifications_card_link_rect(getting_started_present: bool) -> (f64, f64, f64, f64) {
+    let (_, y, w, _) = settings_notifications_card_rect(getting_started_present);
+    (SETTINGS_CONTENT_X + w - 20.0 - 78.0, y + 24.0, 78.0, 20.0)
+}
+
+/// The connections card's sections (the label rows and the rows' starts)
+/// given the integrations section's presence and row count — the MCPs
+/// section follows the integrations rows (self-serve renders no
+/// integrations section at all).
+fn settings_connections_sections(
+    integrations_present: bool,
+    integration_rows: usize,
+) -> ((f64, f64), (f64, f64)) {
+    let content_y = SETTINGS_CONNECTIONS_CONTENT_Y;
+    let int_label_y = if integrations_present {
+        content_y
+    } else {
+        // No integrations section: the MCPs section starts at the content.
+        f64::NAN
+    };
+    let int_rows_y = content_y + 24.0;
+    let mcps_label_y = if integrations_present {
+        int_rows_y + integration_rows as f64 * SETTINGS_CONNECTIONS_ROW_PITCH + 20.0
+    } else {
+        content_y
+    };
+    (
+        (int_label_y, int_rows_y),
+        (mcps_label_y, mcps_label_y + 24.0),
+    )
+}
+
+fn settings_connections_manage_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_connections_card_rect();
+    let ((int_label_y, _), _) = settings_connections_sections(true, 0);
+    (cx + cw - 20.0 - 70.0, int_label_y - 2.0, 70.0, 20.0)
+}
+
+fn settings_connections_browse_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_connections_card_rect();
+    let (_, (mcps_label_y, _)) = settings_connections_sections(true, 0);
+    (cx + cw - 20.0 - 74.0, mcps_label_y - 2.0, 74.0, 20.0)
+}
+
+/// The notifications page's row rect (the card's py-4 rows; the first
+/// row's top pad rides inside the pitch).
+fn settings_notification_row_rect(index: usize) -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_NOTIF_CARD_Y + 8.0 + index as f64 * SETTINGS_NOTIF_ROW_PITCH,
+        1322.0,
+        SETTINGS_NOTIF_ROW_PITCH - 8.0,
+    )
+}
+
+fn settings_notification_switch_rect(index: usize) -> Option<(f64, f64, f64, f64)> {
+    if index >= SETTINGS_NOTIF_ROW_COUNT {
+        return None;
+    }
+    let (_, ry, _, _) = settings_notification_row_rect(index);
+    Some((
+        SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - SETTINGS_SWITCH_W,
+        ry + 28.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    ))
+}
+
+fn settings_onboarding_card_rect() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_PAGE_TOP,
+        1322.0,
+        SETTINGS_ONBOARDING_CARD_H,
+    )
+}
+
+/// The onboarding card's bottom row (React's card footer: the guide
+/// sidebar's switch on the left, the Reset progress ghost and the Open
+/// guide button on the right).
+fn settings_onboarding_row_y() -> f64 {
+    let (_, cy, _, ch) = settings_onboarding_card_rect();
+    cy + ch - SETTINGS_CARD_PAD - 32.0
+}
+
+/// The Reset progress button (the ghost; left of the Open guide button,
+/// the confirm dialog opens from it). React disables it at zero progress.
+fn settings_onboarding_reset_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_onboarding_card_rect();
+    (
+        cx + cw - SETTINGS_CARD_PAD - 96.0 - 8.0 - 120.0,
+        settings_onboarding_row_y(),
+        120.0,
+        32.0,
+    )
+}
+
+/// The Open guide button (the row's right end; React's size-sm default
+/// variant — the primary fill).
+fn settings_onboarding_open_guide_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_onboarding_card_rect();
+    (
+        cx + cw - SETTINGS_CARD_PAD - 96.0,
+        settings_onboarding_row_y(),
+        96.0,
+        32.0,
+    )
+}
+
+/// The guide sidebar's switch (the row's left end; the same state the
+/// General page's switch binds — one setting, two rows).
+fn settings_onboarding_guide_switch_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, _, _) = settings_onboarding_card_rect();
+    (
+        cx + SETTINGS_CARD_PAD,
+        settings_onboarding_row_y() + 6.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    )
+}
+
+/// The General page's cards (React's ProfileCard and AppearanceCard in
+/// the space-y-6 column: the account card's avatar row, the appearance
+/// card's theme row, divider, and guide-sidebar row).
+const SETTINGS_GENERAL_ACCOUNT_CARD: (f64, f64, f64, f64) = (554.0, 208.0, 1322.0, 96.0);
+const SETTINGS_GENERAL_APPEARANCE_CARD: (f64, f64, f64, f64) = (554.0, 356.0, 1322.0, 168.0);
+
+/// The theme select's trigger (React's SelectTrigger w-36 h-9) and its
+/// popup's rows (React's SelectContent: one h-9 row per option).
+const SETTINGS_THEME_TRIGGER_W: f64 = 144.0;
+const SETTINGS_THEME_TRIGGER_H: f64 = 36.0;
+const SETTINGS_THEME_MENU_ROW_H: f64 = 36.0;
+const SETTINGS_THEME_OPTIONS: [&str; 3] = ["light", "dark", "system"];
+const SETTINGS_THEME_LABELS: [&str; 3] = ["Light", "Dark", "System"];
+
+fn settings_general_theme_trigger_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+    (
+        cx + cw - SETTINGS_CARD_PAD - SETTINGS_THEME_TRIGGER_W,
+        cy + 24.0,
+        SETTINGS_THEME_TRIGGER_W,
+        SETTINGS_THEME_TRIGGER_H,
+    )
+}
+
+fn settings_general_theme_menu_rect() -> (f64, f64, f64, f64) {
+    let (tx, ty, tw, th) = settings_general_theme_trigger_rect();
+    (
+        tx,
+        ty + th + 6.0,
+        tw,
+        SETTINGS_THEME_OPTIONS.len() as f64 * SETTINGS_THEME_MENU_ROW_H + 8.0,
+    )
+}
+
+fn settings_general_theme_option_at(x: f64, y: f64) -> Option<&'static str> {
+    let (mx, my, mw, _) = settings_general_theme_menu_rect();
+    if x < mx || x > mx + mw {
+        return None;
+    }
+    SETTINGS_THEME_OPTIONS
+        .iter()
+        .enumerate()
+        .find(|(index, _)| {
+            let ry = my + 4.0 + *index as f64 * SETTINGS_THEME_MENU_ROW_H;
+            y >= ry && y <= ry + SETTINGS_THEME_MENU_ROW_H
+        })
+        .map(|(_, value)| *value)
+}
+
+/// The guide sidebar's switch (the appearance card's second row's right
+/// end; the onboarding card's row binds the same state).
+fn settings_general_guide_switch_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+    (
+        cx + cw - SETTINGS_CARD_PAD - SETTINGS_SWITCH_W,
+        cy + 108.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    )
+}
+
+/// The profile card's Log out ghost (the card row's right end; React's
+/// ghost variant paints the label only, the destructive red).
+fn settings_general_logout_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_ACCOUNT_CARD;
+    (cx + cw - SETTINGS_CARD_PAD - 96.0, cy + 32.0, 96.0, 32.0)
+}
+
+/// The overview account card's Preferences outline button (the stacked
+/// CardAction's second row under the badge pill).
+fn settings_overview_preferences_rect() -> (f64, f64, f64, f64) {
+    let (ax, ay, aw, _) = SETTINGS_ACCOUNT_CARD;
+    (ax + aw - SETTINGS_CARD_PAD - 104.0, ay + 46.0, 104.0, 28.0)
+}
+
+fn settings_confirm_button_rects() -> (Rect, Rect) {
+    let (dx, dy, dw, dh) = SETTINGS_CONFIRM_BOX;
+    (
+        (dx + dw - 20.0 - 184.0, dy + dh - 20.0 - 32.0, 92.0, 32.0),
+        (dx + dw - 20.0 - 84.0, dy + dh - 20.0 - 32.0, 84.0, 32.0),
+    )
+}
+
+/// The usage page's preset chips (the header row's right end; the
+/// calendar picker is the custom-range follow-up).
+const SETTINGS_USAGE_PRESET_CHIP_W: f64 = 56.0;
+const SETTINGS_USAGE_PRESET_CHIP_H: f64 = 32.0;
+
+fn settings_usage_preset_rects() -> Vec<(&'static str, Rect)> {
+    SETTINGS_USAGE_PRESETS
+        .iter()
+        .enumerate()
+        .map(|(index, preset)| {
+            (
+                *preset,
+                (
+                    SETTINGS_CONTENT_RIGHT - 348.0 + index as f64 * 60.0,
+                    SETTINGS_TITLE_Y - 4.0,
+                    SETTINGS_USAGE_PRESET_CHIP_W,
+                    SETTINGS_USAGE_PRESET_CHIP_H,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn settings_usage_preset_at(x: f64, y: f64) -> Option<&'static str> {
+    settings_usage_preset_rects()
+        .into_iter()
+        .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+        .map(|(preset, _)| preset)
+}
+
+/// The breakdown card's slice-family chips (the card header's
+/// QuickSelectButtonGroup).
+const SETTINGS_BREAKDOWN_KEYS: [&str; 4] = ["source", "workflow", "project", "model"];
+const SETTINGS_BREAKDOWN_LABELS: [&str; 4] = ["Source", "Workflows", "Projects", "Models"];
+
+fn settings_usage_breakdown_rects() -> Vec<(&'static str, Rect)> {
+    let (bx, by, bw, _) = settings_usage_breakdown_card();
+    let chip_w = (bw - 32.0 - 6.0) / 4.0;
+    SETTINGS_BREAKDOWN_KEYS
+        .iter()
+        .enumerate()
+        .map(|(index, key)| {
+            (
+                *key,
+                (
+                    bx + 16.0 + index as f64 * (chip_w + 2.0),
+                    by + 58.0,
+                    chip_w,
+                    28.0,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn settings_usage_breakdown_at(x: f64, y: f64) -> Option<&'static str> {
+    settings_usage_breakdown_rects()
+        .into_iter()
+        .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+        .map(|(key, _)| key)
+}
+
+fn settings_usage_breakdown_card() -> (f64, f64, f64, f64) {
+    let chart_w = SETTINGS_USAGE_CHART_W;
+    (
+        SETTINGS_CONTENT_X + chart_w + 16.0,
+        SETTINGS_PAGE_TOP + SETTINGS_TILE_H + 16.0,
+        1322.0 - chart_w - 16.0,
+        SETTINGS_USAGE_REPORT_H,
+    )
+}
+
+fn settings_usage_chart_card() -> (f64, f64, f64, f64) {
+    (
+        SETTINGS_CONTENT_X,
+        SETTINGS_PAGE_TOP + SETTINGS_TILE_H + 16.0,
+        SETTINGS_USAGE_CHART_W,
+        SETTINGS_USAGE_REPORT_H,
+    )
+}
+
+// ── Settings parity: the pages' paint (React-derived geometry; every
+// screen is "frame unverified" until Alec's Figma inventory lands) ────────
+impl AppInteractions {
+    /// The settings pages' main-column paint (the /search precedent: the
+    /// page's chrome paints over the covered chat surface, its own z-band
+    /// above the overlays).
+    fn settings_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SETTINGS_Z_BASE + offset;
+        // The surface: the React layout's own bg-background fills the main
+        // column (square, full-bleed — the page docks like the /search
+        // page's column).
+        nodes.push(SceneNode::Rect {
+            x: 276.0,
+            y: 52.0,
+            width: 1620.0,
+            height: 1028.0,
+            color_rgba: COLOR_WHITE,
+            z_index: z(0),
+        });
+        self.paint_settings_rail(&mut nodes, z(1));
+        match self.settings_page {
+            SettingsPage::Overview => self.paint_settings_overview(&mut nodes, z(1)),
+            SettingsPage::General => self.paint_settings_general(&mut nodes, z(1)),
+            SettingsPage::Notifications => self.paint_settings_notifications(&mut nodes, z(1)),
+            SettingsPage::Onboarding => self.paint_settings_onboarding(&mut nodes, z(1)),
+            SettingsPage::Integrations => self.paint_settings_integrations(&mut nodes, z(1)),
+            SettingsPage::Mcps => self.paint_settings_mcps(&mut nodes, z(1)),
+            SettingsPage::Usage => self.paint_settings_usage(&mut nodes, z(1)),
+        }
+        if self.settings_reset_confirm {
+            self.paint_settings_confirm(&mut nodes, z(60));
+        }
+        nodes
+    }
+
+    /// The secondary-nav rail (React's SettingsNav: the group labels
+    /// text-xs muted, the items h-7 rounded-sm — the active page's row
+    /// carries the bg-secondary fill).
+    fn paint_settings_rail(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        let (labels, items) = self.settings_nav_layout();
+        for (label, y) in labels {
+            nodes.push(text_node(
+                label,
+                SETTINGS_RAIL_X + 6.0,
+                y,
+                12.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+        }
+        for (page, x, y, w, h) in items {
+            if self.settings_page == page {
+                nodes.push(rounded(
+                    x,
+                    y,
+                    w,
+                    h,
+                    4.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z,
+                ));
+            }
+            nodes.push(text_node(
+                page.label(),
+                x + 16.0,
+                y + 6.0,
+                13.0,
+                COLOR_TEXT,
+                z,
+                Some(w - 24.0),
+            ));
+        }
+    }
+
+    /// A page title block (React's PageTitle: the title text-lg
+    /// font-semibold, the description text-sm muted).
+    fn paint_settings_page_title(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        title: &str,
+        description: &str,
+    ) {
+        nodes.push(text_node_weighted(
+            title,
+            SETTINGS_CONTENT_X,
+            SETTINGS_TITLE_Y,
+            18.0,
+            COLOR_TEXT,
+            z,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            description,
+            SETTINGS_CONTENT_X,
+            SETTINGS_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z,
+            Some(900.0),
+        ));
+    }
+
+    /// A card's chrome (rounded-xl border, white fill).
+    fn paint_settings_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        rect: (f64, f64, f64, f64),
+    ) {
+        let (x, y, w, h) = rect;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            SETTINGS_CARD_RADIUS,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+    }
+
+    /// The overview page (React's SettingsOverviewPage): the account
+    /// card, then the two-column grid (the usage/getting-started/
+    /// notifications stack left, the connections card right).
+    fn paint_settings_overview(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Overview",
+            "Your account, connections, and usage at a glance.",
+        );
+        let Some(overview) = self.settings_overview.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        // The account card: the avatar chip (the icon lane's interim), the
+        // name + the `email · label` line, the badge pill.
+        let (ax, ay, aw, ah) = SETTINGS_ACCOUNT_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_ACCOUNT_CARD);
+        nodes.push(SceneNode::Circle {
+            cx: ax + 20.0 + 24.0,
+            cy: ay + ah / 2.0,
+            radius: 24.0,
+            fill_rgba: COLOR_ROW_FILL,
+            stroke_rgba: COLOR_BORDER,
+            stroke_width: 1.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+        let initial = overview
+            .account
+            .name
+            .as_deref()
+            .and_then(|name| name.chars().next())
+            .or_else(|| {
+                overview
+                    .account
+                    .email
+                    .as_deref()
+                    .and_then(|email| email.chars().next())
+            })
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        nodes.push(centered_text(
+            &initial,
+            ax + 20.0,
+            ay + ah / 2.0 - 12.0,
+            48.0,
+            24.0,
+            16.0,
+            COLOR_TEXT,
+            z + 2,
+        ));
+        let shown_name = overview
+            .account
+            .name
+            .clone()
+            .or_else(|| overview.account.email.clone())
+            .unwrap_or_default();
+        nodes.push(text_node_weighted(
+            &shown_name,
+            ax + 84.0,
+            ay + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(aw - 400.0),
+            600,
+        ));
+        let secondary = [
+            overview
+                .account
+                .name
+                .as_ref()
+                .and_then(|_| overview.account.email.clone()),
+            overview.account.account_label.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        nodes.push(text_node(
+            &secondary,
+            ax + 84.0,
+            ay + 46.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(aw - 400.0),
+        ));
+        if let Some(badge) = &overview.account.badge {
+            let badge_w = 12.0 + badge.len() as f64 * 7.5;
+            let bx = ax + aw - SETTINGS_CARD_PAD - badge_w;
+            nodes.push(rounded(
+                bx,
+                ay + 14.0,
+                badge_w,
+                26.0,
+                6.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                badge,
+                bx + 12.0,
+                ay + 19.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+        }
+        // The stacked CardAction's Preferences outline button (React's
+        // /settings/general route; the dispatch routes the tap).
+        let (px, py, pw, ph) = settings_overview_preferences_rect();
+        nodes.push(rounded(
+            px,
+            py,
+            pw,
+            ph,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Preferences",
+            px,
+            py + 6.0,
+            pw,
+            16.0,
+            12.0,
+            COLOR_TEXT,
+            z + 2,
+        ));
+        // The grid.
+        self.paint_settings_usage_card(nodes, z + 1, overview.usage.as_ref());
+        let getting_started_present = overview.getting_started.is_some();
+        if let Some((completed, total)) = overview.getting_started {
+            self.paint_settings_compact_card(
+                nodes,
+                z + 1,
+                settings_getting_started_card_rect(true).expect("present when painted"),
+                "GS",
+                "Getting started",
+                &format!("{completed} of {total} steps done"),
+                "Continue",
+                settings_getting_started_link_rect(),
+                Some((completed, total)),
+            );
+        }
+        if let Some((enabled, total)) = overview.notifications_card {
+            let description = if enabled == 0 {
+                "Email is off for every notification type".to_string()
+            } else if enabled == total {
+                "Email is on for every notification type".to_string()
+            } else {
+                format!("Email is on for {enabled} of {total} notification types")
+            };
+            self.paint_settings_compact_card(
+                nodes,
+                z + 1,
+                settings_notifications_card_rect(getting_started_present),
+                "BL",
+                "Notifications",
+                &description,
+                "Manage",
+                settings_notifications_card_link_rect(getting_started_present),
+                None,
+            );
+        }
+        self.paint_settings_connections_card(nodes, z + 1, &overview);
+    }
+
+    /// The usage card (the header, the 30px total, the delta, the 48px
+    /// sparkline with the zero-bars at their 2px, the top sources, and
+    /// the allowance summary behind the border-t).
+    fn paint_settings_usage_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        usage: Option<&SettingsOverviewUsage>,
+    ) {
+        let (x, y, w, h) = settings_usage_card_rect();
+        self.paint_settings_card(nodes, z, (x, y, w, h));
+        nodes.push(text_node_weighted(
+            "Usage",
+            x + SETTINGS_CARD_PAD,
+            y + 20.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Last 30 days",
+            x + SETTINGS_CARD_PAD,
+            y + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let (lx, ly, lw, _lh) = settings_usage_details_rect();
+        nodes.push(text_node(
+            "Details →",
+            lx,
+            ly + 2.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(lw),
+        ));
+        let Some(usage) = usage else {
+            return;
+        };
+        nodes.push(text_node_weighted(
+            &settings_format_usd(usage.total_usd),
+            x + SETTINGS_CARD_PAD,
+            y + 76.0,
+            30.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            &settings_spend_delta(usage.total_usd, usage.previous_total_usd, usage.days),
+            x + SETTINGS_CARD_PAD,
+            y + 118.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        // The sparkline (React's SpendSparkline: the h-12 flex of flex-1
+        // bars, the zero-days' 2px bars at 35% opacity, the max-scaled
+        // rest with the 6% floor).
+        let spark_x = x + SETTINGS_CARD_PAD;
+        let spark_y = y + 144.0;
+        let spark_w = w - SETTINGS_CARD_PAD * 2.0;
+        let count = usage.daily.len().max(1);
+        let gap = 2.0;
+        let bar_w = ((spark_w - gap * (count.max(2) - 1) as f64) / count as f64).max(2.0);
+        let max = usage
+            .daily
+            .iter()
+            .map(|(_, count)| *count)
+            .fold(0.0_f64, f64::max);
+        for (index, (_, spend)) in usage.daily.iter().enumerate() {
+            let bar_h = if max > 0.0 && *spend > 0.0 {
+                ((spend / max) * 48.0).max(2.88)
+            } else {
+                2.0
+            };
+            nodes.push(rounded(
+                spark_x + index as f64 * (bar_w + gap),
+                spark_y + 48.0 - bar_h,
+                bar_w,
+                bar_h,
+                2.0,
+                if *spend > 0.0 {
+                    COLOR_RING
+                } else {
+                    Rgba(107, 158, 107, 92)
+                },
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+        }
+        // The top sources (up to three, React's slice(0, 3)).
+        let sources_y = spark_y + 64.0;
+        for (index, source) in usage.sources.iter().take(3).enumerate() {
+            let row_y = sources_y + index as f64 * 24.0;
+            nodes.push(text_node(
+                source.label.as_deref().unwrap_or("Other"),
+                spark_x,
+                row_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(220.0),
+            ));
+            nodes.push(text_node_weighted(
+                &settings_format_usd(source.cost_usd),
+                spark_x + 240.0,
+                row_y,
+                13.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(120.0),
+                600,
+            ));
+        }
+        // The allowance summary behind the border-t.
+        let allowance_y = y + h - SETTINGS_CARD_PAD - 64.0;
+        nodes.push(SceneNode::Rect {
+            x: x + SETTINGS_CARD_PAD,
+            y: allowance_y - 16.0,
+            width: w - SETTINGS_CARD_PAD * 2.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z + 1,
+        });
+        if let Some(allowance) = &usage.allowance {
+            let (label, meter, detail) = settings_describe_allowance(allowance);
+            nodes.push(text_node(
+                &label,
+                spark_x,
+                allowance_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(240.0),
+            ));
+            let amount = match meter {
+                Some((used, limit)) => {
+                    format!(
+                        "{} / {}",
+                        settings_format_cents(used),
+                        settings_format_cents(limit)
+                    )
+                }
+                None => "No limit".to_string(),
+            };
+            nodes.push(text_node_weighted(
+                &amount,
+                x + w - SETTINGS_CARD_PAD - 160.0,
+                allowance_y,
+                13.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(160.0),
+                600,
+            ));
+            if let Some((used, limit)) = meter {
+                let meter_y = allowance_y + 24.0;
+                nodes.push(rounded(
+                    spark_x,
+                    meter_y,
+                    w - SETTINGS_CARD_PAD * 2.0,
+                    6.0,
+                    3.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                let pct = ((used / limit) * 100.0).min(100.0);
+                nodes.push(rounded(
+                    spark_x,
+                    meter_y,
+                    ((w - SETTINGS_CARD_PAD * 2.0) * pct / 100.0).max(1.5),
+                    6.0,
+                    3.0,
+                    COLOR_RING,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 2,
+                ));
+            }
+            nodes.push(text_node(
+                &detail,
+                spark_x,
+                allowance_y + 40.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+        }
+    }
+
+    /// A compact card (the icon chip + the title/description + the right
+    /// link, and the optional progress bar).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_settings_compact_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        rect: (f64, f64, f64, f64),
+        icon_label: &str,
+        title: &str,
+        description: &str,
+        link_label: &str,
+        link_rect: (f64, f64, f64, f64),
+        progress: Option<(u32, u32)>,
+    ) {
+        let (x, y, w, h) = rect;
+        self.paint_settings_card(nodes, z, rect);
+        nodes.push(rounded(
+            x + SETTINGS_CARD_PAD,
+            y + (h - 32.0) / 2.0,
+            32.0,
+            32.0,
+            8.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            icon_label,
+            x + SETTINGS_CARD_PAD,
+            y + (h - 32.0) / 2.0 + 8.0,
+            32.0,
+            16.0,
+            11.0,
+            COLOR_MUTED,
+            z + 2,
+        ));
+        nodes.push(text_node_weighted(
+            title,
+            x + SETTINGS_CARD_PAD + 44.0,
+            y + 24.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 260.0),
+            500,
+        ));
+        nodes.push(text_node(
+            description,
+            x + SETTINGS_CARD_PAD + 44.0,
+            y + 46.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(w - 260.0),
+        ));
+        let (lx, ly, lw, _lh) = link_rect;
+        nodes.push(text_node(
+            &format!("{link_label} →"),
+            lx,
+            ly + 2.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(lw),
+        ));
+        if let Some((completed, total)) = progress {
+            let pct = if total > 0 {
+                (completed as f64 / total as f64) * 100.0
+            } else {
+                0.0
+            };
+            let bar_y = y + 68.0;
+            let bar_w = w - SETTINGS_CARD_PAD * 2.0 - 44.0;
+            let bar_x = x + SETTINGS_CARD_PAD + 44.0;
+            nodes.push(rounded(
+                bar_x,
+                bar_y,
+                bar_w,
+                6.0,
+                3.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(rounded(
+                bar_x,
+                bar_y,
+                (bar_w * pct / 100.0).max(1.5),
+                6.0,
+                3.0,
+                COLOR_RING,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 2,
+            ));
+        }
+    }
+
+    /// The connections card (the problems-first copy, the broken badge,
+    /// the integrations rows — Reconnect outline buttons or the Ready
+    /// label — and the MCPs rows sorted problems-first, capped at five
+    /// with the "{n} more" row).
+    fn paint_settings_connections_card(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: i64,
+        overview: &SettingsOverview,
+    ) {
+        let (x, y, w, h) = settings_connections_card_rect();
+        self.paint_settings_card(nodes, z, (x, y, w, h));
+        let mcps = settings_available_mcps(&overview.mcp_plugins);
+        let broken = overview
+            .integrations
+            .as_ref()
+            .map(|rows| rows.iter().filter(|(_, needs)| *needs).count())
+            .unwrap_or(0)
+            + mcps.iter().filter(|row| row.auth == "reconnect").count();
+        nodes.push(text_node_weighted(
+            "Connections",
+            x + SETTINGS_CARD_PAD,
+            y + 20.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let description = if broken > 0 {
+            if broken == 1 {
+                "1 connection stopped working. Sign in again to keep using it.".to_string()
+            } else {
+                format!("{broken} connections stopped working. Sign in again to keep using them.")
+            }
+        } else if !mcps.is_empty() {
+            let ready = mcps.iter().filter(|row| row.auth == "ready").count();
+            format!("{ready} of {} MCPs ready to use.", mcps.len())
+        } else {
+            "Connect your tools so the assistant can use them.".to_string()
+        };
+        nodes.push(text_node(
+            &description,
+            x + SETTINGS_CARD_PAD,
+            y + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(w - 160.0),
+        ));
+        if broken > 0 {
+            let badge_w = 76.0;
+            let bx = x + w - SETTINGS_CARD_PAD - badge_w;
+            nodes.push(rounded(
+                bx,
+                y + 24.0,
+                badge_w,
+                24.0,
+                6.0,
+                Rgba(255, 214, 130, 60),
+                Rgba(201, 151, 48, 102),
+                1.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &format!("{broken} to fix"),
+                bx + 10.0,
+                y + 29.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+        }
+        let ((int_label_y, int_rows_y), (mcps_label_y, mcp_rows_y)) =
+            settings_connections_sections(overview.integrations.is_some(), {
+                overview.integrations.as_ref().map_or(0, |rows| rows.len())
+            });
+        if let Some(integrations) = &overview.integrations {
+            nodes.push(text_node(
+                "Integrations",
+                x + SETTINGS_CARD_PAD,
+                int_label_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            let (mx, my, mw, _mh) = settings_connections_manage_rect();
+            nodes.push(text_node(
+                "Manage →",
+                mx,
+                my + 2.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(mw),
+            ));
+            // The rows sorted broken-first (React's sort).
+            let mut sorted = integrations.clone();
+            sorted.sort_by_key(|(_, needs_reauth)| !*needs_reauth);
+            for (index, (service, needs_reauth)) in sorted.iter().enumerate() {
+                let row_y = int_rows_y + index as f64 * SETTINGS_CONNECTIONS_ROW_PITCH;
+                nodes.push(rounded(
+                    x + SETTINGS_CARD_PAD,
+                    row_y + 4.0,
+                    24.0,
+                    24.0,
+                    6.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(text_node(
+                    service,
+                    x + SETTINGS_CARD_PAD + 36.0,
+                    row_y + 9.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(360.0),
+                ));
+                if *needs_reauth {
+                    nodes.push(rounded(
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 3.0,
+                        104.0,
+                        28.0,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        z + 1,
+                    ));
+                    nodes.push(centered_text(
+                        "Reconnect",
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 9.0,
+                        104.0,
+                        16.0,
+                        12.0,
+                        COLOR_TEXT,
+                        z + 2,
+                    ));
+                } else {
+                    nodes.push(text_node(
+                        "✓ Ready",
+                        x + w - SETTINGS_CARD_PAD - 70.0,
+                        row_y + 9.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        None,
+                    ));
+                }
+            }
+        } else {
+            nodes.push(text_node(
+                "No storage or project tools connected. Browse integrations",
+                x + SETTINGS_CARD_PAD,
+                int_rows_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+        }
+        nodes.push(text_node(
+            "MCPs",
+            x + SETTINGS_CARD_PAD,
+            mcps_label_y,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let (bx, by, bw, _bh) = settings_connections_browse_rect();
+        nodes.push(text_node(
+            "Browse →",
+            bx,
+            by + 2.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(bw),
+        ));
+        if mcps.is_empty() {
+            nodes.push(text_node(
+                "No MCPs on your list yet. Browse MCPs",
+                x + SETTINGS_CARD_PAD,
+                mcp_rows_y,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+        } else {
+            for (index, row) in mcps.iter().take(SETTINGS_MAX_MCP_ROWS).enumerate() {
+                let row_y = mcp_rows_y + index as f64 * SETTINGS_CONNECTIONS_ROW_PITCH;
+                nodes.push(rounded(
+                    x + SETTINGS_CARD_PAD,
+                    row_y + 5.0,
+                    24.0,
+                    24.0,
+                    6.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(text_node(
+                    &row.name,
+                    x + SETTINGS_CARD_PAD + 36.0,
+                    row_y + 9.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(360.0),
+                ));
+                if row.auth == "ready" {
+                    nodes.push(text_node(
+                        "✓ Ready",
+                        x + w - SETTINGS_CARD_PAD - 70.0,
+                        row_y + 9.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        None,
+                    ));
+                } else {
+                    let label = settings_mcp_authorize_label(row.auth);
+                    nodes.push(rounded(
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 3.0,
+                        104.0,
+                        28.0,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        z + 1,
+                    ));
+                    nodes.push(centered_text(
+                        label,
+                        x + w - SETTINGS_CARD_PAD - 104.0,
+                        row_y + 9.0,
+                        104.0,
+                        16.0,
+                        12.0,
+                        COLOR_TEXT,
+                        z + 2,
+                    ));
+                }
+            }
+            let hidden = mcps.len().saturating_sub(SETTINGS_MAX_MCP_ROWS);
+            if hidden > 0 {
+                nodes.push(text_node(
+                    &format!("{hidden} more"),
+                    x + SETTINGS_CARD_PAD,
+                    mcp_rows_y + SETTINGS_MAX_MCP_ROWS as f64 * SETTINGS_CONNECTIONS_ROW_PITCH,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+        }
+    }
+
+    /// The General page (React's ProfileCard and AppearanceCard): the
+    /// account card rides the /api/docs-session identity the bridge feeds
+    /// (React's own client auth context), the appearance card binds the
+    /// localStorage keys (the theme select and the guide sidebar's
+    /// switch). The Loading… state matches the other pages'.
+    fn paint_settings_general(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "General",
+            "Manage your account and appearance preferences.",
+        );
+        // The account section: the h3 sits above the card (React's
+        // space-y-3 inside the ProfileCard wrapper).
+        nodes.push(text_node_weighted(
+            "Account",
+            SETTINGS_CONTENT_X,
+            SETTINGS_PAGE_TOP,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (ax, ay, aw, ah) = SETTINGS_GENERAL_ACCOUNT_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_GENERAL_ACCOUNT_CARD);
+        nodes.push(SceneNode::Circle {
+            cx: ax + 20.0 + 24.0,
+            cy: ay + ah / 2.0,
+            radius: 24.0,
+            fill_rgba: COLOR_ROW_FILL,
+            stroke_rgba: COLOR_BORDER,
+            stroke_width: 1.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+        if let Some(profile) = self.settings_profile.clone() {
+            let initial = profile
+                .name
+                .as_deref()
+                .and_then(|name| name.chars().next())
+                .or_else(|| {
+                    profile
+                        .email
+                        .as_deref()
+                        .and_then(|email| email.chars().next())
+                })
+                .map(|ch| ch.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string());
+            nodes.push(centered_text(
+                &initial,
+                ax + 20.0,
+                ay + ah / 2.0 - 12.0,
+                48.0,
+                24.0,
+                16.0,
+                COLOR_TEXT,
+                z + 2,
+            ));
+            let tx = ax + 84.0;
+            if let Some(name) = &profile.name {
+                nodes.push(text_node_weighted(
+                    name,
+                    tx,
+                    ay + 24.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(aw - 260.0),
+                    600,
+                ));
+                if let Some(email) = &profile.email {
+                    nodes.push(text_node(
+                        email,
+                        tx,
+                        ay + 50.0,
+                        14.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        Some(aw - 260.0),
+                    ));
+                }
+            } else if let Some(email) = &profile.email {
+                nodes.push(text_node_weighted(
+                    email,
+                    tx,
+                    ay + 24.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(aw - 260.0),
+                    600,
+                ));
+            }
+        } else {
+            nodes.push(text_node(
+                "Loading…",
+                ax + SETTINGS_CARD_PAD,
+                ay + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let (lx, ly, lw, _) = settings_general_logout_rect();
+        nodes.push(centered_text(
+            "Log out",
+            lx,
+            ly + 8.0,
+            lw,
+            16.0,
+            13.0,
+            COLOR_DESTRUCTIVE,
+            z + 1,
+        ));
+        // The appearance section: the theme row, the divider, the
+        // guide-sidebar row (React's space-y-6 with the border-t pt-6).
+        nodes.push(text_node_weighted(
+            "Appearance",
+            SETTINGS_CONTENT_X,
+            ay + ah + 24.0,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (gx, gy, gw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_GENERAL_APPEARANCE_CARD);
+        nodes.push(text_node_weighted(
+            "Theme",
+            gx + SETTINGS_CARD_PAD,
+            gy + 36.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        let (tx, ty, tw, th) = settings_general_theme_trigger_rect();
+        let theme = self
+            .settings_theme
+            .clone()
+            .unwrap_or_else(|| "system".to_string());
+        let label = SETTINGS_THEME_LABELS[SETTINGS_THEME_OPTIONS
+            .iter()
+            .position(|option| *option == theme)
+            .unwrap_or(2)];
+        nodes.push(rounded(
+            tx,
+            ty,
+            tw,
+            th,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            label,
+            tx + 12.0,
+            ty + 10.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(tw - 40.0),
+        ));
+        nodes.push(text_node(
+            "▾",
+            tx + tw - 20.0,
+            ty + 10.0,
+            13.0,
+            COLOR_MUTED,
+            z + 2,
+            None,
+        ));
+        nodes.push(SceneNode::Rect {
+            x: gx + 1.0,
+            y: gy + 84.0,
+            width: gw - 2.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z + 1,
+        });
+        nodes.push(text_node_weighted(
+            "Show getting started guide in sidebar",
+            gx + SETTINGS_CARD_PAD,
+            gy + 116.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(900.0),
+            500,
+        ));
+        nodes.push(text_node(
+            "Display the onboarding checklist in the sidebar.",
+            gx + SETTINGS_CARD_PAD,
+            gy + 138.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(900.0),
+        ));
+        let (sx, sy, sw, sh) = settings_general_guide_switch_rect();
+        let on = self.settings_guide_sidebar.unwrap_or(true);
+        nodes.push(rounded(
+            sx,
+            sy,
+            sw,
+            sh,
+            sh / 2.0,
+            if on { COLOR_RING } else { COLOR_TRACK },
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: if on { sx + sw - 11.0 } else { sx + 11.0 },
+            cy: sy + sh / 2.0,
+            radius: 8.0,
+            fill_rgba: COLOR_WHITE,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 2,
+        });
+        // The theme select's open popup (React's SelectContent).
+        if self.settings_theme_menu {
+            let (mx, my, mw, mh) = settings_general_theme_menu_rect();
+            nodes.push(SceneNode::Shadow {
+                x: mx,
+                y: my,
+                width: mw,
+                height: mh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: z + 3,
+            });
+            nodes.push(rounded(
+                mx,
+                my,
+                mw,
+                mh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 4,
+            ));
+            for (index, (value, label)) in SETTINGS_THEME_OPTIONS
+                .iter()
+                .zip(SETTINGS_THEME_LABELS.iter())
+                .enumerate()
+            {
+                let ry = my + 4.0 + index as f64 * SETTINGS_THEME_MENU_ROW_H;
+                let active = self.settings_theme.as_deref().unwrap_or("system") == *value;
+                nodes.push(text_node_weighted(
+                    label,
+                    mx + 16.0,
+                    ry + 10.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 5,
+                    None,
+                    if active { 600 } else { 400 },
+                ));
+            }
+        }
+    }
+
+    /// The notifications page (the EmailPreferencesCard: the h3 "Email",
+    /// the card's divide-y rows with the schema's copy and the switches).
+    fn paint_settings_notifications(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Notifications",
+            "Choose which notifications also reach you by email.",
+        );
+        nodes.push(text_node_weighted(
+            "Email",
+            SETTINGS_CONTENT_X,
+            SETTINGS_PAGE_TOP,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let card_y = SETTINGS_NOTIF_CARD_Y;
+        let card_h = SETTINGS_NOTIF_ROW_PITCH * SETTINGS_NOTIF_ROW_COUNT as f64 + 8.0;
+        self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, card_y, 1322.0, card_h));
+        let Some(prefs) = self.settings_notifications.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                card_y + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            return;
+        };
+        for (index, (group, label, description)) in SETTINGS_EMAIL_GROUPS.iter().enumerate() {
+            let Some(row) = prefs.iter().find(|row| &row.group == group) else {
+                continue;
+            };
+            let (_, ry, _, _) = settings_notification_row_rect(index);
+            // The divide-y rule's separator above every row after the first.
+            if index > 0 {
+                nodes.push(SceneNode::Rect {
+                    x: SETTINGS_CONTENT_X,
+                    y: ry - 4.0,
+                    width: 1322.0,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z + 1,
+                });
+            }
+            nodes.push(text_node_weighted(
+                label,
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                ry + 6.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(900.0),
+                500,
+            ));
+            nodes.push(text_node(
+                description,
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                ry + 28.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(900.0),
+            ));
+            let (sx, sy, sw, sh) =
+                settings_notification_switch_rect(index).expect("row within the schema");
+            let on = row.enabled;
+            nodes.push(rounded(
+                sx,
+                sy,
+                sw,
+                sh,
+                sh / 2.0,
+                if on { COLOR_RING } else { COLOR_TRACK },
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(SceneNode::Circle {
+                cx: if on { sx + sw - 11.0 } else { sx + 11.0 },
+                cy: sy + sh / 2.0,
+                radius: 8.0,
+                fill_rgba: COLOR_WHITE,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z + 2,
+            });
+        }
+    }
+
+    /// The onboarding page (the GettingStartedSettingsCard: the progress
+    /// box, the labels, and the Reset progress affordance behind its own
+    /// confirmation).
+    fn paint_settings_onboarding(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Onboarding",
+            "Configure the getting started guide and onboarding experience.",
+        );
+        let (cx, cy, cw, ch) = settings_onboarding_card_rect();
+        self.paint_settings_card(nodes, z, (cx, cy, cw, ch));
+        nodes.push(text_node_weighted(
+            "Getting started",
+            cx + SETTINGS_CARD_PAD,
+            cy + 20.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Track your onboarding progress and open the getting started guide.",
+            cx + SETTINGS_CARD_PAD,
+            cy + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(900.0),
+        ));
+        let Some(onboarding) = self.settings_onboarding.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                cx + SETTINGS_CARD_PAD,
+                cy + 76.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            return;
+        };
+        let (bx, by, bw, bh) = SETTINGS_ONBOARDING_BOX;
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            8.0,
+            Rgba(238, 238, 233, 128),
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        let pct = if onboarding.total_tasks > 0 {
+            ((onboarding.completed_count as f64 / onboarding.total_tasks as f64) * 100.0).round()
+        } else {
+            0.0
+        };
+        nodes.push(text_node_weighted(
+            &format!("{pct}%"),
+            bx + 16.0,
+            by + 16.0,
+            24.0,
+            COLOR_TEXT,
+            z + 2,
+            None,
+            600,
+        ));
+        nodes.push(text_node_weighted(
+            "complete",
+            bx + 90.0,
+            by + 26.0,
+            13.0,
+            COLOR_MUTED,
+            z + 2,
+            None,
+            500,
+        ));
+        let progress_label = if onboarding.is_complete {
+            "All tasks complete".to_string()
+        } else if onboarding.completed_count == 0 {
+            "Not started".to_string()
+        } else {
+            format!(
+                "{} of {} tasks complete",
+                onboarding.completed_count, onboarding.total_tasks
+            )
+        };
+        nodes.push(text_node(
+            &progress_label,
+            bx + 16.0,
+            by + 52.0,
+            13.0,
+            COLOR_MUTED,
+            z + 2,
+            None,
+        ));
+        nodes.push(rounded(
+            bx + 16.0,
+            by + bh - 24.0,
+            bw - 32.0,
+            6.0,
+            3.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 2,
+        ));
+        nodes.push(rounded(
+            bx + 16.0,
+            by + bh - 24.0,
+            ((bw - 32.0) * pct / 100.0).max(if pct > 0.0 { 1.5 } else { 0.0 }),
+            6.0,
+            3.0,
+            COLOR_RING,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 3,
+        ));
+        // The bottom row: the guide sidebar's switch (the General page's
+        // same setting), the Reset progress ghost (disabled at zero
+        // progress — the disabled button paints muted and executes
+        // nothing), and the Open guide button (React's default variant —
+        // the primary fill).
+        let (sx, sy, sw, sh) = settings_onboarding_guide_switch_rect();
+        let guide_on = self.settings_guide_sidebar.unwrap_or(true);
+        nodes.push(rounded(
+            sx,
+            sy,
+            sw,
+            sh,
+            sh / 2.0,
+            if guide_on { COLOR_RING } else { COLOR_TRACK },
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: if guide_on { sx + sw - 11.0 } else { sx + 11.0 },
+            cy: sy + sh / 2.0,
+            radius: 8.0,
+            fill_rgba: COLOR_WHITE,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 2,
+        });
+        nodes.push(text_node(
+            "Show guide in sidebar",
+            sx + sw + 10.0,
+            sy + 2.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let enabled = onboarding.completed_count > 0;
+        let (rx, ry, rw, rh) = settings_onboarding_reset_rect();
+        nodes.push(rounded(
+            rx,
+            ry,
+            rw,
+            rh,
+            6.0,
+            COLOR_WHITE,
+            if enabled {
+                COLOR_BORDER
+            } else {
+                Rgba(220, 218, 210, 128)
+            },
+            1.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Reset progress",
+            rx,
+            ry + 8.0,
+            rw,
+            16.0,
+            13.0,
+            if enabled { COLOR_TEXT } else { COLOR_MUTED },
+            z + 2,
+        ));
+        let (ox, oy, ow, oh) = settings_onboarding_open_guide_rect();
+        nodes.push(rounded(
+            ox,
+            oy,
+            ow,
+            oh,
+            6.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Open guide",
+            ox,
+            oy + 8.0,
+            ow,
+            16.0,
+            13.0,
+            COLOR_WHITE,
+            z + 2,
+        ));
+    }
+
+    /// The reset confirmation (React's DialogContent: the title, the
+    /// description, and the outline Cancel beside the primary Reset).
+    fn paint_settings_confirm(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        let (dx, dy, dw, dh) = SETTINGS_CONFIRM_BOX;
+        nodes.push(SceneNode::Shadow {
+            x: dx,
+            y: dy,
+            width: dw,
+            height: dh,
+            radius: 16.0,
+            color_rgba: COLOR_SHADOW,
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur_radius: 32.0,
+            spread: 0.0,
+            z_index: Z_DIALOG_BAND,
+        });
+        nodes.push(rounded(
+            dx,
+            dy,
+            dw,
+            dh,
+            16.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Reset getting started progress?",
+            dx + 20.0,
+            dy + 24.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(dw - 40.0),
+            600,
+        ));
+        nodes.push(text_node(
+            "Your checklist will restart from the beginning.",
+            dx + 20.0,
+            dy + 50.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(dw - 40.0),
+        ));
+        let (cancel, reset) = settings_confirm_button_rects();
+        nodes.push(rounded(
+            cancel.0,
+            cancel.1,
+            cancel.2,
+            cancel.3,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Cancel",
+            cancel.0,
+            cancel.1 + 8.0,
+            cancel.2,
+            16.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+        ));
+        nodes.push(rounded(
+            reset.0,
+            reset.1,
+            reset.2,
+            reset.3,
+            6.0,
+            COLOR_RING,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Reset",
+            reset.0,
+            reset.1 + 8.0,
+            reset.2,
+            16.0,
+            13.0,
+            COLOR_WHITE,
+            z + 2,
+        ));
+    }
+
+    /// The integrations page (the org render's per-service cards, or the
+    /// sandbox upsell's banner and group cards; the connect/reconnect
+    /// actions ride the integration OAuth flows — a follow-up lane).
+    fn paint_settings_integrations(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Integrations",
+            "Connect your apps and services to Nomic.",
+        );
+        let Some(page) = self.settings_integrations.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        if page.sandbox {
+            // The upsell banner (border-primary/20 bg-primary/10): the
+            // headline, the Business & Enterprise badge, the copy, and
+            // the Implement Nomic CTA (the sales dialog is the platform
+            // upsell lane's — the banner paints, the CTA is a follow-up).
+            nodes.push(rounded(
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                1322.0,
+                120.0,
+                12.0,
+                Rgba(105, 154, 137, 26),
+                Rgba(105, 154, 137, 51),
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Integrations",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                SETTINGS_PAGE_TOP + 20.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                500,
+            ));
+            nodes.push(rounded(
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 118.0,
+                SETTINGS_PAGE_TOP + 18.0,
+                168.0,
+                24.0,
+                6.0,
+                Rgba(107, 158, 107, 36),
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                "Business & Enterprise",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 128.0,
+                SETTINGS_PAGE_TOP + 23.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+            nodes.push(text_node(
+                "Connect the systems your firm already runs — project delivery, file storage, and communications — so Nomic works on live data. Available on Business and Enterprise.",
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                SETTINGS_PAGE_TOP + 56.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(1000.0),
+            ));
+            // The three group cards (Project delivery, Project
+            // communications, File systems) with their service rows.
+            let groups: [(&str, &str, &[&str]); 3] = [
+                (
+                    "Project delivery",
+                    "Nomic works against live drawings, specs, and project files in Autodesk, Fieldwire, and ProjectWise — so assistants and workflows run on the systems your teams already use.",
+                    &["Autodesk Construction Cloud", "Fieldwire", "ProjectWise"],
+                ),
+                (
+                    "Project communications",
+                    "Bring email into Nomic so assistants can work from project conversations — drafting replies, triaging threads, and starting workflows from the same places your firm coordinates.",
+                    &["Outlook", "Gmail"],
+                ),
+                (
+                    "File systems",
+                    "Keep documents in SharePoint and Egnyte. Nomic connects to the source of truth instead of asking you to re-upload project data.",
+                    &["SharePoint", "Egnyte"],
+                ),
+            ];
+            let mut gy = SETTINGS_PAGE_TOP + 120.0 + 24.0;
+            for (title, description, services) in groups {
+                let card_h = 64.0 + services.len() as f64 * 52.0 + 16.0;
+                self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, gy, 1322.0, card_h));
+                nodes.push(text_node_weighted(
+                    title,
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                    gy + 18.0,
+                    15.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                    600,
+                ));
+                nodes.push(text_node(
+                    description,
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                    gy + 42.0,
+                    13.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(1200.0),
+                ));
+                nodes.push(SceneNode::Rect {
+                    x: SETTINGS_CONTENT_X,
+                    y: gy + 66.0,
+                    width: 1322.0,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z + 1,
+                });
+                for (index, service) in services.iter().enumerate() {
+                    let row_y = gy + 74.0 + index as f64 * 52.0;
+                    nodes.push(rounded(
+                        SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                        row_y + 8.0,
+                        28.0,
+                        28.0,
+                        6.0,
+                        COLOR_TRACK,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 1,
+                    ));
+                    nodes.push(text_node_weighted(
+                        service,
+                        SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 44.0,
+                        row_y + 13.0,
+                        13.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        Some(1000.0),
+                        500,
+                    ));
+                }
+                gy += card_h + 16.0;
+            }
+        } else {
+            // The org render: one card per service with its account rows
+            // (the sign-in states the card carries).
+            let mut cy = SETTINGS_PAGE_TOP;
+            for (service, rows) in &page.rows {
+                let card_h = 88.0 + rows.len() as f64 * 44.0;
+                self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, cy, 1322.0, card_h));
+                nodes.push(text_node_weighted(
+                    service.as_deref().unwrap_or("Integration"),
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                    cy + 20.0,
+                    15.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                    600,
+                ));
+                for (index, row) in rows.iter().enumerate() {
+                    let row_y = cy + 56.0 + index as f64 * 44.0;
+                    let needs_reauth = row
+                        .get("metadata")
+                        .and_then(|metadata| metadata.get("needsReauth"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    nodes.push(text_node(
+                        row.get("id").and_then(Value::as_str).unwrap_or("Account"),
+                        SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                        row_y + 6.0,
+                        13.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        Some(700.0),
+                    ));
+                    if needs_reauth {
+                        nodes.push(rounded(
+                            SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                            row_y,
+                            104.0,
+                            28.0,
+                            6.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            z + 1,
+                        ));
+                        nodes.push(centered_text(
+                            "Reconnect",
+                            SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                            row_y + 6.0,
+                            104.0,
+                            16.0,
+                            12.0,
+                            COLOR_TEXT,
+                            z + 2,
+                        ));
+                    } else {
+                        nodes.push(text_node(
+                            "✓ Ready",
+                            SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 70.0,
+                            row_y + 6.0,
+                            12.0,
+                            COLOR_MUTED,
+                            z + 1,
+                            None,
+                        ));
+                    }
+                }
+                cy += card_h + 16.0;
+            }
+        }
+    }
+
+    /// The MCPs page (the catalog's rows: the installed/not-installed
+    /// plugins with the member auth's labels; the add/detail dialogs are
+    /// the MCP dialogs lane's follow-up).
+    fn paint_settings_mcps(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "MCPs",
+            "Connect MCPs, then choose which ones the assistant may use.",
+        );
+        let Some(plugins) = self.settings_mcp_plugins.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        let mut cy = SETTINGS_PAGE_TOP;
+        for plugin in &plugins {
+            let installed = settings_mcp_installed(plugin);
+            let auth = settings_mcp_auth(plugin);
+            let name = plugin.get("name").and_then(Value::as_str).unwrap_or("MCP");
+            let subtitle = plugin
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let card_h = 84.0;
+            self.paint_settings_card(nodes, z, (SETTINGS_CONTENT_X, cy, 1322.0, card_h));
+            nodes.push(rounded(
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD,
+                cy + 20.0,
+                32.0,
+                32.0,
+                8.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node_weighted(
+                name,
+                SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 44.0,
+                cy + 20.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(900.0),
+                500,
+            ));
+            if !subtitle.is_empty() {
+                nodes.push(text_node(
+                    subtitle,
+                    SETTINGS_CONTENT_X + SETTINGS_CARD_PAD + 44.0,
+                    cy + 42.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(1000.0),
+                ));
+            }
+            if installed && auth == "ready" {
+                nodes.push(text_node(
+                    "✓ Ready",
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 70.0,
+                    cy + 32.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            } else if installed {
+                let label = settings_mcp_authorize_label(auth);
+                nodes.push(rounded(
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 26.0,
+                    104.0,
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z + 1,
+                ));
+                nodes.push(centered_text(
+                    label,
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 32.0,
+                    104.0,
+                    16.0,
+                    12.0,
+                    COLOR_TEXT,
+                    z + 2,
+                ));
+            } else {
+                nodes.push(rounded(
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 26.0,
+                    104.0,
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z + 1,
+                ));
+                nodes.push(centered_text(
+                    "Add",
+                    SETTINGS_CONTENT_RIGHT - SETTINGS_CARD_PAD - 104.0,
+                    cy + 32.0,
+                    104.0,
+                    16.0,
+                    12.0,
+                    COLOR_TEXT,
+                    z + 2,
+                ));
+            }
+            cy += card_h + 12.0;
+        }
+    }
+
+    /// The usage page (the range shell's header + the preset chips, the
+    /// three summary tiles, the daily-spend chart, and the breakdown
+    /// card; the activity card waits on the sessions lane).
+    fn paint_settings_usage(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "Usage",
+            "Your AI spend across sessions and workflows.",
+        );
+        // The preset chips (React's QuickSelectButtonGroup at the header's
+        // right; the active preset carries the filled treatment).
+        let active = self
+            .settings_usage
+            .as_ref()
+            .and_then(|usage| usage.preset.clone())
+            .unwrap_or_else(|| "30d".to_string());
+        for (preset, (px, py, pw, ph)) in settings_usage_preset_rects() {
+            let is_active = preset == active;
+            nodes.push(rounded(
+                px,
+                py,
+                pw,
+                ph,
+                6.0,
+                if is_active { COLOR_TRACK } else { COLOR_WHITE },
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(centered_text(
+                preset,
+                px,
+                py + 8.0,
+                pw,
+                16.0,
+                12.0,
+                COLOR_TEXT,
+                z + 1,
+            ));
+        }
+        let Some(usage) = self.settings_usage.clone() else {
+            nodes.push(text_node(
+                "Loading…",
+                SETTINGS_CONTENT_X,
+                SETTINGS_PAGE_TOP,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+            return;
+        };
+        // The three tiles (the allowance tile's label/amount/detail, the
+        // Spend tile, the Sessions tile).
+        let tile_specs: [(f64, f64); 3] = [
+            (SETTINGS_CONTENT_X, SETTINGS_PAGE_TOP),
+            (
+                SETTINGS_CONTENT_X + SETTINGS_TILE_W + 12.0,
+                SETTINGS_PAGE_TOP,
+            ),
+            (
+                SETTINGS_CONTENT_X + 2.0 * (SETTINGS_TILE_W + 12.0),
+                SETTINGS_PAGE_TOP,
+            ),
+        ];
+        let (allowance_label, allowance_meter, allowance_detail) = usage
+            .allowance
+            .as_ref()
+            .map(settings_describe_allowance)
+            .unwrap_or_else(|| ("Spending limit".to_string(), None, String::new()));
+        let tile_texts: [(String, String, String); 3] = [
+            (
+                allowance_label,
+                match allowance_meter {
+                    Some((used, limit)) => format!(
+                        "{} / {}",
+                        settings_format_cents(used),
+                        settings_format_cents(limit)
+                    ),
+                    None => "No limit".to_string(),
+                },
+                allowance_detail,
+            ),
+            (
+                "Spend".to_string(),
+                settings_format_usd(usage.total_usd),
+                settings_spend_delta(usage.total_usd, usage.previous_total_usd, usage.days),
+            ),
+            (
+                "Sessions".to_string(),
+                usage.session_count.to_string(),
+                if usage.session_count > 0 {
+                    format!(
+                        "{} average per session",
+                        settings_format_usd(usage.session_usd / usage.session_count as f64)
+                    )
+                } else {
+                    "Sessions and workflow runs".to_string()
+                },
+            ),
+        ];
+        for ((tx, ty), (label, value, detail)) in tile_specs.iter().zip(tile_texts.iter()) {
+            self.paint_settings_card(nodes, z, (*tx, *ty, SETTINGS_TILE_W, SETTINGS_TILE_H));
+            nodes.push(text_node(
+                label,
+                tx + 16.0,
+                ty + 16.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(SETTINGS_TILE_W - 32.0),
+            ));
+            nodes.push(text_node_weighted(
+                value,
+                tx + 16.0,
+                ty + 40.0,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(SETTINGS_TILE_W - 32.0),
+                600,
+            ));
+            nodes.push(text_node(
+                detail,
+                tx + 16.0,
+                ty + 76.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(SETTINGS_TILE_W - 32.0),
+            ));
+        }
+        if let Some((used, limit)) = allowance_meter {
+            let meter_y = tile_specs[0].1 + 100.0;
+            nodes.push(rounded(
+                tile_specs[0].0 + 16.0,
+                meter_y,
+                SETTINGS_TILE_W - 32.0,
+                6.0,
+                3.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            let pct = ((used / limit) * 100.0).min(100.0);
+            nodes.push(rounded(
+                tile_specs[0].0 + 16.0,
+                meter_y,
+                ((SETTINGS_TILE_W - 32.0) * pct / 100.0).max(1.5),
+                6.0,
+                3.0,
+                COLOR_RING,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 2,
+            ));
+        }
+        // The daily-spend chart (the bar variant; the empty copy when the
+        // window carries no spend).
+        let (chx, chy, chw, chh) = settings_usage_chart_card();
+        self.paint_settings_card(nodes, z, (chx, chy, chw, chh));
+        nodes.push(text_node_weighted(
+            "Daily spend",
+            chx + 16.0,
+            chy + 18.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "By UTC day",
+            chx + 16.0,
+            chy + 40.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        if usage.daily.is_empty() {
+            nodes.push(text_node(
+                "No spend in this period",
+                chx + 16.0,
+                chy + 120.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(chw - 32.0),
+            ));
+        } else {
+            let count = usage.daily.len();
+            let spark_y = chy + 72.0;
+            let spark_h = chh - 96.0;
+            let spark_w = chw - 32.0;
+            let gap = 3.0;
+            let bar_w = ((spark_w - gap * (count.max(2) - 1) as f64) / count as f64).max(2.0);
+            let max = usage
+                .daily
+                .iter()
+                .map(|(_, spend)| *spend)
+                .fold(0.0_f64, f64::max);
+            for (index, (_, spend)) in usage.daily.iter().enumerate() {
+                let bar_h = if max > 0.0 && *spend > 0.0 {
+                    ((spend / max) * spark_h).max(3.0)
+                } else {
+                    2.0
+                };
+                nodes.push(rounded(
+                    chx + 16.0 + index as f64 * (bar_w + gap),
+                    spark_y + spark_h - bar_h,
+                    bar_w,
+                    bar_h,
+                    2.0,
+                    if *spend > 0.0 {
+                        COLOR_RING
+                    } else {
+                        Rgba(107, 158, 107, 92)
+                    },
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+            }
+        }
+        // The breakdown card (the family chips + the slice rows' share
+        // bars; the selected family rides the published state).
+        let (bx, by, bw, bh) = settings_usage_breakdown_card();
+        self.paint_settings_card(nodes, z, (bx, by, bw, bh));
+        nodes.push(text_node_weighted(
+            "Where it went",
+            bx + 16.0,
+            by + 16.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Share of spend in this period",
+            bx + 16.0,
+            by + 36.0,
+            12.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        let selected = self
+            .settings_usage_breakdown
+            .clone()
+            .unwrap_or_else(|| "source".to_string());
+        for (key, (rx, ry, rw, rh)) in settings_usage_breakdown_rects() {
+            let index = SETTINGS_BREAKDOWN_KEYS
+                .iter()
+                .position(|known| *known == key)
+                .unwrap_or(0);
+            let is_active = key == selected;
+            nodes.push(rounded(
+                rx,
+                ry,
+                rw,
+                rh,
+                6.0,
+                if is_active { COLOR_TRACK } else { COLOR_WHITE },
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            nodes.push(centered_text(
+                SETTINGS_BREAKDOWN_LABELS[index],
+                rx,
+                ry + 6.0,
+                rw,
+                16.0,
+                12.0,
+                COLOR_TEXT,
+                z + 2,
+            ));
+        }
+        let slices = usage
+            .breakdowns
+            .iter()
+            .find(|(key, _)| *key == selected)
+            .map(|(_, slices)| slices.clone())
+            .unwrap_or_default();
+        if slices.is_empty() {
+            let empty = match selected.as_str() {
+                "workflow" => "No workflow runs in this period",
+                "project" => "No project spend in this period",
+                "model" => "No model usage in this period",
+                _ => "No spend in this period",
+            };
+            nodes.push(text_node(
+                empty,
+                bx + 16.0,
+                by + 110.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(bw - 32.0),
+            ));
+        } else {
+            let total = slices.iter().map(|slice| slice.cost_usd).sum::<f64>();
+            let max = slices
+                .iter()
+                .map(|slice| slice.cost_usd)
+                .fold(0.0_f64, f64::max);
+            for (index, slice) in slices.iter().take(6).enumerate() {
+                let row_y = by + 104.0 + index as f64 * 40.0;
+                nodes.push(text_node(
+                    slice.label.as_deref().unwrap_or("Other"),
+                    bx + 16.0,
+                    row_y,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(bw - 160.0),
+                ));
+                nodes.push(text_node_weighted(
+                    &settings_format_usd(slice.cost_usd),
+                    bx + bw - 120.0,
+                    row_y,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(70.0),
+                    600,
+                ));
+                let share = if total > 0.0 {
+                    slice.cost_usd / total
+                } else {
+                    0.0
+                };
+                nodes.push(text_node(
+                    &if share > 0.0 && share < 0.005 {
+                        "<1%".to_string()
+                    } else {
+                        format!("{:.0}%", share * 100.0)
+                    },
+                    bx + bw - 52.0,
+                    row_y,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(36.0),
+                ));
+                nodes.push(rounded(
+                    bx + 16.0,
+                    row_y + 20.0,
+                    bw - 32.0,
+                    6.0,
+                    3.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    bx + 16.0,
+                    row_y + 20.0,
+                    ((bw - 32.0) * (if max > 0.0 { slice.cost_usd / max } else { 0.0 })).max(1.5),
+                    6.0,
+                    3.0,
+                    Rgba(105, 154, 137, 204),
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 2,
+                ));
+            }
+        }
+    }
+}
+
+/// The ⌘K palette's overlay paint (React's GlobalFileSearchDialog) — app
+/// wide: the dialog hosts over every surface the shortcut works on.
+impl AppInteractions {
+    fn palette_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let Some(palette) = self.file_palette.clone() else {
+            return nodes;
+        };
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + 600 + offset;
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = palette.rows.len().min(PALETTE_ROW_CAPACITY);
+        let searching =
+            !palette.query.trim().is_empty() && palette.applied_query != palette.query.trim();
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        nodes.push(SceneNode::Shadow {
+            x: card_x,
+            y: card_y,
+            width: card_w,
+            height: card_h,
+            radius: 16.0,
+            color_rgba: COLOR_SHADOW,
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur_radius: 32.0,
+            spread: 0.0,
+            z_index: z(96),
+        });
+        nodes.push(rounded(
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            16.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(97),
+        ));
+        // The input row (React's CommandInput, h-12, "Search files...").
+        let (content, color) = if palette.query.is_empty() {
+            ("Search files...".to_string(), PLACEHOLDER_COLOR)
+        } else {
+            (palette.query.clone(), COLOR_TEXT)
+        };
+        nodes.push(text_node(
+            &content,
+            card_x + 16.0,
+            card_y + 16.0,
+            14.0,
+            color,
+            z(98),
+            Some(card_w - 48.0),
+        ));
+        if palette.query.is_empty() {
+            // React's empty palette: the affordance copy.
+            nodes.push(text_node(
+                "Start typing to search your files.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if searching {
+            nodes.push(text_node(
+                "Searching…",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if rows == 0 {
+            nodes.push(text_node(
+                "No files found.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else {
+            nodes.push(text_node(
+                "Files",
+                card_x + 16.0,
+                card_y + PALETTE_INPUT_H + 8.0,
+                11.0,
+                COLOR_MUTED,
+                z(99),
+                None,
+            ));
+            for (index, hit) in palette.rows.iter().enumerate().take(rows) {
+                let row_y = card_y + PALETTE_INPUT_H + 12.0 + index as f64 * PALETTE_ROW_H;
+                if palette.cursor == Some(index) {
+                    nodes.push(rounded(
+                        card_x + 4.0,
+                        row_y,
+                        card_w - 8.0,
+                        PALETTE_ROW_H,
+                        6.0,
+                        Rgba(240, 240, 235, 255),
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z(99),
+                    ));
+                }
+                nodes.push(rounded(
+                    card_x + 16.0,
+                    row_y + 8.0,
+                    20.0,
+                    20.0,
+                    4.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_BORDER,
+                    1.0,
+                    z(100),
+                ));
+                nodes.push(text_node(
+                    &hit.name,
+                    card_x + 46.0,
+                    row_y + 8.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(100),
+                    Some(card_w - 64.0),
+                ));
+                if !hit.crumbs.is_empty() {
+                    nodes.push(text_node(
+                        &search_crumbs_text(&hit.crumbs),
+                        card_x + 46.0,
+                        row_y + 26.0,
+                        11.0,
+                        COLOR_MUTED,
+                        z(100),
+                        Some(card_w - 64.0),
+                    ));
+                }
+            }
+        }
+
+        nodes
+    }
 }
 
 // ── Parse parity: the playground's hit targets, paint, and taps ─────────────
@@ -30991,9 +45344,6 @@ impl AppInteractions {
         self.paint_parse_result_blocks(nodes, layout, z);
     }
 }
-
-/// The Docs button's width (px-3 + the 16px glyph + gap-2 + "Docs" +
-/// gap-2 + the 12px arrow glyph; the measured label rides in).
 const PARSE_DOCS_W: f64 = 104.0;
 /// The API Access button's width (px-2.5 + the 14px glyph + gap-1.5 +
 /// the 12px label).
@@ -33085,4 +47435,4063 @@ fn parse_key_value_segments(content: &str) -> Vec<KeyValueSegment> {
         rest = &after[end + 8..];
     }
     segments
+}
+
+// ── Codes parity: the /codes destination and its four pages ─────────────────
+// React's /codes family is a standalone URL route group (`/codes`,
+// `/codes/jurisdictions`, `/codes/documents`, `/codes/model-codes`) under
+// one layout ("Codes Explorer" + four nav tabs); nothing in React's sidebar
+// or dev-tools chrome links into it. The bridge scans the served pages the
+// way React renders them (the pages' client components' props serialize as
+// named flight keys), and the shell adopts those props; every derived
+// surface (stat cards, the jurisdictions table's columns, the processed
+// items, the progress bars) recomputes from the same data React derives it
+// from. No Figma frames exist for any codes surface, so the chrome's
+// styles are React-derived (the workflows page's own convention).
+
+/// The codes family's four pages — React's route group; the layout's
+/// nav tabs name them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodesPage {
+    Explorer,
+    Jurisdictions,
+    Documents,
+    ModelCodes,
+}
+impl CodesPage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Explorer => "explorer",
+            Self::Jurisdictions => "jurisdictions",
+            Self::Documents => "documents",
+            Self::ModelCodes => "model-codes",
+        }
+    }
+    /// The layout tab's label (React's own link text).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Explorer => "Explorer",
+            Self::Jurisdictions => "Jurisdictions",
+            Self::Documents => "Documents",
+            Self::ModelCodes => "Model Codes",
+        }
+    }
+}
+
+/// A hit's process state — search-data's own three states (the folder
+/// statuses' hasFiles/processed pair maps onto them).
+#[derive(Clone, Copy, PartialEq)]
+enum CodesEntryState {
+    Included,
+    Unprocessed,
+    Missing,
+}
+impl CodesEntryState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Included => "included",
+            Self::Unprocessed => "unprocessed",
+            Self::Missing => "missing",
+        }
+    }
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw {
+            Some("included") => Some(Self::Included),
+            Some("unprocessed") => Some(Self::Unprocessed),
+            Some("missing") => Some(Self::Missing),
+            _ => None,
+        }
+    }
+}
+
+/// React's badge-variant maps, verbatim from the two components
+/// (`getTypeBadgeVariant` in documents-filter.tsx; the adoption state's
+/// inline ternary in model-codes-list.tsx).
+fn codes_document_badge_kind(doc_type: &str) -> &'static str {
+    match doc_type {
+        "NEW_ADOPTION" => "default",
+        "ERRATA" => "secondary",
+        _ => "outline",
+    }
+}
+fn codes_adoption_badge_kind(state: &str) -> &'static str {
+    match state {
+        "ADOPTED_WITHOUT_AMENDMENTS" => "default",
+        "ADOPTED_WITH_AMENDMENTS" => "secondary",
+        _ => "outline",
+    }
+}
+
+/// One jurisdiction (React's zod-types.ts shape: slug, name, and the
+/// nullable parentSlug).
+#[derive(Clone)]
+struct CodesJurisdiction {
+    slug: String,
+    name: String,
+    parent_slug: Option<String>,
+}
+/// One model code (the Code schema's own fields).
+#[derive(Clone)]
+struct CodesCode {
+    short_title: String,
+    publisher: String,
+    long_title: Option<String>,
+    family: String,
+    pub_prefix: String,
+    years: Vec<i64>,
+}
+/// One "what the agent sees" model-code hit (search-data's
+/// RelevantModelCode, reduced to the fields the page renders: the badge
+/// reads pubPrefix_codeVersionYear, the state icon reads state, the
+/// grouping reads inclusionReason + sourceJurisdiction).
+#[derive(Clone)]
+struct CodesModelCodeHit {
+    pub_prefix: String,
+    code_version_year: Option<i64>,
+    state: CodesEntryState,
+    inclusion_reason: String,
+    source_jurisdiction: String,
+}
+/// One legislative-document hit (RelevantLegislation reduced to the
+/// rendered fields: the hash badge, the type badge, the name link).
+#[derive(Clone)]
+struct CodesLegislationHit {
+    doc_hash: String,
+    doc_type: String,
+    name: String,
+    state: CodesEntryState,
+    inclusion_reason: String,
+    source_jurisdiction: String,
+}
+/// The agent view's result (search-data's CodeSearchResult; the
+/// file-version ids dedupe the way React's rendered list does).
+#[derive(Clone)]
+struct CodesSearchResult {
+    file_version_ids: Vec<String>,
+    relevant_model_codes: Vec<CodesModelCodeHit>,
+    relevant_legislation: Vec<CodesLegislationHit>,
+}
+/// The explorer page's scanned props (CodesQueryExplorer's props, verbatim).
+#[derive(Clone)]
+struct CodesExplorerData {
+    jurisdictions: Vec<CodesJurisdiction>,
+    codes: Vec<CodesCode>,
+    jurisdiction_code_years: Vec<(String, Vec<i64>)>,
+    code_families: Vec<String>,
+    search_result: Option<CodesSearchResult>,
+    selected_jurisdiction: Option<String>,
+    selected_code_year: Option<i64>,
+    selected_code_family: Option<String>,
+}
+/// One legislative document (the LegislativeDocument schema).
+#[derive(Clone)]
+struct CodesDocument {
+    hash: String,
+    title: String,
+    doc_type: String,
+    jurisdiction_slug: String,
+    effective_date: Option<String>,
+    url: String,
+    affected_codes: Vec<(String, i64)>,
+}
+/// One coverage entry (getLegislativeDocCoverage's record value).
+#[derive(Clone)]
+struct CodesCoverageEntry {
+    hash: String,
+    has_files: bool,
+    processed: bool,
+}
+/// The documents page's scanned props (DocumentsFilter's props).
+#[derive(Clone)]
+struct CodesDocumentsData {
+    documents: Vec<CodesDocument>,
+    jurisdictions: Vec<CodesJurisdiction>,
+    coverage: Vec<CodesCoverageEntry>,
+}
+/// One adoption (the CodeAdoption schema's rendered fields).
+#[derive(Clone)]
+struct CodesAdoption {
+    code_version_code_short_title: String,
+    jurisdiction_slug: String,
+    code_version_year: Option<i64>,
+    jurisdiction_code_year: Option<i64>,
+    adoption_year: Option<i64>,
+    effective_start_date: Option<String>,
+    adoption_state: String,
+}
+/// One pubPrefix year's folder status (CodeYearInfo).
+#[derive(Clone)]
+struct CodesYearInfo {
+    year: i64,
+    processed: bool,
+    has_pdfs: bool,
+    file_id: Option<String>,
+}
+/// The model-codes page's scanned props (ModelCodesList's props).
+#[derive(Clone)]
+struct CodesModelCodesData {
+    codes: Vec<CodesCode>,
+    code_adoptions: Vec<CodesAdoption>,
+    jurisdictions: Vec<CodesJurisdiction>,
+    available_years: Vec<(String, Vec<CodesYearInfo>)>,
+}
+
+fn parse_json_object(json: &str, label: &str) -> Result<Map<String, Value>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid {label} envelope: {err}"))?;
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| format!("{label} page data is not an object"))
+}
+
+fn parse_codes_jurisdictions(value: Option<&Value>) -> Vec<CodesJurisdiction> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let slug = row.get("slug")?.as_str()?.trim().to_string();
+                    if slug.is_empty() {
+                        return None;
+                    }
+                    Some(CodesJurisdiction {
+                        slug,
+                        name: row
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        parent_slug: row
+                            .get("parentSlug")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_codes_codes(value: Option<&Value>) -> Vec<CodesCode> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let short_title = row.get("shortTitle")?.as_str()?.trim().to_string();
+                    if short_title.is_empty() {
+                        return None;
+                    }
+                    Some(CodesCode {
+                        short_title,
+                        publisher: row
+                            .get("publisher")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        long_title: row
+                            .get("longTitle")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        family: row
+                            .get("family")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        pub_prefix: row
+                            .get("pubPrefix")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        years: row
+                            .get("years")
+                            .and_then(Value::as_array)
+                            .map(|years| years.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_codes_entry_state(row: &Value) -> Option<CodesEntryState> {
+    CodesEntryState::parse(row.get("state").and_then(Value::as_str))
+}
+
+/// Parse the scanned explorer page (the bridge's normalized envelope of
+/// the /codes page's own client props). A non-object envelope is
+/// rejected wholesale; the props stay lenient the way the flight stream
+/// delivers them.
+fn parse_codes_explorer_page_data(json: &str) -> Result<CodesExplorerData, String> {
+    let object = parse_json_object(json, "codes explorer")?;
+    // The envelope's primary prop must exist and be an array — a foreign
+    // page's envelope (no codes props at all) adopts nothing, the same
+    // strictness the tags scan's missing-prop throw pins.
+    let jurisdictions_prop = object
+        .get("jurisdictions")
+        .ok_or_else(|| "codes explorer page data carries no jurisdictions prop".to_string())?;
+    if !jurisdictions_prop.is_array() {
+        return Err("codes explorer page data's jurisdictions prop is not an array".to_string());
+    }
+    let search_result = match object.get("searchResult") {
+        Some(Value::Null) | None => None,
+        Some(result) => {
+            let file_version_ids = result
+                .get("fileVersionIds")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let relevant_model_codes = result
+                .get("relevantModelCodes")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(CodesModelCodeHit {
+                                pub_prefix: row
+                                    .get("pubPrefix")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                code_version_year: row
+                                    .get("codeVersionYear")
+                                    .and_then(Value::as_i64),
+                                state: parse_codes_entry_state(row)?,
+                                inclusion_reason: row
+                                    .get("inclusionReason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                source_jurisdiction: row
+                                    .pointer("/sourceJurisdiction/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let relevant_legislation = result
+                .get("relevantLegislation")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(CodesLegislationHit {
+                                doc_hash: row
+                                    .pointer("/document/hash")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                doc_type: row
+                                    .pointer("/document/type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                name: row
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                state: parse_codes_entry_state(row)?,
+                                inclusion_reason: row
+                                    .get("inclusionReason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                source_jurisdiction: row
+                                    .pointer("/sourceJurisdiction/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            // The file version ids dedupe the way React renders the
+            // joined list (the Set around allFileVersionIds).
+            let mut seen = Vec::new();
+            let mut deduped = Vec::new();
+            for id in file_version_ids {
+                if !seen.contains(&id) {
+                    seen.push(id.clone());
+                    deduped.push(id);
+                }
+            }
+            Some(CodesSearchResult {
+                file_version_ids: deduped,
+                relevant_model_codes,
+                relevant_legislation,
+            })
+        }
+    };
+    Ok(CodesExplorerData {
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        codes: parse_codes_codes(object.get("codes")),
+        jurisdiction_code_years: object
+            .get("jurisdictionCodeYears")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .map(|(slug, years)| {
+                        (
+                            slug.clone(),
+                            years
+                                .as_array()
+                                .map(|rows| rows.iter().filter_map(Value::as_i64).collect())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        code_families: object
+            .get("codeFamilies")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        search_result,
+        selected_jurisdiction: object
+            .get("selectedJurisdiction")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        selected_code_year: object.get("selectedCodeYear").and_then(Value::as_i64),
+        selected_code_family: object
+            .get("selectedCodeFamily")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// Parse the scanned documents page (DocumentsFilter's props).
+fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, String> {
+    let object = parse_json_object(json, "codes documents")?;
+    let documents_prop = object
+        .get("documents")
+        .ok_or_else(|| "codes documents page data carries no documents prop".to_string())?;
+    if !documents_prop.is_array() {
+        return Err("codes documents page data's documents prop is not an array".to_string());
+    }
+    let documents = object
+        .get("documents")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let hash = row.get("hash")?.as_str()?.trim().to_string();
+                    if hash.is_empty() {
+                        return None;
+                    }
+                    Some(CodesDocument {
+                        hash,
+                        title: row
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        doc_type: row
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        jurisdiction_slug: row
+                            .get("jurisdictionSlug")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        effective_date: row
+                            .get("effectiveDate")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        url: row
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        affected_codes: row
+                            .get("affectedCodes")
+                            .and_then(Value::as_array)
+                            .map(|rows| {
+                                rows.iter()
+                                    .filter_map(|ac| {
+                                        Some((
+                                            ac.get("codeShortTitle")?.as_str()?.trim().to_string(),
+                                            ac.get("codeYear")?.as_i64()?,
+                                        ))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let coverage = object
+        .get("coverage")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(hash, info)| {
+                    Some(CodesCoverageEntry {
+                        hash: hash.clone(),
+                        has_files: info.get("hasFiles")?.as_bool()?,
+                        processed: info.get("processed")?.as_bool()?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CodesDocumentsData {
+        documents,
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        coverage,
+    })
+}
+
+/// Parse the scanned model-codes page (ModelCodesList's props).
+fn parse_codes_model_codes_page_data(json: &str) -> Result<CodesModelCodesData, String> {
+    let object = parse_json_object(json, "codes model codes")?;
+    let codes_prop = object
+        .get("codes")
+        .ok_or_else(|| "codes model-codes page data carries no codes prop".to_string())?;
+    if !codes_prop.is_array() {
+        return Err("codes model-codes page data's codes prop is not an array".to_string());
+    }
+    let code_adoptions = object
+        .get("codeAdoptions")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some(CodesAdoption {
+                        code_version_code_short_title: row
+                            .get("codeVersionCodeShortTitle")?
+                            .as_str()?
+                            .trim()
+                            .to_string(),
+                        jurisdiction_slug: row
+                            .get("jurisdictionSlug")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        code_version_year: row.get("codeVersionYear").and_then(Value::as_i64),
+                        jurisdiction_code_year: row
+                            .get("jurisdictionCodeYear")
+                            .and_then(Value::as_i64),
+                        adoption_year: row.get("adoptionYear").and_then(Value::as_i64),
+                        effective_start_date: row
+                            .get("effectiveStartDate")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        adoption_state: row
+                            .get("adoptionState")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let available_years = object
+        .get("availableYears")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(pub_prefix, years)| {
+                    let rows = years
+                        .as_object()
+                        .map(|years| {
+                            years
+                                .iter()
+                                .filter_map(|(year, info)| {
+                                    Some(CodesYearInfo {
+                                        year: year.parse::<i64>().ok()?,
+                                        processed: info.get("processed")?.as_bool()?,
+                                        has_pdfs: info.get("hasPdfs")?.as_bool()?,
+                                        file_id: info
+                                            .get("fileId")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (pub_prefix.clone(), rows)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CodesModelCodesData {
+        codes: parse_codes_codes(object.get("codes")),
+        code_adoptions,
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        available_years,
+    })
+}
+
+impl AppInteractions {
+    /// The portable core behind `apply_codes_explorer_page_data` (String
+    /// errors, the native tests' seam).
+    pub fn apply_codes_explorer_page_data_native(
+        &mut self,
+        explorer_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_codes_explorer_page_data_core(explorer_json)
+    }
+    fn apply_codes_explorer_page_data_core(&mut self, explorer_json: &str) -> Result<u32, String> {
+        let parsed = parse_codes_explorer_page_data(explorer_json)?;
+        let count = parsed.jurisdictions.len() as u32;
+        self.codes_explorer = Some(parsed);
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_codes_documents_page_data`.
+    pub fn apply_codes_documents_page_data_native(
+        &mut self,
+        documents_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_codes_documents_page_data_core(documents_json)
+    }
+    fn apply_codes_documents_page_data_core(
+        &mut self,
+        documents_json: &str,
+    ) -> Result<u32, String> {
+        let parsed = parse_codes_documents_page_data(documents_json)?;
+        let count = parsed.documents.len() as u32;
+        self.codes_documents = Some(parsed);
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_codes_model_codes_page_data`.
+    pub fn apply_codes_model_codes_page_data_native(
+        &mut self,
+        model_codes_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_codes_model_codes_page_data_core(model_codes_json)
+    }
+    fn apply_codes_model_codes_page_data_core(
+        &mut self,
+        model_codes_json: &str,
+    ) -> Result<u32, String> {
+        let parsed = parse_codes_model_codes_page_data(model_codes_json)?;
+        let count = parsed.codes.len() as u32;
+        self.codes_model_codes = Some(parsed);
+        Ok(count)
+    }
+
+    /// Open the codes destination the way React mounts the /codes route:
+    /// a fresh view state on the Explorer page (the route's default; the
+    /// selections live in the URL and come back only with the next
+    /// param'd scan). A no-op when the screen is already open.
+    fn enter_codes_screen(&mut self) {
+        if self.codes_screen {
+            return;
+        }
+        self.codes_screen = true;
+        // Misc parity: the destinations are exclusive both ways across
+        // the codes seam (React leaves the gate routes for /codes).
+        self.misc_screen = None;
+        // Onboarding parity: the hub is exclusive both ways across the
+        // codes seam (React leaves /onboarding for /codes).
+        self.leave_onboarding_screen();
+        self.codes_page = CodesPage::Explorer;
+        self.codes_select_open = None;
+        self.codes_documents_jurisdiction = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.codes_copy_seq = 0;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Leave the codes destination the way React navigates away: the
+    /// pages' view state dies with the screen (the scanned data stays
+    /// adopted — the glue refetches on the next open, React's route
+    /// data refetches on the next mount).
+    fn leave_codes_screen(&mut self) {
+        if !self.codes_screen {
+            return;
+        }
+        self.codes_screen = false;
+        self.codes_page = CodesPage::Explorer;
+        self.codes_select_open = None;
+        self.codes_documents_jurisdiction = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.codes_copy_seq = 0;
+    }
+
+    /// The layout's nav tabs, measured in the main column (React's
+    /// layout nav: flex gap-4 of same-styled links under the header —
+    /// React paints no active state, the page's own h1 tells where the
+    /// viewer is).
+    fn codes_tabs(&mut self) -> Vec<(&'static str, CodesPage, f64, f64, f64, f64)> {
+        let mut x = CODES_TAB_X;
+        let mut tabs = Vec::new();
+        for page in [
+            CodesPage::Explorer,
+            CodesPage::Jurisdictions,
+            CodesPage::Documents,
+            CodesPage::ModelCodes,
+        ] {
+            let width = self.measure_width(page.label()).max(24.0);
+            tabs.push((page.label(), page, x, CODES_TAB_Y, width, CODES_TAB_HEIGHT));
+            x += width + CODES_TAB_GAP;
+        }
+        tabs
+    }
+
+    /// The explorer page's stat counts (React's own `stats` object: the
+    /// two scanned lists' lengths).
+    fn codes_stats(&self) -> (usize, usize) {
+        match &self.codes_explorer {
+            Some(explorer) => (explorer.jurisdictions.len(), explorer.codes.len()),
+            None => (0, 0),
+        }
+    }
+
+    /// One jurisdiction's cycle years, from the explorer's
+    /// jurisdictionCodeYears (the adoptions' own derived map).
+    fn codes_jurisdiction_years(&self, slug: &str) -> Vec<i64> {
+        match &self.codes_explorer {
+            Some(explorer) => explorer
+                .jurisdiction_code_years
+                .iter()
+                .find(|(candidate, _)| candidate == slug)
+                .map(|(_, years)| years.clone())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The jurisdictions page's derived rows: React's columns are the
+    /// parentSlug tree (children counts) and the cycle years; the page
+    /// carries no client props of its own, so the explorer scan answers.
+    fn codes_jurisdiction_rows(&mut self) -> Vec<CodesJurisdictionRow> {
+        let explorer = match &self.codes_explorer {
+            Some(explorer) => explorer.clone(),
+            None => return Vec::new(),
+        };
+        explorer
+            .jurisdictions
+            .iter()
+            .enumerate()
+            .map(|(index, jurisdiction)| {
+                let children = explorer
+                    .jurisdictions
+                    .iter()
+                    .filter(|j| j.parent_slug.as_deref() == Some(jurisdiction.slug.as_str()))
+                    .count();
+                let years = self.codes_jurisdiction_years(&jurisdiction.slug);
+                let mut badges = Vec::new();
+                let mut x = CODES_JUR_YEARS_X;
+                for year in &years {
+                    let text = year.to_string();
+                    let width = 16.0 + self.measure_width(&text).max(8.0);
+                    badges.push((
+                        *year,
+                        x,
+                        Self::codes_jur_row_y(index),
+                        width,
+                        CODES_BADGE_HEIGHT,
+                    ));
+                    x += width + CODES_BADGE_GAP;
+                }
+                CodesJurisdictionRow {
+                    name: jurisdiction.name.clone(),
+                    slug: jurisdiction.slug.clone(),
+                    parent_slug: jurisdiction.parent_slug.clone(),
+                    children,
+                    code_years: years,
+                    year_badges: badges,
+                }
+            })
+            .collect()
+    }
+
+    /// One jurisdictions row's top y (the table's fixed rhythm).
+    fn codes_jur_row_y(index: usize) -> f64 {
+        CODES_JUR_ROWS_TOP + index as f64 * CODES_JUR_ROW_PITCH
+    }
+}
+
+/// One derived jurisdictions-table row plus its year badges' tap rects
+/// (the paint and the tap dispatch read the same derived geometry).
+#[derive(Clone)]
+struct CodesJurisdictionRow {
+    name: String,
+    slug: String,
+    parent_slug: Option<String>,
+    children: usize,
+    code_years: Vec<i64>,
+    year_badges: Vec<(i64, f64, f64, f64, f64)>,
+}
+
+/// The codes family's React-derived layout geometry (the layout's
+/// `container mx-auto p-6` mapped onto the desktop frame's main column;
+/// no Figma frames exist for these pages — the styles below are the
+/// React components' own tokens, the same rule the workflows page
+/// paints under).
+const CODES_PAGE_X: f64 = 276.0;
+const CODES_PAGE_RIGHT: f64 = 1896.0;
+const CODES_LAYOUT_TITLE_Y: f64 = 64.0;
+const CODES_LAYOUT_DESC_Y: f64 = 104.0;
+const CODES_TAB_X: f64 = 276.0;
+const CODES_TAB_Y: f64 = 132.0;
+const CODES_TAB_HEIGHT: f64 = 20.0;
+const CODES_TAB_GAP: f64 = 16.0;
+const CODES_PAGE_TOP: f64 = 172.0;
+/// The jurisdictions table's rhythm (the card's header, then the
+/// table's header row, then 44px rows; the Code Years column sits at
+/// its header's x).
+const CODES_JUR_CARD_TOP: f64 = 232.0;
+const CODES_JUR_CARD_TITLE_Y: f64 = 258.0;
+const CODES_JUR_HEADER_Y: f64 = 294.0;
+const CODES_JUR_ROWS_TOP: f64 = 334.0;
+const CODES_JUR_ROW_PITCH: f64 = 44.0;
+const CODES_JUR_YEARS_X: f64 = 1240.0;
+const CODES_BADGE_HEIGHT: f64 = 22.0;
+const CODES_BADGE_GAP: f64 = 4.0;
+
+impl AppInteractions {
+    /// The codes destination's published state block: the open page,
+    /// the layout's tab rects (the tap dispatch's seams), and each
+    /// page's adopted data plus its derived surfaces.
+    fn codes_ui_state(&mut self) -> Value {
+        let tabs = self.codes_tabs();
+        let tabs_json: Vec<Value> = tabs
+            .iter()
+            .map(|(label, page, x, y, width, height)| {
+                json!({
+                    "id": page.as_str(),
+                    "label": label,
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                })
+            })
+            .collect();
+        let (jurisdictions_count, codes_count) = self.codes_stats();
+        let explorer = match &self.codes_explorer {
+            Some(explorer) => {
+                let mut value = json!({
+                    "jurisdictions": explorer.jurisdictions.iter().map(|j| json!({
+                        "slug": j.slug,
+                        "name": j.name,
+                        "parentSlug": j.parent_slug,
+                    })).collect::<Vec<_>>(),
+                    "codes": explorer.codes.iter().map(|c| json!({
+                        "shortTitle": c.short_title,
+                        "publisher": c.publisher,
+                        "longTitle": c.long_title,
+                        "family": c.family,
+                        "pubPrefix": c.pub_prefix,
+                        "years": c.years,
+                    })).collect::<Vec<_>>(),
+                    "jurisdictionCodeYears": explorer.jurisdiction_code_years.iter().map(
+                        |(slug, years)| (slug.clone(), json!(years)),
+                    ).collect::<Map<String, Value>>(),
+                    "codeFamilies": explorer.code_families,
+                    "searchResult": match &explorer.search_result {
+                        Some(result) => json!({
+                            "fileVersionIds": result.file_version_ids,
+                            "relevantModelCodes": result.relevant_model_codes.iter().map(|mc| json!({
+                                "pubPrefix": mc.pub_prefix,
+                                "codeVersionYear": mc.code_version_year,
+                                "state": mc.state.as_str(),
+                                "inclusionReason": mc.inclusion_reason,
+                                "sourceJurisdiction": mc.source_jurisdiction,
+                            })).collect::<Vec<_>>(),
+                            "relevantLegislation": result.relevant_legislation.iter().map(|doc| json!({
+                                "hash": doc.doc_hash,
+                                "type": doc.doc_type,
+                                "name": doc.name,
+                                "state": doc.state.as_str(),
+                                "inclusionReason": doc.inclusion_reason,
+                                "sourceJurisdiction": doc.source_jurisdiction,
+                            })).collect::<Vec<_>>(),
+                        }),
+                        None => Value::Null,
+                    },
+                    "selectedJurisdiction": explorer.selected_jurisdiction,
+                    "selectedCodeYear": explorer.selected_code_year,
+                    "selectedCodeFamily": explorer.selected_code_family,
+                    "stats": {
+                        "jurisdictions": jurisdictions_count,
+                        "codes": codes_count,
+                    },
+                });
+                // The open select's options publish while it is open (the
+                // tap dispatch's menu rows; null while closed).
+                value["selectOptions"] = self.codes_select_options_json();
+                // The three selects' trigger rects (the taps' seams).
+                value["selects"] = json!(["jurisdiction", "codeYear", "codeFamily"]
+                    .iter()
+                    .map(|which| {
+                        let (x, y, width, height) = Self::codes_select_trigger_rect(which);
+                        json!({"id": which, "x": x, "y": y, "width": width, "height": height})
+                    })
+                    .collect::<Vec<_>>());
+                // The stat cards' View All links (the Adoptions card
+                // carries none).
+                value["viewAll"] = json!([
+                    json!({"page": "jurisdictions", "card": 0}),
+                    json!({"page": "model-codes", "card": 1}),
+                    json!({"page": "documents", "card": 3}),
+                ]
+                .iter()
+                .map(|link| {
+                    let (x, y) = self.codes_view_all_rect(link["card"].as_u64().unwrap() as usize);
+                    json!({
+                        "page": link["page"],
+                        "x": x,
+                        "y": y,
+                        "width": CODES_VIEW_ALL_W,
+                        "height": CODES_VIEW_ALL_H,
+                    })
+                })
+                .collect::<Vec<_>>());
+                // The one-shot selection request (the URL-param flow's
+                // observable; the glue refetches /codes with the params
+                // and the adopt replaces the optimistic selection with
+                // the server's own truth).
+                value["selectionRequest"] = if self.codes_selection_request_seq == 0 {
+                    Value::Null
+                } else {
+                    let explorer_ref = self.codes_explorer.as_ref();
+                    json!({
+                        "seq": self.codes_selection_request_seq,
+                        "jurisdiction": explorer_ref.and_then(|e| e.selected_jurisdiction.clone()),
+                        "codeYear": explorer_ref.and_then(|e| e.selected_code_year),
+                        "codeFamily": explorer_ref.and_then(|e| e.selected_code_family.clone()),
+                    })
+                };
+                value
+            }
+            None => Value::Null,
+        };
+        let jurisdictions = self.codes_jurisdiction_rows();
+        let jurisdictions_json = json!({
+            "rows": jurisdictions.iter().map(|row| {
+                json!({
+                    "name": row.name,
+                    "slug": row.slug,
+                    "parentSlug": row.parent_slug,
+                    "children": row.children,
+                    "codeYears": row.code_years,
+                    "yearBadges": row.year_badges.iter().map(|(year, x, y, width, height)| {
+                        json!({"year": year, "x": x, "y": y, "width": width, "height": height})
+                    }).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
+        });
+        let mut documents = match &self.codes_documents {
+            Some(page) => json!({
+                "documents": page.documents.iter().map(|doc| json!({
+                    "hash": doc.hash,
+                    "title": doc.title,
+                    "type": doc.doc_type,
+                    "jurisdictionSlug": doc.jurisdiction_slug,
+                    "effectiveDate": doc.effective_date,
+                    "url": doc.url,
+                    "affectedCodes": doc.affected_codes.iter().map(|(title, year)| {
+                        json!({"codeShortTitle": title, "codeYear": year})
+                    }).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "jurisdictions": page.jurisdictions.iter().map(|j| json!({
+                    "slug": j.slug,
+                    "name": j.name,
+                })).collect::<Vec<_>>(),
+                "coverage": page.coverage.iter().map(|entry| (
+                    entry.hash.clone(),
+                    json!({"hasFiles": entry.has_files, "processed": entry.processed}),
+                )).collect::<Map<String, Value>>(),
+                "filterJurisdiction": self.codes_documents_jurisdiction,
+            }),
+            None => Value::Null,
+        };
+        // The documents page's own seams: the filter's trigger + options,
+        // and the page's derived view (React's own client computations).
+        if let Some(documents) = documents.as_object_mut() {
+            let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+            documents.insert(
+                "filter".to_string(),
+                json!({
+                    "trigger": {"x": tx, "y": ty, "width": tw, "height": th},
+                    "open": self.codes_documents_select_open,
+                    "jurisdiction": self.codes_documents_jurisdiction,
+                }),
+            );
+            if self.codes_documents_select_open {
+                let width = tw.max(240.0);
+                let mut options = vec![("__none__".to_string(), "All jurisdictions".to_string())];
+                if let Some(page) = &self.codes_documents {
+                    let mut slugs: Vec<String> = Vec::new();
+                    for doc in &page.documents {
+                        if !slugs.iter().any(|s| s == &doc.jurisdiction_slug) {
+                            slugs.push(doc.jurisdiction_slug.clone());
+                        }
+                    }
+                    let mut named: Vec<(String, String)> = page
+                        .jurisdictions
+                        .iter()
+                        .filter(|j| slugs.contains(&j.slug))
+                        .map(|j| (j.slug.clone(), j.name.clone()))
+                        .collect();
+                    named.sort_by(|a, b| a.1.cmp(&b.1));
+                    options.extend(named);
+                }
+                documents.insert(
+                    "filterOptions".to_string(),
+                    json!(options
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (value, label))| {
+                            json!({
+                                "value": value,
+                                "label": label,
+                                "x": tx,
+                                "y": ty + th + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                                "width": width,
+                                "height": CODES_SELECT_MENU_ROW_H,
+                            })
+                        })
+                        .collect::<Vec<_>>()),
+                );
+            }
+            let (filtered, (processed, unprocessed, missing), types) = self.codes_documents_view();
+            documents.insert(
+                "visible".to_string(),
+                json!(filtered
+                    .iter()
+                    .map(|&index| {
+                        let doc = &self.codes_documents.as_ref().unwrap().documents[index];
+                        json!({
+                            "hash": doc.hash,
+                            "title": doc.title,
+                            "type": doc.doc_type,
+                            "jurisdictionSlug": doc.jurisdiction_slug,
+                            "effectiveDate": doc.effective_date,
+                            "url": doc.url,
+                            "affectedCodes": doc.affected_codes.iter().map(|(title, year)| {
+                                json!({"codeShortTitle": title, "codeYear": year})
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>()),
+            );
+            documents.insert(
+                "coverageStats".to_string(),
+                json!({
+                    "processed": processed,
+                    "unprocessed": unprocessed,
+                    "missing": missing,
+                    "total": filtered.len(),
+                }),
+            );
+            documents.insert(
+                "typeCounts".to_string(),
+                json!(types
+                    .iter()
+                    .map(|(kind, count)| json!({"type": kind, "count": count}))
+                    .collect::<Vec<_>>()),
+            );
+        }
+        let mut model_codes = match &self.codes_model_codes {
+            Some(page) => json!({
+                "codes": page.codes.iter().map(|c| json!({
+                    "shortTitle": c.short_title,
+                    "publisher": c.publisher,
+                    "longTitle": c.long_title,
+                    "family": c.family,
+                    "pubPrefix": c.pub_prefix,
+                    "years": c.years,
+                })).collect::<Vec<_>>(),
+                "codeAdoptions": page.code_adoptions.iter().map(|a| json!({
+                    "codeVersionCodeShortTitle": a.code_version_code_short_title,
+                    "jurisdictionSlug": a.jurisdiction_slug,
+                    "codeVersionYear": a.code_version_year,
+                    "jurisdictionCodeYear": a.jurisdiction_code_year,
+                    "adoptionYear": a.adoption_year,
+                    "effectiveStartDate": a.effective_start_date,
+                    "adoptionState": a.adoption_state,
+                })).collect::<Vec<_>>(),
+                "jurisdictions": page.jurisdictions.iter().map(|j| json!({
+                    "slug": j.slug,
+                    "name": j.name,
+                })).collect::<Vec<_>>(),
+                "availableYears": page.available_years.iter().map(|(pub_prefix, years)| (
+                    pub_prefix.clone(),
+                    json!(years.iter().map(|info| (
+                        info.year.to_string(),
+                        json!({
+                            "year": info.year,
+                            "processed": info.processed,
+                            "hasPdfs": info.has_pdfs,
+                            "fileId": info.file_id,
+                        })
+                    )).collect::<Map<String, Value>>()),
+                )).collect::<Map<String, Value>>(),
+                "familiesOpen": self.codes_families_open,
+                "accordions": self.codes_accordions_open,
+            }),
+            None => Value::Null,
+        };
+        // The model-codes page's interactive seams: the copy affordance
+        // and its clipboard payload, the progress stats, the processed
+        // items, the family filter, and the accordion triggers.
+        if let Some(model_codes) = model_codes.as_object_mut() {
+            let (copy_x, copy_y) = Self::codes_copy_rect();
+            model_codes.insert(
+                "copy".to_string(),
+                json!({
+                    "x": copy_x,
+                    "y": copy_y,
+                    "width": CODES_COPY_W,
+                    "height": CODES_COPY_H,
+                }),
+            );
+            model_codes.insert(
+                "processedJson".to_string(),
+                Value::from(self.codes_processed_json()),
+            );
+            model_codes.insert(
+                "copySeq".to_string(),
+                json!(if self.codes_copy_seq > 0 {
+                    Value::from(self.codes_copy_seq)
+                } else {
+                    Value::Null
+                }),
+            );
+            model_codes.insert("progress".to_string(), {
+                let (processed, unprocessed, empty, missing) = self.codes_model_progress();
+                json!({
+                    "processed": processed,
+                    "unprocessed": unprocessed,
+                    "empty": empty,
+                    "missing": missing,
+                    "total": processed + unprocessed + empty + missing,
+                })
+            });
+            model_codes.insert(
+                "processedItems".to_string(),
+                json!(self
+                    .codes_processed_items()
+                    .iter()
+                    .map(|(short_title, year)| json!({"shortTitle": short_title, "year": year}))
+                    .collect::<Vec<_>>()),
+            );
+            let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+            let (clear_x, clear_y) = Self::codes_families_clear_rect();
+            let selected = self.codes_family_selected.clone();
+            model_codes.insert(
+                "families".to_string(),
+                json!({
+                    "trigger": {"x": fx, "y": fy, "width": fw, "height": fh},
+                    "selected": selected,
+                    "clear": {"x": clear_x, "y": clear_y, "width": 48.0, "height": 20.0},
+                }),
+            );
+            // The open dropdown's own seams: the search field (the
+            // capture's focus target) and the narrowed option rows.
+            if self.codes_families_open {
+                if let Some((sx, sy, sw, sh)) = self.codes_family_search_rect() {
+                    model_codes.insert(
+                        "familiesSearch".to_string(),
+                        json!({"x": sx, "y": sy, "width": sw, "height": sh}),
+                    );
+                }
+                model_codes.insert(
+                    "familiesOptions".to_string(),
+                    json!(self
+                        .codes_family_rows()
+                        .iter()
+                        .filter(|(value, ..)| value != "__search__")
+                        .map(|(value, label, checked, x, y, w, h)| {
+                            json!({
+                                "value": value,
+                                "label": label,
+                                "checked": checked,
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                            })
+                        })
+                        .collect::<Vec<_>>()),
+                );
+            }
+            // The cards list the family filter leaves visible (React's
+            // filteredCodes; an empty selection is every code).
+            model_codes.insert(
+                "visibleCodes".to_string(),
+                json!(self
+                    .codes_model_codes
+                    .as_ref()
+                    .map(|page| {
+                        page.codes
+                            .iter()
+                            .filter(|code| {
+                                self.codes_family_selected.is_empty()
+                                    || self.codes_family_selected.contains(&code.family)
+                            })
+                            .map(|code| json!({"shortTitle": code.short_title}))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()),
+            );
+            model_codes.insert(
+                "cards".to_string(),
+                json!(self
+                    .codes_model_card_layouts()
+                    .iter()
+                    .map(|card| {
+                        json!({
+                            "shortTitle": card.short_title,
+                            "top": card.top,
+                            "height": card.height,
+                            "triggers": card.triggers.iter().map(|(key, label, ty, th)| {
+                                json!({"key": key, "year": label, "y": ty, "height": th})
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>()),
+            );
+        }
+        json!({
+            "page": self.codes_page.as_str(),
+            "tabs": tabs_json,
+            "explorer": explorer,
+            "jurisdictions": jurisdictions_json,
+            "documents": documents,
+            "modelCodes": model_codes,
+        })
+    }
+
+    /// The open select's option rows (the jurisdiction select, the code
+    /// year select, the code family select) — null while none is open.
+    fn codes_select_options_json(&mut self) -> Value {
+        let Some(which) = self.codes_select_open else {
+            return Value::Null;
+        };
+        let options: Vec<(String, bool)> = match which {
+            "jurisdiction" => {
+                let selected = self
+                    .codes_explorer
+                    .as_ref()
+                    .and_then(|e| e.selected_jurisdiction.clone());
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                if let Some(explorer) = &self.codes_explorer {
+                    for j in &explorer.jurisdictions {
+                        rows.push((j.slug.clone(), selected.as_deref() == Some(j.slug.as_str())));
+                    }
+                }
+                rows
+            }
+            "codeYear" => {
+                let explorer = self.codes_explorer.as_ref();
+                let selected = explorer.and_then(|e| e.selected_code_year);
+                let available: Vec<i64> = explorer
+                    .and_then(|e| {
+                        let selected_slug = e.selected_jurisdiction.as_deref()?;
+                        e.jurisdiction_code_years
+                            .iter()
+                            .find(|(slug, _)| slug == selected_slug)
+                            .map(|(_, years)| years.clone())
+                    })
+                    .unwrap_or_default();
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                for year in available {
+                    rows.push((year.to_string(), selected == Some(year)));
+                }
+                rows
+            }
+            "codeFamily" => {
+                let selected = self
+                    .codes_explorer
+                    .as_ref()
+                    .and_then(|e| e.selected_code_family.clone());
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                if let Some(explorer) = &self.codes_explorer {
+                    for family in &explorer.code_families {
+                        rows.push((family.clone(), selected.as_deref() == Some(family.as_str())));
+                    }
+                }
+                rows
+            }
+            _ => Vec::new(),
+        };
+        let (tx, ty, trigger_w, trigger_h) = Self::codes_select_trigger_rect(which);
+        let width = trigger_w.max(200.0);
+        json!(options
+            .iter()
+            .enumerate()
+            .map(|(index, (value, checked))| {
+                let label = if value == "__none__" {
+                    match which {
+                        "jurisdiction" => "Select jurisdiction",
+                        "codeYear" => "Most recent",
+                        _ => "All families",
+                    }
+                } else {
+                    value.as_str()
+                };
+                json!({
+                    "value": value,
+                    "label": label,
+                    "checked": checked,
+                    "x": tx,
+                    "y": ty + trigger_h + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                    "width": width,
+                    "height": CODES_SELECT_MENU_ROW_H,
+                })
+            })
+            .collect::<Vec<_>>())
+    }
+}
+
+/// The codes pages' React-derived state colors (the components' own
+/// tailwind tokens: emerald-500 / amber-500 / rose-500 / slate-400 for
+/// the progress bars and state badges; the compiled frame's muted track
+/// stands in for bg-muted, the shell's existing idiom).
+const CODES_COLOR_EMERALD: Rgba = Rgba(16, 185, 129, 255);
+const CODES_COLOR_AMBER: Rgba = Rgba(245, 158, 11, 255);
+const CODES_COLOR_ROSE: Rgba = Rgba(244, 63, 94, 255);
+const CODES_COLOR_SLATE: Rgba = Rgba(148, 163, 184, 255);
+const CODES_COLOR_BADGE_OUTLINE: Rgba = Rgba(220, 218, 210, 255);
+const CODES_COLOR_BADGE_SOFT: Rgba = Rgba(236, 240, 236, 255);
+
+/// The explorer's three selects (React's CardContent row: space-y-2
+/// labels over h-9 SelectTriggers — w-[220px], w-[180px], w-[220px] in
+/// flex gap-4 from the card's 24px padding).
+const CODES_SELECT_ROW_Y: f64 = 506.0;
+const CODES_SELECT_H: f64 = 36.0;
+const CODES_SELECT_MENU_ROW_H: f64 = 29.0;
+/// The stat cards' View All links (React's CardContent's text-sm
+/// text-primary link under the count; the Adoptions card carries none).
+const CODES_STAT_CARD_Y: f64 = 236.0;
+const CODES_STAT_CARD_H: f64 = 150.0;
+const CODES_STAT_CARD_W: f64 = 393.0;
+const CODES_STAT_CARD_GAP: f64 = 16.0;
+const CODES_VIEW_ALL_W: f64 = 72.0;
+const CODES_VIEW_ALL_H: f64 = 18.0;
+/// The jurisdictions table's Code Years cell x (the header's fifth
+/// column) — the year badges' home.
+/// The model-codes accordion's copy affordance.
+const CODES_COPY_W: f64 = 88.0;
+const CODES_COPY_H: f64 = 30.0;
+
+impl AppInteractions {
+    /// One select trigger's rect (React's own widths, in the query
+    /// card's content row).
+    fn codes_select_trigger_rect(which: &str) -> (f64, f64, f64, f64) {
+        match which {
+            "jurisdiction" => (300.0, CODES_SELECT_ROW_Y, 220.0, CODES_SELECT_H),
+            "codeYear" => (536.0, CODES_SELECT_ROW_Y, 180.0, CODES_SELECT_H),
+            _ => (732.0, CODES_SELECT_ROW_Y, 220.0, CODES_SELECT_H),
+        }
+    }
+
+    /// The open select's option rows (the menu paints under the trigger,
+    /// the house menus' geometry; the placeholder row leads).
+    fn codes_select_option_rects(
+        &mut self,
+        which: &str,
+    ) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+        let options = self.codes_select_options_json();
+        let Value::Array(rows) = options else {
+            return Vec::new();
+        };
+        let (tx, ty, trigger_w, trigger_h) = Self::codes_select_trigger_rect(which);
+        let width = trigger_w.max(200.0);
+        rows.iter()
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    row["value"].as_str().unwrap_or_default().to_string(),
+                    row["label"].as_str().unwrap_or_default().to_string(),
+                    row["checked"].as_bool().unwrap_or(false),
+                    tx,
+                    ty + trigger_h + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                    width,
+                    CODES_SELECT_MENU_ROW_H,
+                )
+            })
+            .collect()
+    }
+
+    fn codes_select_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        let which = self.codes_select_open?;
+        for (value, _, _, ox, oy, ow, oh) in self.codes_select_option_rects(which) {
+            if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    /// One select choice lands the way React's updateParams does: the
+    /// selection rides the URL, the year resets with a new jurisdiction,
+    /// the placeholder clears all three, and the page refetches with the
+    /// params (the glue's scan request).
+    fn apply_codes_select_option(&mut self, value: &str) {
+        let Some(which) = self.codes_select_open else {
+            return;
+        };
+        self.codes_select_open = None;
+        let placeholder = value == "__none__";
+        if let Some(explorer) = self.codes_explorer.as_mut() {
+            match which {
+                "jurisdiction" => {
+                    if placeholder {
+                        explorer.selected_jurisdiction = None;
+                        explorer.selected_code_year = None;
+                        explorer.selected_code_family = None;
+                    } else {
+                        explorer.selected_jurisdiction = Some(value.to_string());
+                        // React's rule: selecting a jurisdiction clears
+                        // the year (the "most recent" default) and keeps
+                        // the family.
+                        explorer.selected_code_year = None;
+                    }
+                }
+                "codeYear" => {
+                    explorer.selected_code_year = if placeholder {
+                        None
+                    } else {
+                        value.parse::<i64>().ok()
+                    };
+                }
+                _ => {
+                    explorer.selected_code_family = if placeholder {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    };
+                }
+            }
+        }
+        self.codes_selection_request_seq += 1;
+        self.last_action = format!("codes-select:{which}:{value}");
+    }
+
+    /// The layout tab under a tap (every page paints the same four).
+    fn codes_tab_at(&mut self, x: f64, y: f64) -> Option<CodesPage> {
+        self.codes_tabs()
+            .into_iter()
+            .find(|(_, _, tx, ty, tw, th)| x >= *tx && x <= tx + tw && y >= *ty && y <= ty + th)
+            .map(|(_, page, _, _, _, _)| page)
+    }
+
+    /// Switch the open page (React's route navigation inside the
+    /// layout): the transient states die with the page, and the glue's
+    /// page observer fetches the new route's scan.
+    fn select_codes_page(&mut self, page: CodesPage) {
+        if self.codes_page == page {
+            return;
+        }
+        self.codes_page = page;
+        self.codes_select_open = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.last_action = format!("codes-page:{}", page.as_str());
+    }
+
+    /// The explorer page's own taps: the three select triggers and the
+    /// stat cards' View All links (the Adoptions card carries none).
+    fn codes_explorer_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        for which in ["jurisdiction", "codeYear", "codeFamily"] {
+            let (tx, ty, tw, th) = Self::codes_select_trigger_rect(which);
+            if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                // The year select stays disabled until a jurisdiction is
+                // picked (React's disabled prop).
+                let enabled = which != "codeYear"
+                    || self
+                        .codes_explorer
+                        .as_ref()
+                        .and_then(|e| e.selected_jurisdiction.clone())
+                        .is_some_and(|slug| {
+                            !self
+                                .codes_explorer
+                                .as_ref()
+                                .map(|e| {
+                                    e.jurisdiction_code_years
+                                        .iter()
+                                        .any(|(candidate, _)| *candidate == slug)
+                                })
+                                .unwrap_or(false)
+                        });
+                if enabled {
+                    self.codes_select_open = Some(match which {
+                        "jurisdiction" => "jurisdiction",
+                        "codeYear" => "codeYear",
+                        _ => "codeFamily",
+                    });
+                    self.last_action = format!("codes-select-open:{which}");
+                    return Some(self.outcome(1));
+                }
+                self.last_action = "codes-select-disabled:codeYear".to_string();
+                return Some(self.outcome(1));
+            }
+        }
+        for (index, page) in [
+            (0usize, CodesPage::Jurisdictions),
+            (1, CodesPage::ModelCodes),
+            (3, CodesPage::Documents),
+        ] {
+            let (lx, ly) = self.codes_view_all_rect(index);
+            if x >= lx && x <= lx + CODES_VIEW_ALL_W && y >= ly && y <= ly + CODES_VIEW_ALL_H {
+                self.select_codes_page(page);
+                return Some(self.outcome(1));
+            }
+        }
+        None
+    }
+
+    /// One stat card's View All link rect (card index → the link's rect).
+    fn codes_view_all_rect(&self, card_index: usize) -> (f64, f64) {
+        let x = CODES_PAGE_X + card_index as f64 * (CODES_STAT_CARD_W + CODES_STAT_CARD_GAP) + 16.0;
+        (x, CODES_STAT_CARD_Y + 108.0)
+    }
+
+    /// The jurisdictions page's own taps: the year badges (React's
+    /// Code Years links — each navigates to the explorer with the
+    /// selection applied).
+    fn codes_jurisdictions_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let rows = self.codes_jurisdiction_rows();
+        for row in &rows {
+            for (year, bx, by, bw, bh) in &row.year_badges {
+                if x >= *bx && x <= bx + bw && y >= *by && y <= by + bh {
+                    self.codes_page = CodesPage::Explorer;
+                    if let Some(explorer) = self.codes_explorer.as_mut() {
+                        explorer.selected_jurisdiction = Some(row.slug.clone());
+                        explorer.selected_code_year = Some(*year);
+                    }
+                    self.codes_selection_request_seq += 1;
+                    self.last_action = format!("codes-year-badge:{}:{year}", row.slug);
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        None
+    }
+
+    /// The documents page's own taps: the jurisdiction filter's trigger
+    /// (the select is pure client state — no refetch in React).
+    fn codes_documents_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+        if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+            self.codes_documents_select_open = !self.codes_documents_select_open;
+            self.last_action = if self.codes_documents_select_open {
+                "codes-documents-filter-open".to_string()
+            } else {
+                "codes-documents-filter-close".to_string()
+            };
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    fn codes_documents_trigger_rect() -> (f64, f64, f64, f64) {
+        (332.0, 232.0, 280.0, 36.0)
+    }
+
+    fn codes_documents_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        let (tx, ty, tw, _) = Self::codes_documents_trigger_rect();
+        let width = tw.max(240.0);
+        let mut rows = vec![("__none__".to_string(), "All jurisdictions".to_string())];
+        if let Some(page) = &self.codes_documents {
+            // React's dropdown lists the documents' own jurisdictions
+            // (the unique slugs, name-sorted).
+            let mut slugs: Vec<String> = Vec::new();
+            for doc in &page.documents {
+                if !slugs.iter().any(|s| s == &doc.jurisdiction_slug) {
+                    slugs.push(doc.jurisdiction_slug.clone());
+                }
+            }
+            let mut named: Vec<(String, String)> = page
+                .jurisdictions
+                .iter()
+                .filter(|j| slugs.contains(&j.slug))
+                .map(|j| (j.slug.clone(), j.name.clone()))
+                .collect();
+            named.sort_by(|a, b| a.1.cmp(&b.1));
+            rows.extend(named);
+        }
+        rows.iter()
+            .enumerate()
+            .find(|(index, _)| {
+                let oy = ty + 36.0 + 4.0 + *index as f64 * CODES_SELECT_MENU_ROW_H;
+                y >= oy && y <= oy + CODES_SELECT_MENU_ROW_H && x >= tx && x <= tx + width
+            })
+            .map(|(_, (value, _))| value.clone())
+    }
+
+    /// The model-codes page's own taps: the family filter's trigger, the
+    /// accordion triggers, the copy affordance.
+    fn codes_model_codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        if x >= fx && x <= fx + fw && y >= fy && y <= fy + fh {
+            self.codes_families_open = !self.codes_families_open;
+            if self.codes_families_open && self.codes_family_search.is_none() {
+                self.codes_family_search = Some(String::new());
+            }
+            self.last_action = if self.codes_families_open {
+                "codes-families-open".to_string()
+            } else {
+                "codes-families-close".to_string()
+            };
+            return Some(self.outcome(1));
+        }
+        let (cx, cy) = Self::codes_copy_rect();
+        if x >= cx && x <= cx + CODES_COPY_W && y >= cy && y <= cy + CODES_COPY_H {
+            // React's Copy button: the docs JSON rides the clipboard and
+            // the label reads "Copied!" for 2s. The state publishes the
+            // one-shot seq; the glue writes the clipboard payload.
+            self.codes_copy_seq += 1;
+            self.last_action = "codes-copy-processed-json".to_string();
+            return Some(self.outcome(1));
+        }
+        if let Some(key) = self.codes_accordion_trigger_at(x, y) {
+            if self.codes_accordions_open.contains(&key) {
+                self.codes_accordions_open.retain(|open| *open != key);
+                self.last_action = format!("codes-accordion-close:{key}");
+            } else {
+                // React's Accordion type="single" collapsible: opening a
+                // group closes the card's other groups (the same code's
+                // keys share the short-title prefix).
+                let prefix = format!(
+                    "{}-",
+                    key.split_once('-').map(|(title, _)| title).unwrap_or(&key)
+                );
+                self.codes_accordions_open
+                    .retain(|open| *open == key || !open.starts_with(&prefix));
+                self.codes_accordions_open.push(key.clone());
+                self.last_action = format!("codes-accordion-open:{key}");
+            }
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    fn codes_families_trigger_rect() -> (f64, f64, f64, f64) {
+        (420.0, 708.0, 448.0, 36.0)
+    }
+
+    fn codes_copy_rect() -> (f64, f64) {
+        (CODES_PAGE_RIGHT - 24.0 - CODES_COPY_W, CODES_COPY_Y)
+    }
+
+    /// The family dropdown's own rows: the search field (the capture's
+    /// seam), the Clear action when selections exist, and the family
+    /// checkboxes (live-filtered by the search draft).
+    fn codes_family_rows(&mut self) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        let draft = self
+            .codes_family_search
+            .clone()
+            .unwrap_or_default()
+            .to_lowercase();
+        let families: Vec<String> = {
+            let codes = self
+                .codes_model_codes
+                .as_ref()
+                .map(|page| page.codes.clone());
+            let mut families: Vec<String> = codes
+                .unwrap_or_default()
+                .iter()
+                .map(|code| code.family.clone())
+                .collect();
+            families.sort();
+            families.dedup();
+            families
+        };
+        let mut rows = Vec::new();
+        // The search field rides the dropdown's top.
+        rows.push((
+            "__search__".to_string(),
+            draft.clone(),
+            false,
+            fx,
+            fy + fh + 4.0,
+            fw.max(240.0),
+            30.0,
+        ));
+        let mut y = fy + fh + 4.0 + 30.0;
+        for family in families {
+            if !draft.is_empty() && !family.to_lowercase().contains(&draft) {
+                continue;
+            }
+            rows.push((
+                family.clone(),
+                family.clone(),
+                self.codes_family_selected.contains(&family),
+                fx,
+                y,
+                fw.max(240.0),
+                CODES_SELECT_MENU_ROW_H,
+            ));
+            y += CODES_SELECT_MENU_ROW_H;
+        }
+        rows
+    }
+
+    fn codes_family_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        for (value, _, _, ox, oy, ow, oh) in self.codes_family_rows() {
+            if value == "__search__" {
+                continue;
+            }
+            if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn codes_family_search_rect(&mut self) -> Option<(f64, f64, f64, f64)> {
+        self.codes_family_rows()
+            .into_iter()
+            .find(|(value, ..)| value == "__search__")
+            .map(|(_, _, _, x, y, w, h)| (x, y, w, h))
+    }
+
+    /// The model-codes accordion trigger under a tap (each code card's
+    /// Adoption Jurisdictions section is React's single-collapsible
+    /// accordion, keyed per code).
+    fn codes_accordion_trigger_at(&mut self, x: f64, y: f64) -> Option<String> {
+        if !(CODES_PAGE_X + 16.0..=CODES_PAGE_RIGHT - 16.0).contains(&x) {
+            return None;
+        }
+        for card in self.codes_model_card_layouts() {
+            for (key, _, ty, th) in &card.triggers {
+                if y >= *ty && y <= ty + th {
+                    return Some(key.clone());
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The documents page's derived view (the filtered indices, the
+/// coverage stats, the type counts in first-seen order).
+type CodesDocumentsView = (Vec<usize>, (usize, usize, usize), Vec<(String, usize)>);
+
+impl AppInteractions {
+    /// The documents page's derived view (React's own client
+    /// computations): the filtered indices, the coverage stats, and the
+    /// type counts in first-seen order.
+    fn codes_documents_view(&self) -> CodesDocumentsView {
+        let Some(page) = &self.codes_documents else {
+            return (Vec::new(), (0, 0, 0), Vec::new());
+        };
+        let filtered: Vec<usize> = page
+            .documents
+            .iter()
+            .enumerate()
+            .filter(|(_, doc)| {
+                self.codes_documents_jurisdiction
+                    .as_deref()
+                    .is_none_or(|slug| doc.jurisdiction_slug == slug)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let mut processed = 0;
+        let mut unprocessed = 0;
+        let mut missing = 0;
+        let mut types: Vec<(String, usize)> = Vec::new();
+        for &index in &filtered {
+            let doc = &page.documents[index];
+            let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
+            match entry {
+                Some(entry) if entry.processed => processed += 1,
+                Some(entry) if entry.has_files => unprocessed += 1,
+                _ => missing += 1,
+            }
+            if let Some((_, count)) = types.iter_mut().find(|(kind, _)| *kind == doc.doc_type) {
+                *count += 1;
+            } else {
+                types.push((doc.doc_type.clone(), 1));
+            }
+        }
+        (filtered, (processed, unprocessed, missing), types)
+    }
+
+    /// The model-codes list's own progress loop (model-codes-list.tsx):
+    /// (processed, unprocessed, empty, missing) over every code year.
+    fn codes_model_progress(&self) -> (usize, usize, usize, usize) {
+        let Some(page) = &self.codes_model_codes else {
+            return (0, 0, 0, 0);
+        };
+        let mut processed = 0;
+        let mut unprocessed = 0;
+        let mut empty = 0;
+        let mut missing = 0;
+        for code in &page.codes {
+            for year in &code.years {
+                let info = page
+                    .available_years
+                    .iter()
+                    .find(|(prefix, _)| *prefix == code.pub_prefix)
+                    .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                match info {
+                    None => missing += 1,
+                    Some(info) if !info.has_pdfs => empty += 1,
+                    Some(info) if info.processed => processed += 1,
+                    Some(_) => unprocessed += 1,
+                }
+            }
+        }
+        (processed, unprocessed, empty, missing)
+    }
+
+    /// The processed items (shortTitle, year) React's Processed Items
+    /// list paints: every year whose folder status says processed,
+    /// shortTitle-ascending then year-descending.
+    fn codes_processed_items(&self) -> Vec<(String, i64)> {
+        let Some(page) = &self.codes_model_codes else {
+            return Vec::new();
+        };
+        let mut items: Vec<(String, i64)> = Vec::new();
+        for code in &page.codes {
+            for year in &code.years {
+                let processed = page
+                    .available_years
+                    .iter()
+                    .find(|(prefix, _)| *prefix == code.pub_prefix)
+                    .and_then(|(_, years)| years.iter().find(|info| info.year == *year))
+                    .is_some_and(|info| info.processed);
+                if processed {
+                    items.push((code.short_title.clone(), *year));
+                }
+            }
+        }
+        items.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        items
+    }
+
+    /// The docs JSON the page's Copy button carries
+    /// (buildSupportedCodesDocumentationList's output, JSON.stringify'd
+    /// with 2-space indent — React's own serialization).
+    fn codes_processed_json(&self) -> String {
+        let Some(page) = &self.codes_model_codes else {
+            return "[]".to_string();
+        };
+        let items: Vec<Value> = page
+            .codes
+            .iter()
+            .map(|code| {
+                let mut supported = Vec::new();
+                let mut unsupported = Vec::new();
+                for year in &code.years {
+                    let info = page
+                        .available_years
+                        .iter()
+                        .find(|(prefix, _)| *prefix == code.pub_prefix)
+                        .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                    match info {
+                        Some(info) if info.processed => supported.push(*year),
+                        Some(_) => unsupported.push(*year),
+                        None => {}
+                    }
+                }
+                supported.sort_by(|a, b| b.cmp(a));
+                unsupported.sort_by(|a, b| b.cmp(a));
+                let jurisdictions: Vec<&str> = page
+                    .code_adoptions
+                    .iter()
+                    .filter(|a| a.code_version_code_short_title == code.short_title)
+                    .map(|a| a.jurisdiction_slug.as_str())
+                    .collect();
+                let mut adopting = jurisdictions.clone();
+                adopting.sort();
+                adopting.dedup();
+                json!({
+                    "shortTitle": code.short_title,
+                    "longTitle": code.long_title,
+                    "family": code.family,
+                    "supportedYears": supported,
+                    "unsupportedYears": unsupported,
+                    "adoptingJurisdictionCount": adopting.len(),
+                })
+            })
+            .collect();
+        serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// One model-code card's layout: the stacked cards' fixed sections
+    /// (the paint and the accordion triggers share the geometry; the
+    /// open accordions grow their card).
+    fn codes_model_card_layouts(&self) -> Vec<CodesModelCard> {
+        let page = match &self.codes_model_codes {
+            Some(page) => page.clone(),
+            None => return Vec::new(),
+        };
+        let mut cards = Vec::new();
+        let mut top = CODES_MODELS_CARDS_TOP;
+        for code in &page.codes {
+            // The code's adoptions grouped by version year (React's
+            // adoptionsByCode; years sort descending, the self-published
+            // null group last).
+            let mut by_year: Vec<(Option<i64>, Vec<usize>)> = Vec::new();
+            for (index, adoption) in page.code_adoptions.iter().enumerate() {
+                if adoption.code_version_code_short_title != code.short_title {
+                    continue;
+                }
+                match by_year
+                    .iter_mut()
+                    .find(|(year, _)| *year == adoption.code_version_year)
+                {
+                    Some((_, rows)) => rows.push(index),
+                    None => by_year.push((adoption.code_version_year, vec![index])),
+                }
+            }
+            by_year.sort_by(|a, b| match (a.0, b.0) {
+                (Some(x), Some(y)) => y.cmp(&x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+            let header_h = 64.0 + if code.long_title.is_some() { 24.0 } else { 0.0 };
+            let years_h = 56.0;
+            let has_adoptions = !by_year.is_empty();
+            let adopt_label_h = if has_adoptions { 32.0 } else { 28.0 };
+            let mut triggers = Vec::new();
+            let mut acc_y = top + header_h + years_h + adopt_label_h;
+            for (year, rows) in &by_year {
+                let label = year
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "Self-published".to_string());
+                let key = format!(
+                    "{}-{}",
+                    code.short_title,
+                    year.map(|value| value.to_string())
+                        .unwrap_or_else(|| "self-published".to_string())
+                );
+                let open = self.codes_accordions_open.contains(&key);
+                triggers.push((key, label, acc_y, 44.0));
+                acc_y += 44.0;
+                if open {
+                    acc_y += rows.len() as f64 * 44.0 + 8.0;
+                }
+            }
+            let height = if has_adoptions {
+                acc_y - top + 16.0
+            } else {
+                header_h + years_h + adopt_label_h + 16.0
+            };
+            cards.push(CodesModelCard {
+                short_title: code.short_title.clone(),
+                top,
+                height,
+                triggers,
+            });
+            top += height + 16.0;
+        }
+        cards
+    }
+}
+
+/// One model-code card's laid-out geometry (the paint and the tap
+/// dispatch read the same layout).
+struct CodesModelCard {
+    short_title: String,
+    top: f64,
+    height: f64,
+    /// The accordion's year triggers: (key, year label, y, height).
+    triggers: Vec<(String, String, f64, f64)>,
+}
+/// The model-codes page's stacked sections' geometry (the processed
+/// card, the JSON card, the progress card, the filter bar, the cards).
+const CODES_MODELS_CARDS_TOP: f64 = 768.0;
+const CODES_COPY_Y: f64 = 340.0;
+
+impl AppInteractions {
+    /// The families filter's Clear link rect (React's beside-the-trigger
+    /// clear, shown only while selections exist).
+    fn codes_families_clear_rect() -> (f64, f64) {
+        let (_, fy, fw, _) = Self::codes_families_trigger_rect();
+        (fy + fw + 12.0, 708.0 + 8.0)
+    }
+
+    /// The codes destination's own chrome dispatch. Some(outcome) when
+    /// the tap landed on codes chrome; None keeps dispatching (React's
+    /// page lets unrelated taps through its own chrome the same way).
+    fn codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        // The open explorer select routes first (the house menus' rule);
+        // an outside tap closes it and keeps dispatching.
+        if self.codes_select_open.is_some() {
+            if let Some(value) = self.codes_select_option_at(x, y) {
+                self.apply_codes_select_option(&value);
+                return Some(self.outcome(1));
+            }
+            self.codes_select_open = None;
+            self.last_action = "codes-select-close".to_string();
+            return Some(self.outcome(1));
+        }
+        if self.codes_documents_select_open {
+            if let Some(slug) = self.codes_documents_option_at(x, y) {
+                self.codes_documents_jurisdiction = if slug == "__none__" {
+                    None
+                } else {
+                    Some(slug.clone())
+                };
+                self.codes_documents_select_open = false;
+                self.last_action = format!(
+                    "codes-documents-filter:{}",
+                    self.codes_documents_jurisdiction
+                        .clone()
+                        .unwrap_or_default()
+                );
+                return Some(self.outcome(1));
+            }
+            self.codes_documents_select_open = false;
+            self.last_action = "codes-documents-filter-close".to_string();
+            return Some(self.outcome(1));
+        }
+        if self.codes_families_open {
+            // The search field keeps the capture's focus (React's search
+            // input inside the dropdown).
+            if let Some((sx, sy, sw, sh)) = self.codes_family_search_rect() {
+                if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                    self.last_action = "codes-family-search-focus".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            if let Some(family) = self.codes_family_option_at(x, y) {
+                if self.codes_family_selected.contains(&family) {
+                    self.codes_family_selected.retain(|kept| *kept != family);
+                } else {
+                    self.codes_family_selected.push(family.clone());
+                }
+                self.last_action = format!("codes-family-toggle:{family}");
+                return Some(self.outcome(1));
+            }
+            if !self.codes_family_selected.is_empty() {
+                let (clear_x, clear_y) = Self::codes_families_clear_rect();
+                if x >= clear_x && x <= clear_x + 48.0 && y >= clear_y && y <= clear_y + 20.0 {
+                    self.codes_family_selected.clear();
+                    self.last_action = "codes-families-clear".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            self.codes_families_open = false;
+            self.codes_family_search = None;
+            self.last_action = "codes-families-close".to_string();
+            return Some(self.outcome(1));
+        }
+        // The layout's nav tabs (every page's chrome).
+        if let Some(page) = self.codes_tab_at(x, y) {
+            self.select_codes_page(page);
+            return Some(self.outcome(1));
+        }
+        match self.codes_page {
+            CodesPage::Explorer => self.codes_explorer_dispatch(x, y),
+            CodesPage::Jurisdictions => self.codes_jurisdictions_dispatch(x, y),
+            CodesPage::Documents => self.codes_documents_dispatch(x, y),
+            CodesPage::ModelCodes => self.codes_model_codes_dispatch(x, y),
+        }
+    }
+}
+
+impl AppInteractions {
+    /// Paint one React badge pill and return its width (the row's next
+    /// x). React's Badge: a rounded (6px) pill with 12px medium ink and
+    /// 8px side padding; the variant's fill/ink/border are the caller's.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_codes_badge(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        text: &str,
+        x: f64,
+        y: f64,
+        height: f64,
+        fill: Rgba,
+        ink: Rgba,
+        border: Rgba,
+        z: i64,
+    ) -> f64 {
+        let width = 16.0 + self.measure_width(text).max(8.0);
+        nodes.push(rounded(
+            x,
+            y,
+            width,
+            height,
+            6.0,
+            fill,
+            border,
+            if border == Rgba::TRANSPARENT {
+                0.0
+            } else {
+                1.0
+            },
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            text,
+            x + 8.0,
+            y + (height - 18.0) / 2.0,
+            12.0,
+            ink,
+            z + 1,
+            Some(width - 16.0),
+            500,
+        ));
+        width
+    }
+
+    /// Paint one segmented progress bar (React's rounded-full flex bar:
+    /// emerald/amber/rose/slate segments over the muted track).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_codes_bar(
+        nodes: &mut Vec<SceneNode>,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        segments: &[(usize, Rgba)],
+        z: i64,
+    ) {
+        let total: usize = segments.iter().map(|(count, _)| *count).sum();
+        nodes.push(rounded(
+            x,
+            y,
+            width,
+            height,
+            height / 2.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        if total == 0 {
+            return;
+        }
+        let mut cx = x;
+        for (count, color) in segments {
+            if *count == 0 {
+                continue;
+            }
+            let w = width * (*count as f64) / total as f64;
+            nodes.push(rounded(
+                cx,
+                y,
+                w.max(1.0),
+                height,
+                height / 2.0,
+                *color,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            cx += w;
+        }
+    }
+
+    /// The explorer page's paint (React's own layout: the h1, the four
+    /// stat cards, the query card, the coverage cards, the agent view).
+    fn paint_codes_explorer(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        nodes.push(text_node_weighted(
+            "Codes Data Explorer",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            "Browse building codes, jurisdictions, adoptions, and legislative documents. Query to see what the AI agent would receive.",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X),
+        ));
+        // The four stat cards (React's grid-cols-4 gap-4; the counts are
+        // the scanned lists' lengths, the Adoptions card carries the
+        // "Query below" badge — React's own copy).
+        let cards: [(&str, &str, bool); 4] = [
+            ("Jurisdictions", "States, cities, and counties", false),
+            ("Model Codes", "Building and safety codes", false),
+            ("Adoptions", "Jurisdiction code adoptions", true),
+            ("Documents", "Legislative documents", true),
+        ];
+        for (index, (title, description, badge_card)) in cards.iter().enumerate() {
+            let cx = CODES_PAGE_X + index as f64 * (CODES_STAT_CARD_W + CODES_STAT_CARD_GAP);
+            nodes.push(rounded(
+                cx,
+                CODES_STAT_CARD_Y,
+                CODES_STAT_CARD_W,
+                CODES_STAT_CARD_H,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                cx + 58.0,
+                CODES_STAT_CARD_Y + 18.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(CODES_STAT_CARD_W - 74.0),
+                600,
+            ));
+            nodes.push(text_node(
+                description,
+                cx + 16.0,
+                CODES_STAT_CARD_Y + 46.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(CODES_STAT_CARD_W - 32.0),
+            ));
+            let (jurisdictions, codes) = self.codes_stats();
+            let count = match *title {
+                "Jurisdictions" => jurisdictions,
+                "Model Codes" => codes,
+                _ => 0,
+            };
+            if *badge_card {
+                self.paint_codes_badge(
+                    nodes,
+                    "Query below",
+                    cx + 16.0,
+                    CODES_STAT_CARD_Y + 74.0,
+                    26.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            } else {
+                nodes.push(text_node_weighted(
+                    &count.to_string(),
+                    cx + 16.0,
+                    CODES_STAT_CARD_Y + 66.0,
+                    30.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                    700,
+                ));
+            }
+            if *title != "Adoptions" {
+                let (lx, ly) = self.codes_view_all_rect(index);
+                nodes.push(text_node(
+                    "View All →",
+                    lx,
+                    ly + 1.0,
+                    13.0,
+                    COLOR_PRIMARY,
+                    z + 1,
+                    Some(CODES_VIEW_ALL_W + 8.0),
+                ));
+            }
+        }
+        // The query card (React's CodesQueryExplorer card).
+        let card_y = 402.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            card_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            96.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Query by Jurisdiction",
+            CODES_PAGE_X + 52.0,
+            card_y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Select a jurisdiction to see what the agent would search. This uses the exact same function the agent uses.",
+            CODES_PAGE_X + 24.0,
+            card_y + 50.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0),
+        ));
+        for (label, which, _optional) in [
+            ("Jurisdiction", "jurisdiction", false),
+            ("Code Year (optional)", "codeYear", true),
+            ("Code Family (optional)", "codeFamily", true),
+        ] {
+            let (tx, _ty, tw, _th) = Self::codes_select_trigger_rect(which);
+            nodes.push(text_node(
+                label,
+                tx,
+                card_y + 84.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(tw),
+            ));
+        }
+        // The three triggers paint their current selection (React's
+        // SelectValue: the placeholder when none).
+        let (selected_jurisdiction, selected_year, selected_family) = match &self.codes_explorer {
+            Some(explorer) => (
+                explorer.selected_jurisdiction.clone(),
+                explorer.selected_code_year,
+                explorer.selected_code_family.clone(),
+            ),
+            None => (None, None, None),
+        };
+        let jurisdiction_name = selected_jurisdiction.as_deref().and_then(|slug| {
+            self.codes_explorer
+                .as_ref()
+                .and_then(|e| e.jurisdictions.iter().find(|j| j.slug == slug))
+                .map(|j| j.name.clone())
+        });
+        for (label, which, current) in [
+            ("Select jurisdiction", "jurisdiction", jurisdiction_name),
+            (
+                "Most recent",
+                "codeYear",
+                selected_year.map(|y| y.to_string()),
+            ),
+            ("All families", "codeFamily", selected_family),
+        ] {
+            let (tx, ty, tw, th) = Self::codes_select_trigger_rect(which);
+            let disabled = which == "codeYear" && selected_jurisdiction.is_none();
+            nodes.push(rounded(
+                tx,
+                ty,
+                tw,
+                th,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                current.as_deref().unwrap_or(label),
+                tx + 12.0,
+                ty + 8.0,
+                14.0,
+                if current.is_some() {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+                z + 2,
+                Some(tw - 24.0),
+            ));
+            let _ = disabled;
+        }
+        // The queried page's results (React's own sections, from the
+        // server's fresh scan).
+        let Some(explorer) = self.codes_explorer.clone() else {
+            return;
+        };
+        let Some(result) = &explorer.search_result else {
+            return;
+        };
+        let mut included = 0usize;
+        let mut unprocessed = 0usize;
+        let mut missing = 0usize;
+        for mc in &result.relevant_model_codes {
+            match mc.state {
+                CodesEntryState::Included => included += 1,
+                CodesEntryState::Unprocessed => unprocessed += 1,
+                CodesEntryState::Missing => missing += 1,
+            }
+        }
+        let coverage_y = 560.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            coverage_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            96.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Model Code Coverage",
+            CODES_PAGE_X + 16.0,
+            coverage_y + 16.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let legend: Vec<String> = vec![
+            format!("Processed ({included})"),
+            format!("Unprocessed ({unprocessed})"),
+            format!("Missing ({missing})"),
+        ];
+        let mut legend_x = CODES_PAGE_RIGHT - 24.0;
+        for text in legend.iter().rev() {
+            let width = self.measure_width(text);
+            legend_x -= width;
+            nodes.push(text_node(
+                text,
+                legend_x,
+                coverage_y + 18.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            legend_x -= 12.0;
+        }
+        Self::paint_codes_bar(
+            nodes,
+            CODES_PAGE_X + 16.0,
+            coverage_y + 56.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+            12.0,
+            &[
+                (included, CODES_COLOR_EMERALD),
+                (unprocessed, CODES_COLOR_AMBER),
+                (missing, CODES_COLOR_ROSE),
+            ],
+            z + 1,
+        );
+        // The legislative coverage card (the docs' own loop).
+        let mut doc_processed = 0usize;
+        let mut doc_unprocessed = 0usize;
+        let mut doc_missing = 0usize;
+        for doc in &result.relevant_legislation {
+            match doc.state {
+                CodesEntryState::Included => doc_processed += 1,
+                CodesEntryState::Unprocessed => doc_unprocessed += 1,
+                CodesEntryState::Missing => doc_missing += 1,
+            }
+        }
+        let doc_total = doc_processed + doc_unprocessed + doc_missing;
+        if doc_total > 0 {
+            let leg_y = coverage_y + 112.0;
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                leg_y,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                112.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Legislative Document Coverage",
+                CODES_PAGE_X + 16.0,
+                leg_y + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            nodes.push(text_node(
+                &format!("{doc_total} documents"),
+                CODES_PAGE_RIGHT - 24.0 - self.measure_width(&format!("{doc_total} documents")),
+                leg_y + 16.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            Self::paint_codes_bar(
+                nodes,
+                CODES_PAGE_X + 16.0,
+                leg_y + 44.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                12.0,
+                &[
+                    (doc_processed, CODES_COLOR_EMERALD),
+                    (doc_unprocessed, CODES_COLOR_AMBER),
+                    (doc_missing, CODES_COLOR_ROSE),
+                ],
+                z + 1,
+            );
+            let legend_line = format!(
+                "{} processed    {} unprocessed    {} missing",
+                doc_processed, doc_unprocessed, doc_missing
+            );
+            nodes.push(text_node(
+                &legend_line,
+                CODES_PAGE_X + 16.0,
+                leg_y + 76.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        // The agent view (React's bordered card: the file-version ids,
+        // the model-code badge groups, the legislative docs).
+        let agent_y = coverage_y + 240.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            agent_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            220.0,
+            8.0,
+            COLOR_WHITE,
+            Rgba(105, 154, 137, 51),
+            2.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "What the Agent Sees",
+            CODES_PAGE_X + 24.0,
+            agent_y + 20.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "This is exactly what the AI agent receives when querying with these parameters (using getCodesSearchData)",
+            CODES_PAGE_X + 24.0,
+            agent_y + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0),
+        ));
+        let ids = &result.file_version_ids;
+        nodes.push(text_node_weighted(
+            &format!("All File Version IDs ({})", ids.len()),
+            CODES_PAGE_X + 24.0,
+            agent_y + 72.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        if ids.is_empty() {
+            nodes.push(text_node(
+                "No processed files available",
+                CODES_PAGE_X + 24.0,
+                agent_y + 96.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        } else {
+            let joined = ids.join(", ");
+            nodes.push(rounded(
+                CODES_PAGE_X + 24.0,
+                agent_y + 94.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+                44.0,
+                6.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &joined,
+                CODES_PAGE_X + 32.0,
+                agent_y + 108.0,
+                12.0,
+                COLOR_MUTED,
+                z + 2,
+                Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 64.0),
+            ));
+        }
+        // The model-code badges (React's grouping: direct first, then the
+        // inherited groups per source jurisdiction, each sorted by state).
+        let mut badge_y = agent_y + 156.0;
+        nodes.push(text_node_weighted(
+            &format!("Model Codes ({})", result.relevant_model_codes.len()),
+            CODES_PAGE_X + 24.0,
+            badge_y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        badge_y += 24.0;
+        let direct: Vec<&CodesModelCodeHit> = Self::codes_sorted_hits(&result.relevant_model_codes)
+            .into_iter()
+            .filter(|hit| hit.inclusion_reason == "code")
+            .collect();
+        if !direct.is_empty() {
+            nodes.push(text_node(
+                "Direct adoptions:",
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            badge_y += 24.0;
+        }
+        let mut x = CODES_PAGE_X + 24.0;
+        for mc in &direct {
+            let text = Self::codes_hit_badge_text(mc);
+            if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
+                x = CODES_PAGE_X + 24.0;
+                badge_y += 26.0;
+            }
+            let w = self.paint_codes_badge(
+                nodes,
+                &text,
+                x,
+                badge_y,
+                22.0,
+                COLOR_WHITE,
+                COLOR_TEXT,
+                CODES_COLOR_BADGE_OUTLINE,
+                z + 1,
+            );
+            x += w + 8.0;
+        }
+        badge_y += 30.0;
+        // The inherited groups (React's per-source grouping).
+        let mut sources: Vec<&str> = Vec::new();
+        for mc in &result.relevant_model_codes {
+            if mc.inclusion_reason == "parent"
+                && !sources.contains(&mc.source_jurisdiction.as_str())
+            {
+                sources.push(mc.source_jurisdiction.as_str());
+            }
+        }
+        for source in sources {
+            nodes.push(text_node(
+                &format!("Inherited from {source}:"),
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            badge_y += 20.0;
+            let mut x = CODES_PAGE_X + 24.0;
+            for mc in Self::codes_sorted_hits(&result.relevant_model_codes) {
+                if mc.inclusion_reason != "parent" || mc.source_jurisdiction != source {
+                    continue;
+                }
+                let text = Self::codes_hit_badge_text(mc);
+                if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
+                    x = CODES_PAGE_X + 24.0;
+                    badge_y += 26.0;
+                }
+                let w = self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    x,
+                    badge_y,
+                    22.0,
+                    COLOR_WHITE,
+                    COLOR_TEXT,
+                    CODES_COLOR_BADGE_OUTLINE,
+                    z + 1,
+                );
+                x += w + 8.0;
+            }
+            badge_y += 30.0;
+        }
+        // The legislative docs (the same grouping).
+        nodes.push(text_node_weighted(
+            &format!(
+                "Legislative Documents ({})",
+                result.relevant_legislation.len()
+            ),
+            CODES_PAGE_X + 24.0,
+            badge_y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        badge_y += 24.0;
+        for doc in Self::codes_sorted_legislation(&result.relevant_legislation) {
+            let label = format!("{} {}", doc.doc_hash, doc.name);
+            let _ = label;
+            nodes.push(text_node(
+                &doc.name,
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                13.0,
+                COLOR_PRIMARY,
+                z + 1,
+                Some(360.0),
+            ));
+            nodes.push(text_node(
+                &doc.doc_type,
+                CODES_PAGE_X + 396.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(140.0),
+            ));
+            nodes.push(text_node(
+                &doc.doc_hash,
+                CODES_PAGE_X + 548.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(200.0),
+            ));
+            badge_y += 22.0;
+        }
+    }
+
+    /// The hits in React's own order (sortByState: included, then
+    /// unprocessed, then missing).
+    fn codes_sorted_hits(hits: &[CodesModelCodeHit]) -> Vec<&CodesModelCodeHit> {
+        let mut sorted: Vec<&CodesModelCodeHit> = hits.iter().collect();
+        sorted.sort_by_key(|hit| match hit.state {
+            CodesEntryState::Included => 0,
+            CodesEntryState::Unprocessed => 1,
+            CodesEntryState::Missing => 2,
+        });
+        sorted
+    }
+
+    fn codes_hit_badge_text(hit: &CodesModelCodeHit) -> String {
+        match hit.code_version_year {
+            Some(year) => format!("{}_{}", hit.pub_prefix, year),
+            None => hit.pub_prefix.clone(),
+        }
+    }
+
+    fn codes_sorted_legislation(docs: &[CodesLegislationHit]) -> Vec<&CodesLegislationHit> {
+        let mut sorted: Vec<&CodesLegislationHit> = docs.iter().collect();
+        sorted.sort_by_key(|doc| match doc.state {
+            CodesEntryState::Included => 0,
+            CodesEntryState::Unprocessed => 1,
+            CodesEntryState::Missing => 2,
+        });
+        sorted
+    }
+}
+
+impl AppInteractions {
+    /// The jurisdictions page's paint (React's server-rendered table).
+    fn paint_codes_jurisdictions(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let (count, top_level) = self.codes_jurisdiction_headline();
+        nodes.push(text_node_weighted(
+            "Jurisdictions",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} jurisdictions across {top_level} top-level regions"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            CODES_JUR_CARD_TOP,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            620.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "All Jurisdictions",
+            CODES_PAGE_X + 24.0,
+            CODES_JUR_CARD_TITLE_Y,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        for (header, hx) in [
+            ("Name", 300.0),
+            ("Slug", 560.0),
+            ("Parent", 800.0),
+            ("Children", 1040.0),
+            ("Code Years", CODES_JUR_YEARS_X),
+        ] {
+            nodes.push(text_node(
+                header,
+                hx,
+                CODES_JUR_HEADER_Y,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let rows = self.codes_jurisdiction_rows();
+        for (index, row) in rows.iter().enumerate() {
+            let ry = Self::codes_jur_row_y(index);
+            nodes.push(text_node_weighted(
+                &row.name,
+                300.0,
+                ry + 6.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(220.0),
+                500,
+            ));
+            nodes.push(rounded(
+                560.0,
+                ry + 4.0,
+                16.0 + self.measure_width(&row.slug).max(8.0),
+                22.0,
+                4.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &row.slug,
+                568.0,
+                ry + 9.0,
+                12.0,
+                COLOR_MUTED,
+                z + 2,
+                None,
+            ));
+            match &row.parent_slug {
+                Some(parent) => {
+                    let w = self.paint_codes_badge(
+                        nodes,
+                        parent,
+                        800.0,
+                        ry + 4.0,
+                        22.0,
+                        COLOR_WHITE,
+                        COLOR_TEXT,
+                        CODES_COLOR_BADGE_OUTLINE,
+                        z + 1,
+                    );
+                    let _ = w;
+                }
+                None => nodes.push(text_node(
+                    "—",
+                    800.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                )),
+            }
+            if row.children > 0 {
+                let text = format!("{} children", row.children);
+                self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    1040.0,
+                    ry + 4.0,
+                    22.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            } else {
+                nodes.push(text_node(
+                    "—",
+                    1040.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+            if row.year_badges.is_empty() {
+                nodes.push(text_node(
+                    "—",
+                    CODES_JUR_YEARS_X,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+            for (year, bx, by, bw, _bh) in &row.year_badges {
+                nodes.push(rounded(
+                    *bx,
+                    *by,
+                    *bw,
+                    CODES_BADGE_HEIGHT,
+                    6.0,
+                    COLOR_PRIMARY,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(text_node(
+                    &year.to_string(),
+                    bx + 8.0,
+                    by + 2.0,
+                    12.0,
+                    COLOR_WHITE,
+                    z + 2,
+                    Some(*bw - 16.0),
+                ));
+            }
+        }
+    }
+
+    /// The jurisdictions headline's own derivation (React's page: the
+    /// total count and the top-level regions' count).
+    fn codes_jurisdiction_headline(&self) -> (usize, usize) {
+        match &self.codes_explorer {
+            Some(explorer) => {
+                let top_level = explorer
+                    .jurisdictions
+                    .iter()
+                    .filter(|j| j.parent_slug.is_none())
+                    .count();
+                (explorer.jurisdictions.len(), top_level)
+            }
+            None => (0, 0),
+        }
+    }
+
+    /// The documents page's paint (the filter row, the coverage card,
+    /// the type-count cards, the documents table).
+    fn paint_codes_documents(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let (count, jurisdiction_count) = match &self.codes_documents {
+            Some(page) => {
+                let mut jurisdictions: Vec<&str> = Vec::new();
+                for doc in &page.documents {
+                    if !jurisdictions.contains(&doc.jurisdiction_slug.as_str()) {
+                        jurisdictions.push(&doc.jurisdiction_slug);
+                    }
+                }
+                (page.documents.len(), jurisdictions.len())
+            }
+            None => (0, 0),
+        };
+        nodes.push(text_node_weighted(
+            "Legislative Documents",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} documents across {jurisdiction_count} jurisdictions"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        // The filter row (React's label + Select w-[280px]).
+        nodes.push(text_node(
+            "Jurisdiction",
+            292.0,
+            240.0,
+            14.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+        let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+        nodes.push(rounded(
+            tx,
+            ty,
+            tw,
+            th,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let selected_name = self
+            .codes_documents_jurisdiction
+            .as_deref()
+            .and_then(|slug| {
+                self.codes_documents.as_ref().and_then(|page| {
+                    page.jurisdictions
+                        .iter()
+                        .find(|j| j.slug == slug)
+                        .map(|j| j.name.clone())
+                })
+            });
+        nodes.push(text_node(
+            selected_name.as_deref().unwrap_or("All jurisdictions"),
+            tx + 12.0,
+            ty + 8.0,
+            14.0,
+            if selected_name.is_some() {
+                COLOR_TEXT
+            } else {
+                COLOR_MUTED
+            },
+            z + 1,
+            Some(tw - 24.0),
+        ));
+        if self.codes_documents_jurisdiction.is_some() {
+            let (_, _, _, types) = self.codes_documents_columns();
+            let visible = self.codes_documents_view().0.len();
+            nodes.push(text_node(
+                &format!("{visible} documents"),
+                tx + tw + 16.0,
+                ty + 8.0,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            let _ = types;
+        }
+        // The coverage card (the filtered set's own stats).
+        let (_, (processed, unprocessed, missing), _) = self.codes_documents_view();
+        let total = processed + unprocessed + missing;
+        if total > 0 {
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                292.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                112.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Coverage",
+                CODES_PAGE_X + 24.0,
+                308.0,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            Self::paint_codes_bar(
+                nodes,
+                CODES_PAGE_X + 24.0,
+                344.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+                16.0,
+                &[
+                    (processed, CODES_COLOR_EMERALD),
+                    (unprocessed, CODES_COLOR_AMBER),
+                    (missing, CODES_COLOR_ROSE),
+                ],
+                z + 1,
+            );
+            let mut legend_x = CODES_PAGE_X + 24.0;
+            for (text, color) in [
+                (format!("Processed: {processed}"), CODES_COLOR_EMERALD),
+                (format!("Unprocessed: {unprocessed}"), CODES_COLOR_AMBER),
+                (format!("Missing: {missing}"), CODES_COLOR_ROSE),
+            ] {
+                nodes.push(rounded(
+                    legend_x,
+                    380.0,
+                    12.0,
+                    12.0,
+                    6.0,
+                    color,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                let w = self.measure_width(&text);
+                nodes.push(text_node(
+                    &text,
+                    legend_x + 18.0,
+                    378.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                ));
+                let _ = w;
+                let next = legend_x + 18.0 + self.measure_width(&text) + 24.0;
+                legend_x = next;
+            }
+        }
+        // The per-type count cards (React's grid-cols-3).
+        let types = self.codes_documents_view().2;
+        for (index, (kind, count)) in types.iter().enumerate() {
+            let cx = CODES_PAGE_X + index as f64 * (529.0 + 16.0);
+            nodes.push(rounded(
+                cx,
+                424.0,
+                529.0,
+                88.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            let (fill, ink, border) = match Self::codes_type_badge_colors(kind) {
+                0 => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
+                _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(
+                nodes,
+                kind,
+                cx + 24.0,
+                424.0 + 30.0,
+                24.0,
+                fill,
+                ink,
+                border,
+                z + 1,
+            );
+            nodes.push(text_node_weighted(
+                &count.to_string(),
+                cx + 529.0 - 24.0 - self.measure_width(&count.to_string()),
+                424.0 + 24.0,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                700,
+            ));
+        }
+        // The documents table (React's Card + Table).
+        let table_y = 528.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            table_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            480.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let title = match &self.codes_documents_jurisdiction {
+            None => "All Documents".to_string(),
+            Some(slug) => {
+                let name = self
+                    .codes_documents
+                    .as_ref()
+                    .and_then(|page| {
+                        page.jurisdictions
+                            .iter()
+                            .find(|j| j.slug == *slug)
+                            .map(|j| j.name.clone())
+                    })
+                    .unwrap_or_else(|| slug.clone());
+                format!("Documents for {name}")
+            }
+        };
+        nodes.push(text_node_weighted(
+            &title,
+            CODES_PAGE_X + 24.0,
+            table_y + 24.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let unfiltered = self.codes_documents_jurisdiction.is_none();
+        let mut headers: Vec<(&str, f64)> =
+            vec![("Status", 300.0), ("Title", 560.0), ("Type", 1060.0)];
+        if unfiltered {
+            headers.push(("Jurisdiction", 1180.0));
+        }
+        headers.extend([("Effective Date", 1340.0), ("Affected Codes", 1520.0)]);
+        for (header, hx) in &headers {
+            nodes.push(text_node(
+                header,
+                *hx,
+                table_y + 60.0,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let (visible, _, _) = self.codes_documents_view();
+        let page = self.codes_documents.clone();
+        let Some(page) = page else {
+            return;
+        };
+        for (row_index, doc_index) in visible.iter().enumerate() {
+            let doc = &page.documents[*doc_index];
+            let ry = table_y + 100.0 + row_index as f64 * 44.0;
+            // The status badge: processed emerald, unprocessed amber,
+            // missing outline (React's own mapping).
+            let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
+            let (fill, ink, border) = match entry {
+                Some(entry) if entry.processed => {
+                    (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
+                }
+                Some(entry) if entry.has_files => {
+                    (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT)
+                }
+                _ => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(nodes, &doc.hash, 300.0, ry, 24.0, fill, ink, border, z + 1);
+            nodes.push(text_node(
+                &doc.title,
+                560.0,
+                ry + 5.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(480.0),
+            ));
+            let (fill, ink, border) = match Self::codes_type_badge_colors(&doc.doc_type) {
+                0 => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
+                _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(
+                nodes,
+                &doc.doc_type,
+                1060.0,
+                ry,
+                24.0,
+                fill,
+                ink,
+                border,
+                z + 1,
+            );
+            if unfiltered {
+                nodes.push(text_node(
+                    &doc.jurisdiction_slug,
+                    1180.0,
+                    ry + 6.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(140.0),
+                ));
+            }
+            let date = doc
+                .effective_date
+                .as_deref()
+                .map(codes_effective_date_label)
+                .unwrap_or_else(|| "—".to_string());
+            nodes.push(text_node(
+                &date,
+                1340.0,
+                ry + 5.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(160.0),
+            ));
+            let mut ax = 1520.0;
+            for (title, year) in doc.affected_codes.iter().take(3) {
+                let text = format!("{title} {year}");
+                let w = self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    ax,
+                    ry,
+                    22.0,
+                    COLOR_WHITE,
+                    COLOR_TEXT,
+                    CODES_COLOR_BADGE_OUTLINE,
+                    z + 1,
+                );
+                ax += w + 6.0;
+            }
+            if doc.affected_codes.len() > 3 {
+                let text = format!("+{}", doc.affected_codes.len() - 3);
+                self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    ax,
+                    ry,
+                    22.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            }
+        }
+    }
+
+    /// React's badge-variant map as a paint triple index (0 default,
+    /// 1 secondary, 2 outline).
+    fn codes_type_badge_colors(doc_type: &str) -> u8 {
+        match codes_document_badge_kind(doc_type) {
+            "default" => 0,
+            "secondary" => 1,
+            _ => 2,
+        }
+    }
+
+    /// The documents table's column plan (kept with the paint).
+    fn codes_documents_columns(&self) -> (f64, f64, f64, usize) {
+        (300.0, 560.0, 1060.0, 6)
+    }
+}
+
+/// React's `new Date(effectiveDate).toLocaleDateString()` for the
+/// documents table (the shell's deterministic locale form).
+fn codes_effective_date_label(iso: &str) -> String {
+    let date = iso.split('T').next().unwrap_or(iso);
+    let mut parts = date.split('-');
+    let year = parts.next().unwrap_or("");
+    let month = parts.next().unwrap_or("");
+    let day = parts.next().unwrap_or("");
+    match (
+        year.parse::<i64>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) {
+        (Ok(y), Ok(m), Ok(d)) => format!("{m}/{d}/{y}"),
+        _ => date.to_string(),
+    }
+}
+
+impl AppInteractions {
+    /// The model-codes page's paint (the processed items, the JSON card
+    /// with its Copy affordance, the progress card, the family filter,
+    /// and the code cards with their adoption accordions).
+    fn paint_codes_model_codes(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let count = self
+            .codes_model_codes
+            .as_ref()
+            .map(|page| page.codes.len())
+            .unwrap_or(0);
+        nodes.push(text_node_weighted(
+            "Model Codes",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} model codes with adoption information"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        // The processed items card (React's emerald-tinted badges).
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            232.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            76.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Processed Items",
+            CODES_PAGE_X + 24.0,
+            248.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let items = self.codes_processed_items();
+        if items.is_empty() {
+            nodes.push(text_node(
+                "No processed items yet",
+                CODES_PAGE_X + 24.0,
+                276.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let mut bx = CODES_PAGE_X + 24.0;
+        for (short_title, year) in items.iter().take(24) {
+            let text = format!("{short_title} ({year})");
+            if bx + 160.0 > CODES_PAGE_RIGHT - 24.0 {
+                break;
+            }
+            let w = self.paint_codes_badge(
+                nodes,
+                &text,
+                bx,
+                272.0,
+                22.0,
+                Rgba(236, 253, 245, 255),
+                Rgba(6, 78, 59, 255),
+                Rgba(167, 243, 208, 255),
+                z + 1,
+            );
+            bx += w + 8.0;
+        }
+        // The processed items JSON card (the Copy affordance paints
+        // React's own label; the payload rides the published state).
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            324.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            256.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Processed Items JSON",
+            CODES_PAGE_X + 24.0,
+            340.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let (copy_x, copy_y) = Self::codes_copy_rect();
+        nodes.push(rounded(
+            copy_x,
+            copy_y,
+            CODES_COPY_W,
+            CODES_COPY_H,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            if self.codes_copy_seq > 0 {
+                "Copied!"
+            } else {
+                "Copy"
+            },
+            copy_x + 16.0,
+            copy_y + 6.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(CODES_COPY_W - 24.0),
+        ));
+        nodes.push(rounded(
+            CODES_PAGE_X + 24.0,
+            376.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+            192.0,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        let json_text = self.codes_processed_json();
+        let first_line = json_text.lines().next().unwrap_or("[]").to_string();
+        nodes.push(text_node(
+            &format!("{first_line}  …(the full list rides the clipboard payload)"),
+            CODES_PAGE_X + 32.0,
+            390.0,
+            12.0,
+            COLOR_MUTED,
+            z + 2,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 64.0),
+        ));
+        // The progress card (React's own four-state loop).
+        let (processed, unprocessed, empty, missing) = self.codes_model_progress();
+        let total = processed + unprocessed + empty + missing;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            596.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            100.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Code Processing Progress",
+            CODES_PAGE_X + 24.0,
+            612.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            &format!("{total} total code versions"),
+            CODES_PAGE_RIGHT - 24.0 - self.measure_width(&format!("{total} total code versions")),
+            612.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        Self::paint_codes_bar(
+            nodes,
+            CODES_PAGE_X + 24.0,
+            644.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+            16.0,
+            &[
+                (processed, CODES_COLOR_EMERALD),
+                (unprocessed, CODES_COLOR_AMBER),
+                (empty, CODES_COLOR_SLATE),
+                (missing, CODES_COLOR_ROSE),
+            ],
+            z + 1,
+        );
+        let mut legend_x = CODES_PAGE_X + 24.0;
+        for (text, color) in [
+            (
+                format!(
+                    "Processed: {processed} ({:.1}%)",
+                    if total > 0 {
+                        processed as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_EMERALD,
+            ),
+            (
+                format!(
+                    "Unprocessed: {unprocessed} ({:.1}%)",
+                    if total > 0 {
+                        unprocessed as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_AMBER,
+            ),
+            (
+                format!(
+                    "Empty folder: {empty} ({:.1}%)",
+                    if total > 0 {
+                        empty as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_SLATE,
+            ),
+            (
+                format!(
+                    "Missing: {missing} ({:.1}%)",
+                    if total > 0 {
+                        missing as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_ROSE,
+            ),
+        ] {
+            nodes.push(rounded(
+                legend_x,
+                680.0,
+                12.0,
+                12.0,
+                6.0,
+                color,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &text,
+                legend_x + 18.0,
+                678.0,
+                13.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+            ));
+            legend_x += 18.0 + self.measure_width(&text) + 28.0;
+        }
+        // The family filter bar (React's sticky row).
+        nodes.push(text_node_weighted(
+            "Filter by Family:",
+            292.0,
+            716.0,
+            14.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        nodes.push(rounded(
+            fx,
+            fy,
+            fw,
+            fh,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let trigger_label = if self.codes_family_selected.is_empty() {
+            "All families".to_string()
+        } else {
+            format!("{} families", self.codes_family_selected.len())
+        };
+        nodes.push(text_node(
+            &trigger_label,
+            fx + 12.0,
+            fy + 8.0,
+            14.0,
+            if self.codes_family_selected.is_empty() {
+                COLOR_MUTED
+            } else {
+                COLOR_TEXT
+            },
+            z + 1,
+            Some(fw - 24.0),
+        ));
+        if !self.codes_family_selected.is_empty() {
+            let (clear_x, clear_y) = Self::codes_families_clear_rect();
+            nodes.push(text_node(
+                "Clear",
+                clear_x,
+                clear_y,
+                14.0,
+                COLOR_PRIMARY,
+                z + 1,
+                Some(48.0),
+            ));
+        }
+        // The open dropdown: the search field, then the narrowed
+        // checkbox rows.
+        if self.codes_families_open {
+            let rows = self.codes_family_rows();
+            let total_h = rows
+                .last()
+                .map(|(_, _, _, _, oy, _, oh)| oy + oh - (fy + fh))
+                .unwrap_or(0.0);
+            nodes.push(rounded(
+                fx,
+                fy + fh + 4.0,
+                fw.max(240.0),
+                total_h + 12.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            for (value, label, checked, ox, oy, ow, oh) in rows {
+                if value == "__search__" {
+                    nodes.push(rounded(
+                        ox + 8.0,
+                        oy + 4.0,
+                        ow - 16.0,
+                        oh - 8.0,
+                        6.0,
+                        COLOR_TRACK,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 2,
+                    ));
+                    let draft = label;
+                    nodes.push(text_node(
+                        if draft.is_empty() {
+                            "Search families..."
+                        } else {
+                            &draft
+                        },
+                        ox + 18.0,
+                        oy + 9.0,
+                        13.0,
+                        if draft.is_empty() {
+                            COLOR_MUTED
+                        } else {
+                            COLOR_TEXT
+                        },
+                        z + 3,
+                        Some(ow - 36.0),
+                    ));
+                } else {
+                    nodes.push(rounded(
+                        ox + 12.0,
+                        oy + 7.0,
+                        14.0,
+                        14.0,
+                        3.0,
+                        if checked { COLOR_PRIMARY } else { COLOR_WHITE },
+                        COLOR_BORDER,
+                        1.0,
+                        z + 2,
+                    ));
+                    nodes.push(text_node(
+                        &label,
+                        ox + 34.0,
+                        oy + 5.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 2,
+                        Some(ow - 46.0),
+                    ));
+                }
+            }
+        }
+        // The code cards (React's per-code card + accordion).
+        for card in self.codes_model_card_layouts() {
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                card.top,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                card.height,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                &card.short_title,
+                CODES_PAGE_X + 16.0,
+                card.top + 16.0,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            let card_page = self.codes_model_codes.clone();
+            if let Some(page) = card_page.as_ref() {
+                if let Some(code) = page
+                    .codes
+                    .iter()
+                    .find(|code| code.short_title == card.short_title)
+                {
+                    let publisher_x =
+                        CODES_PAGE_X + 16.0 + 16.0 + self.measure_width(&code.short_title) + 8.0;
+                    self.paint_codes_badge(
+                        nodes,
+                        &code.publisher,
+                        publisher_x,
+                        card.top + 14.0,
+                        20.0,
+                        COLOR_WHITE,
+                        COLOR_TEXT,
+                        CODES_COLOR_BADGE_OUTLINE,
+                        z + 1,
+                    );
+                    if let Some(long_title) = &code.long_title {
+                        nodes.push(text_node(
+                            long_title,
+                            CODES_PAGE_X + 16.0,
+                            card.top + 42.0,
+                            13.0,
+                            COLOR_MUTED,
+                            z + 1,
+                            Some(900.0),
+                        ));
+                    }
+                    let family_w = self.measure_width(&code.family);
+                    self.paint_codes_badge(
+                        nodes,
+                        &code.family,
+                        CODES_PAGE_RIGHT - 24.0 - family_w - 16.0,
+                        card.top + 14.0,
+                        20.0,
+                        CODES_COLOR_BADGE_SOFT,
+                        COLOR_TEXT,
+                        Rgba::TRANSPARENT,
+                        z + 1,
+                    );
+                    // The years row (the state-colored badges).
+                    nodes.push(text_node_weighted(
+                        "Years",
+                        CODES_PAGE_X + 16.0,
+                        card.top + 80.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        None,
+                        500,
+                    ));
+                    let mut yx = CODES_PAGE_X + 16.0;
+                    for year in &code.years {
+                        let info = page
+                            .available_years
+                            .iter()
+                            .find(|(prefix, _)| *prefix == code.pub_prefix)
+                            .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                        let (fill, ink, border) = match &info {
+                            Some(info) if info.processed => {
+                                (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
+                            }
+                            Some(info) if !info.has_pdfs => {
+                                (CODES_COLOR_SLATE, COLOR_WHITE, Rgba::TRANSPARENT)
+                            }
+                            Some(_) => (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
+                            None => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+                        };
+                        let text = year.to_string();
+                        let w = self.paint_codes_badge(
+                            nodes,
+                            &text,
+                            yx,
+                            card.top + 104.0,
+                            22.0,
+                            fill,
+                            ink,
+                            border,
+                            z + 1,
+                        );
+                        yx += w + 6.0;
+                    }
+                }
+            }
+            // The adoption section (React's accordion, the open rows
+            // under their trigger).
+            let adoptions_page = self.codes_model_codes.clone();
+            if let Some(page) = adoptions_page.as_ref() {
+                let adoptions: Vec<&CodesAdoption> = page
+                    .code_adoptions
+                    .iter()
+                    .filter(|a| a.code_version_code_short_title == card.short_title)
+                    .collect();
+                nodes.push(text_node_weighted(
+                    if adoptions.is_empty() {
+                        "No adoption data available"
+                    } else {
+                        "Adoption Jurisdictions"
+                    },
+                    CODES_PAGE_X + 16.0,
+                    card.top + 136.0,
+                    14.0,
+                    if adoptions.is_empty() {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    },
+                    z + 1,
+                    None,
+                    500,
+                ));
+                let jurisdictions = &page.jurisdictions;
+                for (key, label, ty, th) in &card.triggers {
+                    let year_adoptions: Vec<&&CodesAdoption> = adoptions
+                        .iter()
+                        .filter(|a| {
+                            format!(
+                                "{}-{}",
+                                a.code_version_code_short_title,
+                                a.code_version_year
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_else(|| "self-published".to_string())
+                            ) == *key
+                        })
+                        .collect();
+                    nodes.push(text_node_weighted(
+                        label,
+                        CODES_PAGE_X + 16.0,
+                        ty + 12.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        None,
+                        500,
+                    ));
+                    let count_text = format!(
+                        "{} adoption{}",
+                        year_adoptions.len(),
+                        if year_adoptions.len() == 1 { "" } else { "s" }
+                    );
+                    let count_w = self.measure_width(&count_text) + 16.0;
+                    let label_width = self.measure_width(label);
+                    self.paint_codes_badge(
+                        nodes,
+                        &count_text,
+                        CODES_PAGE_X + 16.0 + label_width + 12.0,
+                        ty + 10.0,
+                        20.0,
+                        CODES_COLOR_BADGE_SOFT,
+                        COLOR_TEXT,
+                        Rgba::TRANSPARENT,
+                        z + 1,
+                    );
+                    let _ = count_w;
+                    nodes.push(rounded(
+                        CODES_PAGE_X + 16.0,
+                        ty + th,
+                        CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                        1.0,
+                        0.0,
+                        COLOR_BORDER,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 1,
+                    ));
+                    if self.codes_accordions_open.contains(key) {
+                        let mut row_y = ty + th + 8.0;
+                        for adoption in year_adoptions {
+                            let name = jurisdictions
+                                .iter()
+                                .find(|j| j.slug == adoption.jurisdiction_slug)
+                                .map(|j| j.name.clone())
+                                .unwrap_or_else(|| adoption.jurisdiction_slug.clone());
+                            let name_text = match adoption.jurisdiction_code_year {
+                                Some(cycle) => format!("{name} {cycle}"),
+                                None => name,
+                            };
+                            nodes.push(rounded(
+                                CODES_PAGE_X + 16.0,
+                                row_y,
+                                CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                                40.0,
+                                6.0,
+                                COLOR_TRACK,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                z + 1,
+                            ));
+                            nodes.push(text_node_weighted(
+                                &name_text,
+                                CODES_PAGE_X + 28.0,
+                                row_y + 4.0,
+                                14.0,
+                                COLOR_TEXT,
+                                z + 2,
+                                Some(600.0),
+                                500,
+                            ));
+                            if let Some(effective) = &adoption.effective_start_date {
+                                nodes.push(text_node(
+                                    &format!(
+                                        "Effective: {}",
+                                        codes_effective_date_label(effective)
+                                    ),
+                                    CODES_PAGE_X + 28.0,
+                                    row_y + 22.0,
+                                    12.0,
+                                    COLOR_MUTED,
+                                    z + 2,
+                                    None,
+                                ));
+                            }
+                            let state_text = adoption.adoption_state.replace('_', " ");
+                            let state_w = self.measure_width(&state_text) + 16.0;
+                            let (fill, ink, border) =
+                                match codes_adoption_badge_kind(&adoption.adoption_state) {
+                                    "default" => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                                    "secondary" => {
+                                        (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT)
+                                    }
+                                    _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+                                };
+                            self.paint_codes_badge(
+                                nodes,
+                                &state_text,
+                                CODES_PAGE_RIGHT - 24.0 - state_w,
+                                row_y + 9.0,
+                                22.0,
+                                fill,
+                                ink,
+                                border,
+                                z + 2,
+                            );
+                            row_y += 44.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

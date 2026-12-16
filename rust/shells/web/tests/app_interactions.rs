@@ -26,7 +26,7 @@
 //!   painted icon (300,416), not blank space.
 
 use luvatrix_web::app_interactions::AppInteractions;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn mobile() -> AppInteractions {
     AppInteractions::new("mobile".to_string()).expect("mobile frame builds")
@@ -478,11 +478,17 @@ fn sidebar_items_and_past_rows_select_with_visible_highlights() {
         .expect("v0 envelope parses");
     assert_eq!(tap(&mut d, "drive"), "select:drive");
     assert_eq!(tap(&mut d, "workflows"), "select:workflows");
-    assert_eq!(tap(&mut d, "profile"), "select:profile");
+    // Settings parity: the profile strip is React's sidebar user menu's
+    // trigger now — tapping it opens the menu (Personal Settings / Log
+    // out), it no longer reports a bare selection.
+    assert_eq!(tap(&mut d, "profile"), "menu-open:profile");
     let s = state(&mut d);
     assert_eq!(s["selection"]["drive"], true);
     assert_eq!(s["selection"]["workflows"], true);
-    assert_eq!(s["selection"]["profile"], true);
+    assert_eq!(
+        s["menu"], "profile",
+        "the profile strip's menu opens (the user-menu mapping)"
+    );
 
     let (rx, ry, rw, _) = rect(&d, "past-rows");
     // Drive slice 1: the sidebar's Drive item now OPENS the drive area
@@ -6437,12 +6443,12 @@ fn the_drive_row_menu_opens_with_the_gated_options() {
             "Download",
             "Rename",
             "Move",
-            "Permissions",
             "Start session",
             "Index Document",
+            "Permissions",
             "Delete"
         ],
-        "React's item order with the capability gates — the full menu"
+        "React's item order with the capability gates — the full menu (Permissions after the Start session/Index group, React's current order)"
     );
     // The menu paints — the same card idiom as the sessions row menu.
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -6485,7 +6491,7 @@ fn the_row_menu_gates_follow_the_capability_rules() {
         labels,
         vec![
             "Open",
-            "Open in sharepoint",
+            "Open in SharePoint",
             "Download",
             "Start session",
             "Index Document"
@@ -9232,11 +9238,11 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     let nodes = composed(&mut d, &base);
     // The welcome headline is REPLACED by the hero's headline (the same
     // donor, the same weave the greeting rides): base - welcome + ring +
-    // hero headline + button + button label.
+    // hero headline + button + icon + button label.
     assert_eq!(
         nodes.len(),
-        at_rest.len() - 1 + 4,
-        "the hero (headline + React's button) plus the pill's tap ring"
+        at_rest.len() - 1 + 5,
+        "the hero (headline + React's button with its glyph) plus the pill's tap ring"
     );
     let texts = node_texts(&nodes);
     assert!(
@@ -9252,7 +9258,7 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     d.apply_projects_page_data_native("[]", NOW_MS)
         .expect("an empty scan is a valid scan");
     let nodes = composed(&mut d, &base);
-    assert_eq!(nodes.len(), at_rest.len() - 1 + 4);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 5);
     let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
@@ -12185,13 +12191,15 @@ fn search_rows(ix: &mut AppInteractions) -> Vec<Value> {
 }
 
 fn search_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
-    // The results table's rows: 44px pitch from y 236 in the main column.
-    (400.0, 236.0 + index as f64 * 44.0 + 22.0)
+    // The results table's rows: 44px pitch from y 292 in the main column
+    // (the Drive-area action band's second header row shifts the flow —
+    // the unscoped page's layout).
+    (400.0, 292.0 + index as f64 * 44.0 + 22.0)
 }
 
 fn search_row_checkbox_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
     // The checkbox column (React's w-10, the shell's 296..336).
-    (316.0, 236.0 + index as f64 * 44.0 + 22.0)
+    (316.0, 292.0 + index as f64 * 44.0 + 22.0)
 }
 
 fn tap_search_bar(ix: &mut AppInteractions) -> String {
@@ -12431,7 +12439,7 @@ fn the_type_menu_lists_reacts_ten_types_and_stays_open() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    assert_eq!(d.tap(341.0, 158.0).last_action(), "search-type-menu-open");
+    assert_eq!(d.tap(341.0, 214.0).last_action(), "search-type-menu-open");
 
     let s = search(&mut d);
     let options: Vec<String> = s["typeMenuOptions"]
@@ -12473,12 +12481,12 @@ fn toggling_types_researches_and_badges_react_way() {
     open_search(&mut d, "site");
     d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
-    d.tap(500.0, 242.0); // select the first row (a plain name tap)
+    d.tap(500.0, 298.0); // select the first row (a plain name tap)
     assert_eq!(search(&mut d)["selected"].as_array().unwrap().len(), 1);
 
     // The Type dropdown opens first; the toggles keep it open (React's
     // keep-open rule).
-    assert_eq!(d.tap(341.0, 158.0).last_action(), "search-type-menu-open");
+    assert_eq!(d.tap(341.0, 214.0).last_action(), "search-type-menu-open");
     d.toggle_search_filter("fileTypes", "Folder");
     d.toggle_search_filter("fileTypes", "Pdf");
 
@@ -12524,7 +12532,7 @@ fn the_status_menu_lists_reacts_four_statuses() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    assert_eq!(d.tap(452.0, 158.0).last_action(), "search-status-menu-open");
+    assert_eq!(d.tap(452.0, 214.0).last_action(), "search-status-menu-open");
     let s = search(&mut d);
     let options: Vec<Value> = s["statusMenuOptions"].as_array().unwrap().clone();
     let labels: Vec<&str> = options
@@ -12754,12 +12762,24 @@ fn a_plain_tap_selects_one_and_the_same_tap_clears() {
         .expect("the envelope parses");
 
     let (x, y) = search_row_point(&d, 0);
-    d.tap(x, y);
+    let o1 = d.tap(x, y);
+    println!(
+        "DEBUG tap1: executed={} lastAction={} selected={:?}",
+        o1.executed(),
+        o1.last_action(),
+        search(&mut d)["selected"]
+    );
     assert_eq!(
         search(&mut d)["selected"].as_array().unwrap(),
         &[Value::from("file-docx")],
     );
-    d.tap(x, y);
+    let o2 = d.tap(x, y);
+    println!(
+        "DEBUG tap2: executed={} lastAction={} selected={:?}",
+        o2.executed(),
+        o2.last_action(),
+        search(&mut d)["selected"]
+    );
     assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
 
     // A second row replaces the first.
@@ -12855,7 +12875,7 @@ fn select_all_reflects_indeterminate_and_toggles_the_selectable_rows() {
         .expect("the envelope parses");
 
     assert_eq!(search(&mut d)["selectAll"], "none");
-    d.tap(316.0, 216.0); // the header checkbox
+    d.tap(316.0, 272.0); // the header checkbox
     let selected: Vec<String> = search(&mut d)["selected"]
         .as_array()
         .unwrap()
@@ -12865,10 +12885,10 @@ fn select_all_reflects_indeterminate_and_toggles_the_selectable_rows() {
     assert_eq!(selected.len(), 3, "every selectable row joins");
     assert_eq!(search(&mut d)["selectAll"], "all");
 
-    d.tap(316.0, 216.0);
+    d.tap(316.0, 272.0);
     assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
 
-    d.tap(316.0, 216.0);
+    d.tap(316.0, 272.0);
     let (x, y) = search_row_checkbox_point(&d, 0);
     d.tap(x, y); // one drops off: indeterminate
     assert_eq!(search(&mut d)["selectAll"], "indeterminate");
@@ -12906,8 +12926,8 @@ fn a_double_tap_opens_the_hit_react_way() {
     let (x, y) = search_row_point(&d, 0);
     d.double_tap(x, y);
     let s = search(&mut d);
-    assert_eq!(s["openHit"]["id"], "file-docx");
-    assert_eq!(s["openHit"]["kind"], "file");
+    assert_eq!(s["openHit"], Value::Null, "the intent lane retires");
+    assert_eq!(state(&mut d)["screen"], "drive-file", "the file page opens");
 }
 
 #[test]
@@ -12936,10 +12956,12 @@ fn the_row_menu_offers_the_actions_this_lane_executes() {
             "Open in new tab",
             "Download",
             "Rename",
+            "Move",
             "Start session",
+            "Permissions",
             "Delete"
         ],
-        "the upload-owned admin document's menu"
+        "the upload-owned admin document's menu (pass 2: Move and Permissions join)"
     );
 
     // A SharePoint-owned row: storage-blocked manage actions never offer.
@@ -13024,7 +13046,7 @@ fn the_source_cell_publishes_the_drive_navigation() {
     d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
-    d.tap(1350.0, 302.0);
+    d.tap(1350.0, 358.0);
     assert_eq!(
         state(&mut d)["lastAction"],
         "search-source-open:sharepoint",
@@ -13118,7 +13140,7 @@ fn the_clear_filters_button_follows_reacts_exit_rule() {
 
     open_search(&mut d, "site");
     d.toggle_search_filter("statuses", "READY");
-    d.tap(1820.0, 158.0); // the Clear Filters control
+    d.tap(1820.0, 214.0); // the Clear Filters control
     let s = search(&mut d);
     assert!(s["statuses"].as_array().unwrap().is_empty());
     assert_eq!(
@@ -13133,7 +13155,7 @@ fn the_clear_filters_button_follows_reacts_exit_rule() {
 
     open_search(&mut d, "");
     d.toggle_search_filter("statuses", "READY");
-    d.tap(1820.0, 158.0);
+    d.tap(1820.0, 214.0);
     assert_eq!(
         state(&mut d)["screen"],
         "chat",
@@ -15441,6 +15463,3642 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
     );
 }
 
+// ── Settings parity: the /settings pages (LPM-14; React is the spec) ────────
+
+/// The overview page's scanned six cards (the bridge's
+/// getNomicSettingsOverview output shape).
+fn settings_overview_json() -> String {
+    r#"{
+        "account": {"name": "Alec Candidato", "email": "alec@nomic.ai",
+                    "accountLabel": "Nomic", "badge": "Admin"},
+        "usageCard": {
+            "totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2, "days": 30,
+            "daily": [{"date": "2026-12-01", "count": 0.4}, {"date": "2026-12-02", "count": 0.0}],
+            "sources": [{"key": "assistant", "label": "Assistant", "costUsd": 24.2}],
+            "allowance": {"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}
+        },
+        "gettingStarted": {"completedCount": 3, "totalTasks": 7},
+        "notificationsCard": {"enabledCount": 2, "totalCount": 3},
+        "connections": {
+            "integrations": [{"service": "sharepoint", "needsReauth": false},
+                             {"service": "google-drive", "needsReauth": true}],
+            "mcpPlugins": [
+                {"slug": "github", "name": "GitHub", "authKind": "oauth", "connected": true,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {"installMode": "default_on"}},
+                {"slug": "linear", "name": "Linear", "authKind": "oauth", "connected": false,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {"installMode": "default_on"}},
+                {"slug": "draft", "name": "Draft MCP", "authKind": "none", "connected": false,
+                 "needsReauth": false, "added": false, "optedOut": false,
+                 "offering": {"installMode": "default_off"}}
+            ]
+        }
+    }"#
+    .to_string()
+}
+
+/// The desktop entry: React's sidebar user menu's Personal Settings, whose
+/// trigger is the shell's profile strip. The mobile drawer maps the same
+/// entry onto its hamburger's Settings row.
+fn open_settings(ix: &mut AppInteractions) {
+    tap_menu_option(ix, "profile", "Personal Settings");
+}
+
+#[test]
+fn the_settings_destination_opens_the_settings_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert_eq!(
+        tap_menu_option(&mut d, "profile", "Personal Settings"),
+        "menu-select:profile:Personal Settings"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "settings",
+        "the Settings destination opens the settings screen"
+    );
+    assert_eq!(
+        s["settings"]["page"], "overview",
+        "the overview page mounts first (React's /settings)"
+    );
+    // React's drawer maps the sidebar user menu's Personal Settings; the
+    // same entry exists on mobile (state-only there, like every slice).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_menu_option(&mut m, "hamburger", "Settings");
+    assert_eq!(state(&mut m)["screen"], "settings");
+}
+
+#[test]
+fn home_and_a_new_session_return_from_settings_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    open_settings(&mut d);
+    // The desktop's new-session control (the sidebar's New chat) navigates
+    // back the same way (the mobile hamburger's New chat rides its menu).
+    tap(&mut d, "new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn the_settings_screen_is_destinations_exclusive_in_both_directions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Opening Settings leaves the other screens (React navigates away).
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags");
+    open_settings(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "settings",
+        "entering settings leaves the tags screen"
+    );
+    // And the other destinations leave Settings (the home-pill's Tags and
+    // the sidebar's Drive destination).
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "tags",
+        "entering tags leaves the settings screen"
+    );
+    open_settings(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "entering drive leaves the settings screen"
+    );
+}
+
+#[test]
+fn the_settings_rail_lists_the_carried_pages_and_switches_them() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let s = state(&mut d);
+    let nav = s["settings"]["nav"].as_array().expect("the rail publishes");
+    let slugs: Vec<&str> = nav
+        .iter()
+        .filter_map(|item| item["slug"].as_str())
+        .collect();
+    assert_eq!(
+        slugs,
+        vec![
+            "overview",
+            "general",
+            "notifications",
+            "onboarding",
+            "integrations",
+            "mcps",
+            "usage"
+        ],
+        "the rail lists the carried pages in React's group order"
+    );
+    // Switching pages rides the painted rail's own rects.
+    let notifications = nav
+        .iter()
+        .find(|item| item["slug"] == "notifications")
+        .expect("the notifications item publishes")
+        .clone();
+    d.tap(
+        notifications["x"].as_f64().unwrap() + 10.0,
+        notifications["y"].as_f64().unwrap() + 14.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["page"], "notifications");
+    assert_eq!(
+        s["lastAction"], "settings-page:notifications",
+        "the page switch publishes the switch"
+    );
+}
+
+#[test]
+fn the_overview_adopts_the_scanned_six_cards() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_overview_native(&settings_overview_json())
+        .expect("the overview adopts");
+    let s = state(&mut d)["settings"].clone();
+    let account = &s["overview"]["account"];
+    assert_eq!(account["name"], "Alec Candidato");
+    assert_eq!(account["email"], "alec@nomic.ai");
+    assert_eq!(account["accountLabel"], "Nomic");
+    assert_eq!(account["badge"], "Admin");
+    let usage = &s["overview"]["usageCard"];
+    assert_eq!(usage["totalUsd"], 42.5);
+    assert_eq!(usage["previousTotalUsd"], 30.0);
+    assert_eq!(usage["days"], 30);
+    assert_eq!(
+        usage["allowance"]["kind"], "memberCap",
+        "the allowance passes through raw (describeAllowance rides the paint)"
+    );
+    assert_eq!(
+        s["overview"]["gettingStarted"]["completedCount"], 3,
+        "the getting-started card's counts adopt"
+    );
+    assert_eq!(s["overview"]["notificationsCard"]["totalCount"], 3);
+    let mcps = s["overview"]["connections"]["mcps"]
+        .as_array()
+        .expect("the derived mcp rows publish");
+    let auths: Vec<&str> = mcps.iter().filter_map(|row| row["auth"].as_str()).collect();
+    assert_eq!(
+        auths,
+        vec!["signIn", "ready"],
+        "the connections card derives the member auth, drops the uninstalled plugin, and sorts problems-first (authRank)"
+    );
+    let integrations = s["overview"]["connections"]["integrations"]
+        .as_array()
+        .expect("the org integrations ride");
+    assert_eq!(integrations.len(), 2);
+}
+
+#[test]
+fn the_overview_scan_rejects_a_malformed_envelope() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    assert!(d.apply_settings_overview_native("not json").is_err());
+    assert!(d.apply_settings_overview_native("{}").is_err());
+    assert!(
+        state(&mut d)["settings"]["overview"].is_null(),
+        "a failed scan adopts nothing (the loading state stays)"
+    );
+}
+
+#[test]
+fn the_notifications_rows_adopt_and_the_switch_flips_with_the_observable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let notifications = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "notifications")
+        .unwrap()
+        .clone();
+    d.tap(
+        notifications["x"].as_f64().unwrap() + 10.0,
+        notifications["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_notifications_native(
+        r#"[{"group": "requestsToReview", "enabled": true},
+            {"group": "projects", "enabled": false},
+            {"group": "legacyKind", "enabled": true}]"#,
+    )
+    .expect("the rows adopt");
+    let s = state(&mut d);
+    let rows = s["settings"]["notifications"].as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        3,
+        "the scan's raw rows publish (the paint drops the foreign one)"
+    );
+    // The switch's painted rect flips the row and publishes the one-shot.
+    // The first row's switch rect (the paint's own geometry).
+    let (sx, sy) = (1876.0 - 20.0 - 36.0 + 18.0, 212.0 + 8.0 + 28.0 + 10.0);
+    d.tap(sx, sy);
+    let s = state(&mut d);
+    let rows = s["settings"]["notifications"].as_array().unwrap();
+    let requests = rows
+        .iter()
+        .find(|row| row["group"] == "requestsToReview")
+        .unwrap();
+    assert_eq!(
+        requests["enabled"], false,
+        "the flip is optimistic (React's useOptimistic)"
+    );
+    assert_eq!(
+        s["settings"]["emailCommitted"],
+        serde_json::json!({"group": "requestsToReview", "enabled": false}),
+        "the one-shot observable carries the write"
+    );
+    // The second row's switch flips projects too (each row's own rect).
+    d.tap(
+        1876.0 - 20.0 - 36.0 + 18.0,
+        212.0 + 8.0 + 76.0 + 28.0 + 10.0,
+    );
+    let s = state(&mut d);
+    let projects = s["settings"]["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["group"] == "projects")
+        .unwrap();
+    assert_eq!(
+        projects["enabled"],
+        serde_json::json!(true),
+        "the second row's switch flips its own row"
+    );
+}
+
+#[test]
+fn the_onboarding_reset_flows_through_its_confirmation() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the settings adopt");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    assert_eq!(state(&mut d)["settings"]["page"], "onboarding");
+    // Reset progress opens the confirmation (React's DialogTrigger). The
+    // bottom row's Reset ghost sits left of the Open guide button.
+    let (rx, ry) = (1632.0 + 60.0, 404.0 + 16.0);
+    d.tap(rx, ry);
+    assert_eq!(
+        state(&mut d)["settings"]["resetConfirm"],
+        serde_json::json!(true),
+        "the confirmation opens from the Reset progress button"
+    );
+    // Cancel closes it without committing.
+    d.tap(
+        750.0 + 420.0 - 20.0 - 184.0 + 46.0,
+        456.0 + 168.0 - 52.0 + 16.0,
+    );
+    assert_eq!(
+        state(&mut d)["settings"]["resetConfirm"],
+        serde_json::json!(false)
+    );
+    // Reopen and Reset: the one-shot publishes and the optimistic zero
+    // paints (the refetch's truth lands after).
+    d.tap(rx, ry);
+    d.tap(
+        750.0 + 420.0 - 20.0 - 84.0 + 42.0,
+        456.0 + 168.0 - 52.0 + 16.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["onboardingResetCommitted"]["seq"].as_u64(),
+        Some(1),
+        "the reset's one-shot observable publishes"
+    );
+    assert_eq!(
+        s["settings"]["onboarding"]["completedCount"], 0,
+        "the optimistic zero paints (React's dialog closes; the truth lands after)"
+    );
+    assert_eq!(s["settings"]["resetConfirm"], serde_json::json!(false));
+}
+
+#[test]
+fn the_reset_progress_button_is_inert_at_zero_progress() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 0, "totalTasks": 7}"#,
+    )
+    .expect("the settings adopt");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.tap(1632.0 + 60.0, 404.0 + 16.0);
+    assert_eq!(
+        state(&mut d)["settings"]["resetConfirm"],
+        serde_json::json!(false),
+        "React's disabled button executes nothing"
+    );
+}
+
+#[test]
+fn the_usage_preset_and_breakdown_switches_publish() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_usage_native(
+        r#"{"range": {"preset": "30d", "from": "2026-11-16", "to": "2026-12-15", "days": 30},
+            "allowance": {"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"},
+            "insights": {"totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2,
+                         "daily": [{"date": "2026-12-01", "count": 0.4}],
+                         "breakdowns": {"source": [{"key": "assistant", "label": "Assistant", "costUsd": 24.2}],
+                                        "workflow": [], "project": [], "model": []}},
+            "sessionCount": 13}"#,
+    )
+    .expect("the window adopts");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let usage = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "usage")
+        .unwrap()
+        .clone();
+    d.tap(
+        usage["x"].as_f64().unwrap() + 10.0,
+        usage["y"].as_f64().unwrap() + 14.0,
+    );
+    assert_eq!(state(&mut d)["settings"]["page"], "usage");
+    // The 7d chip (the chips row's right end, React's header).
+    d.tap(1876.0 - 348.0 + 28.0, 116.0 - 4.0 + 16.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["usage"]["preset"], "7d",
+        "the chip publishes the preset (the bridge refetches with ?range=7d)"
+    );
+    // The breakdown card's Workflows family chip.
+    d.tap(
+        554.0 + 786.0 + 16.0 + 16.0 + 180.0,
+        180.0 + 132.0 + 16.0 + 58.0 + 14.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], "settings-usage-breakdown:workflow",
+        "the family chip selects the breakdown view"
+    );
+}
+
+#[test]
+fn the_settings_paint_covers_the_main_column_and_the_data_stays_at_rest() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The data-layer invariant (the drive/tags precedent): the settings
+    // scans' data adopting while the screen is CLOSED must leave the
+    // at-rest frame byte-identical — no overlays, no surgery.
+    let before: Vec<Value> = serde_json::from_str::<Value>(&representative_desktop_base()).unwrap()
+        ["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_settings_overview_native(&settings_overview_json())
+        .expect("the overview adopts");
+    d.apply_settings_notifications_native(
+        r#"[{"group": "projects", "enabled": true}, {"group": "workflows", "enabled": false}]"#,
+    )
+    .expect("the rows adopt");
+    d.apply_settings_usage_native(
+        r#"{"range": {"preset": "30d", "days": 30}, "insights": {"totalUsd": 1.0}, "sessionCount": 1}"#,
+    )
+    .expect("the window adopts");
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let nodes = scene["frame"]["nodes"].as_array().unwrap();
+    assert_eq!(
+        nodes.len(),
+        before.len(),
+        "no overlays and no surgery at rest with settings data present"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    // The screen open: the pages' chrome paints the main column.
+    open_settings(&mut d);
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Overview"),
+        "the overview page's title paints"
+    );
+    assert!(
+        texts.contains(&"Getting started"),
+        "the getting-started card paints"
+    );
+    assert!(
+        texts.contains(&"Connections"),
+        "the connections card paints"
+    );
+    assert!(
+        texts.contains(&"Integrations"),
+        "the connections card's integrations section paints"
+    );
+    assert!(
+        texts.contains(&"Alec Candidato"),
+        "the account card paints the scanned name"
+    );
+}
+
+#[test]
+fn the_overview_preferences_button_routes_to_the_general_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_overview_native(&settings_overview_json())
+        .expect("the overview adopts");
+    // The account card's stacked CardAction: the badge pill rides above,
+    // the Preferences outline button routes to /settings/general.
+    let (ax, ay, aw, _) = (554.0, 180.0, 1322.0, 88.0);
+    d.tap(ax + aw - 20.0 - 52.0, ay + 58.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["page"], "general",
+        "the Preferences button opens the General page (React's /settings/general)"
+    );
+}
+
+#[test]
+fn the_general_page_paints_the_account_and_appearance_cards() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(texts.contains(&"General"), "the page's title paints");
+    assert!(
+        texts.contains(&"Manage your account and appearance preferences."),
+        "the page's description paints"
+    );
+    assert!(
+        texts.contains(&"Account"),
+        "the account section's h3 paints"
+    );
+    assert!(
+        texts.contains(&"Appearance"),
+        "the appearance section's h3 paints"
+    );
+    assert!(texts.contains(&"Theme"), "the theme row's label paints");
+    assert!(
+        texts.contains(&"System"),
+        "the theme trigger paints next-themes' default (system) before a scan lands"
+    );
+    assert!(
+        texts.contains(&"Show getting started guide in sidebar"),
+        "the guide sidebar row's label paints"
+    );
+    assert!(
+        texts.contains(&"Display the onboarding checklist in the sidebar."),
+        "the guide sidebar row's description paints"
+    );
+    assert!(
+        texts.contains(&"Log out"),
+        "the profile card's button paints"
+    );
+}
+
+#[test]
+fn the_general_page_adopts_the_docs_session_identity() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    d.set_profile_identity("Alec Candidato".to_string(), "alec@nomic.ai".to_string());
+    let s = state(&mut d);
+    let profile = &s["settings"]["profile"];
+    assert_eq!(profile["name"], "Alec Candidato");
+    assert_eq!(profile["email"], "alec@nomic.ai");
+    // The composed paint carries the identity (the ProfileCard's rows).
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Alec Candidato"),
+        "the account card paints the adopted name"
+    );
+    assert!(
+        texts.contains(&"alec@nomic.ai"),
+        "the account card paints the adopted email"
+    );
+    // Empty strings stay absent (React's fullName trim; a missing name
+    // promotes the email to the title line).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    open_settings(&mut d2);
+    d2.set_profile_identity(String::new(), "only@nomic.ai".to_string());
+    let s2 = state(&mut d2);
+    assert!(
+        s2["settings"]["profile"]["name"].is_null(),
+        "an empty name stays absent"
+    );
+    assert_eq!(s2["settings"]["profile"]["email"], "only@nomic.ai");
+}
+
+#[test]
+fn the_general_log_out_button_publishes_the_signout_action() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The bridge's signOut watcher consumes any action ending "Log out"
+    // (the hamburger menu's mapping) — the button's action ends with it.
+    let action = d.tap(1760.0 + 48.0, 240.0 + 16.0).last_action();
+    assert!(
+        action.ends_with("Log out"),
+        "the Log out action ends with the watcher's contract: {action}"
+    );
+}
+
+#[test]
+fn the_general_theme_select_opens_switches_and_publishes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The trigger opens the select's menu (React's SelectContent).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], true,
+        "the trigger opens the theme menu"
+    );
+    // Picking Dark sets the theme and publishes the observable the
+    // bridge's localStorage writer consumes; the menu closes.
+    let action = d.tap(1712.0 + 72.0, 462.0 + 18.0).last_action();
+    assert_eq!(action, "settings-theme:dark");
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["theme"], "dark");
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "the pick closes the menu (React's Select)"
+    );
+    // Reopening and picking the current theme closes the menu without a
+    // republish (React's Select only fires onValueChange on a change).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let action = d.tap(1712.0 + 72.0, 462.0 + 18.0).last_action();
+    assert_eq!(
+        action, "settings-theme-menu-open",
+        "the same pick publishes nothing (React's Select only fires on a change)"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "the same pick still closes the menu"
+    );
+    assert_eq!(s["settings"]["theme"], "dark");
+    // An outside tap closes the open menu (the house dialogs' dismissal).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["themeMenu"], true);
+    d.tap(800.0, 700.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "an outside tap closes the menu"
+    );
+}
+
+#[test]
+fn the_general_theme_dial_rejects_unknown_values() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    assert!(d.set_settings_theme_native("sepia").is_err());
+    assert!(d.set_settings_theme_native("dark").is_ok());
+    assert_eq!(state(&mut d)["settings"]["theme"], "dark");
+}
+
+#[test]
+fn the_general_guide_sidebar_switch_toggles_and_publishes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The default rides readShowGuideInSidebar: absent storage is ON.
+    assert_eq!(
+        state(&mut d)["settings"]["guideSidebar"],
+        true,
+        "the switch paints ON before a boot feed lands (the default)"
+    );
+    let action = d.tap(1820.0 + 18.0, 464.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:false");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], false);
+    let action = d.tap(1820.0 + 18.0, 464.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:true");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], true);
+}
+
+#[test]
+fn the_onboarding_bottom_row_binds_the_guide_switch_and_the_open_guide() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": false, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    // The bottom row's switch binds the SAME state the General page's
+    // switch does (React: one localStorage key, two rows).
+    assert_eq!(
+        state(&mut d)["settings"]["guideSidebar"],
+        true,
+        "the switch paints ON before a boot feed lands (the default)"
+    );
+    let action = d.tap(574.0 + 18.0, 410.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:false");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], false);
+    // The Open guide button (React's handleOpenGuide: it ensures the
+    // guide is enabled, then opens the guide) publishes its one-shot.
+    let before = state(&mut d)["settings"]["guideOpenCommitted"].clone();
+    assert!(before.is_null(), "no guide-open one-shot before the tap");
+    let action = d.tap(1760.0 + 48.0, 404.0 + 16.0).last_action();
+    assert_eq!(action, "settings-open-guide-commit");
+    let committed = state(&mut d)["settings"]["guideOpenCommitted"].clone();
+    assert!(
+        committed["seq"].is_u64(),
+        "the one-shot carries its sequence"
+    );
+}
+
+#[test]
+fn the_onboarding_bottom_row_paints_the_new_affordances() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Show guide in sidebar"),
+        "the bottom row's switch label paints"
+    );
+    assert!(
+        texts.contains(&"Open guide"),
+        "the Open guide button paints"
+    );
+    assert!(
+        texts.contains(&"Reset progress"),
+        "the Reset progress ghost keeps its row"
+    );
+}
+
+#[test]
+fn the_onboarding_reset_and_open_guide_keep_their_row_after_the_layout() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    // The Reset progress ghost sits left of the Open guide button; the
+    // confirm dialog still opens from it and commits through it.
+    let action = d.tap(1632.0 + 60.0, 404.0 + 16.0).last_action();
+    assert_eq!(action, "settings-reset-open");
+    // The dialog's Reset button commits (the modal routes first): the
+    // footer's right button (Cancel sits left of it).
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["resetConfirm"], true);
+    let action = d.tap(1086.0 + 42.0, 572.0 + 16.0).last_action();
+    assert_eq!(action, "settings-reset-commit");
+}
+
+/// The proof driver's overview scan: the shared fixture's org shape with a
+/// full 30-day spend series (the sparkline's real shape) and the three
+/// top sources — the proof renders the surface a real account paints.
+fn proof_overview_json() -> String {
+    let mut daily = String::from("[");
+    let series = [
+        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8, 0.9, 0.0, 0.5, 1.6, 2.8,
+        2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9, 0.8, 1.2, 2.6, 3.1,
+    ];
+    for (index, spend) in series.iter().enumerate() {
+        if index > 0 {
+            daily.push(',');
+        }
+        // The 30-day window 2026-11-16..2026-12-15 (the usage scan's own
+        // range): November carries the first 15 points.
+        let (month, day) = if index < 15 {
+            (11, index + 16)
+        } else {
+            (12, index - 14)
+        };
+        daily.push_str(&format!(
+            "{{\"date\": \"2026-{month:02}-{day:02}\", \"count\": {spend}}}"
+        ));
+    }
+    daily.push(']');
+    format!(
+        r#"{{
+        "account": {{"name": "Alec Candidato", "email": "alec@nomic.ai",
+                    "accountLabel": "Nomic", "badge": "Admin"}},
+        "usageCard": {{
+            "totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2, "days": 30,
+            "daily": {daily},
+            "sources": [
+                {{"key": "assistant", "label": "Assistant", "costUsd": 24.2}},
+                {{"key": "workflows", "label": "Workflows", "costUsd": 11.3}},
+                {{"key": "parse", "label": "Parse", "costUsd": 7.0}}],
+            "allowance": {{"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}}
+        }},
+        "gettingStarted": {{"completedCount": 3, "totalTasks": 7}},
+        "notificationsCard": {{"enabledCount": 2, "totalCount": 3}},
+        "connections": {{
+            "integrations": [{{"service": "sharepoint", "needsReauth": false}},
+                             {{"service": "google-drive", "needsReauth": true}}],
+            "mcpPlugins": [
+                {{"slug": "github", "name": "GitHub", "authKind": "oauth", "connected": true,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {{"installMode": "default_on"}}}},
+                {{"slug": "linear", "name": "Linear", "authKind": "oauth", "connected": false,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {{"installMode": "default_on"}}}},
+                {{"slug": "draft", "name": "Draft MCP", "authKind": "none", "connected": false,
+                 "needsReauth": false, "added": false, "optedOut": false,
+                 "offering": {{"installMode": "default_off"}}}}
+            ]
+        }}
+    }}"#
+    )
+}
+
+/// The proof driver (the parse/misc lanes' recipe, env-gated so CI stays
+/// a no-op): every settings page's own data-bearing state composes into
+/// its scene JSON under SETTINGS_PROOF_DIR — the PR's side-by-sides'
+/// render half.
+#[test]
+fn dump_settings_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("SETTINGS_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    let open_rail_page = |d: &mut AppInteractions, slug: &str| {
+        let rail = state(d)["settings"]["nav"].clone();
+        let item = rail
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["slug"].as_str() == Some(slug))
+            .unwrap()
+            .clone();
+        d.tap(
+            item["x"].as_f64().unwrap() + 10.0,
+            item["y"].as_f64().unwrap() + 14.0,
+        );
+    };
+    // Overview: the org account's scanned six cards (the usage sparkline,
+    // the getting-started card, the notifications card, the connections).
+    d.apply_settings_overview_native(&proof_overview_json())
+        .expect("the overview adopts");
+    write_scene(&mut d, "settings-overview");
+    // Notifications: the three scanned rows (one off, like a real account).
+    open_rail_page(&mut d, "notifications");
+    d.apply_settings_notifications_native(
+        r#"[{"group": "requestsToReview", "enabled": true},
+            {"group": "projects", "enabled": false},
+            {"group": "workflows", "enabled": true}]"#,
+    )
+    .expect("the rows adopt");
+    write_scene(&mut d, "settings-notifications");
+    // Onboarding: the enabled guide mid-progress, then the reset
+    // confirmation (React's dialog).
+    open_rail_page(&mut d, "onboarding");
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the settings adopt");
+    write_scene(&mut d, "settings-onboarding");
+    d.tap(1632.0 + 60.0, 404.0 + 16.0);
+    write_scene(&mut d, "settings-onboarding-confirm");
+    // The dialog's Cancel closes it (the modal routes first — a rail tap
+    // would only be swallowed); the next page switch navigates clean.
+    d.tap(
+        750.0 + 420.0 - 20.0 - 184.0 + 46.0,
+        456.0 + 168.0 - 52.0 + 16.0,
+    );
+    // General: the docs-session identity + the appearance card (the
+    // theme's default system, the guide sidebar on).
+    open_rail_page(&mut d, "general");
+    d.set_profile_identity("Alec Candidato".to_string(), "alec@nomic.ai".to_string());
+    write_scene(&mut d, "settings-general");
+    // Integrations: the org render (per-service cards with their account
+    // rows), then the sandbox upsell.
+    open_rail_page(&mut d, "integrations");
+    d.apply_settings_integrations_native(
+        r#"{"mode": "org", "integrations": [
+            {"service": "sharepoint", "userIntegrations": [
+                {"id": "Nomic Architecture", "metadata": {"needsReauth": false}}]},
+            {"service": "google-drive", "userIntegrations": [
+                {"id": "alec@nomic.ai", "metadata": {"needsReauth": true}}]},
+            {"service": "outlook", "userIntegrations": [
+                {"id": "alec@nomic.ai", "metadata": {"needsReauth": false}}]}
+        ]}"#,
+    )
+    .expect("the org rows adopt");
+    write_scene(&mut d, "settings-integrations");
+    d.apply_settings_integrations_native(r#"{"mode": "sandbox", "integrations": []}"#)
+        .expect("the sandbox mode adopts");
+    write_scene(&mut d, "settings-integrations-sandbox");
+    // MCPs: the catalog (installed ready + oauth sign-in + the add row).
+    open_rail_page(&mut d, "mcps");
+    d.apply_settings_mcp_catalog_native(
+        r#"[
+            {"slug": "github", "name": "GitHub", "description": "Issues, pull requests, and repositories.",
+             "authKind": "oauth", "connected": true, "needsReauth": false, "added": true,
+             "optedOut": false, "offering": {"installMode": "default_on"}},
+            {"slug": "linear", "name": "Linear", "description": "Issues, cycles, and projects.",
+             "authKind": "oauth", "connected": false, "needsReauth": false, "added": true,
+             "optedOut": false, "offering": {"installMode": "default_on"}},
+            {"slug": "draft", "name": "Draft MCP", "description": "The drafting assistant.",
+             "authKind": "none", "connected": false, "needsReauth": false, "added": false,
+             "optedOut": false, "offering": {"installMode": "default_off"}}
+        ]"#,
+    )
+    .expect("the catalog adopts");
+    write_scene(&mut d, "settings-mcps");
+    // Usage: the 30d default window's summary tiles + the breakdown (the
+    // chart carries the same 30-day series the overview card renders).
+    open_rail_page(&mut d, "usage");
+    d.apply_settings_usage_native(&proof_usage_json())
+        .expect("the window adopts");
+    write_scene(&mut d, "settings-usage");
+}
+
+/// The proof driver's usage scan: the shared fixture's 30d window with
+/// the full daily series (the chart's real shape).
+fn proof_usage_json() -> String {
+    let mut daily = String::from("[");
+    let series = [
+        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8, 0.9, 0.0, 0.5, 1.6, 2.8,
+        2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9, 0.8, 1.2, 2.6, 3.1,
+    ];
+    for (index, spend) in series.iter().enumerate() {
+        if index > 0 {
+            daily.push(',');
+        }
+        let (month, day) = if index < 15 {
+            (11, index + 16)
+        } else {
+            (12, index - 14)
+        };
+        daily.push_str(&format!(
+            "{{\"date\": \"2026-{month:02}-{day:02}\", \"count\": {spend}}}"
+        ));
+    }
+    daily.push(']');
+    format!(
+        r#"{{"range": {{"preset": "30d", "from": "2026-11-16", "to": "2026-12-15", "days": 30}},
+            "allowance": {{"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}},
+            "insights": {{"totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2,
+                         "daily": {daily},
+                         "breakdowns": {{"source": [{{"key": "assistant", "label": "Assistant", "costUsd": 24.2}},
+                                                    {{"key": "workflows", "label": "Workflows", "costUsd": 11.3}},
+                                                    {{"key": "parse", "label": "Parse", "costUsd": 7.0}}],
+                                        "workflow": [], "project": [], "model": []}}}},
+            "sessionCount": 13}}"#
+    )
+}
+
+// ── Developer parity: the /dev tools screen navigation ──────────────────────
+// React's Developer area (apps/drive-next/src/app/dev/**) is the sysadmin
+// tools surface: its own full-bleed layout (container mx-auto p-6) with NO
+// dashboard sidebar and no composer — React reaches it by URL. In the one-app
+// shell the destination hangs off the home-pill destinations menu's
+// "Developer" option (both frames), the shell's Home and a new session
+// return to the chat surface, and the destinations are exclusive: entering
+// the dev screen leaves every other screen (React navigates away from them).
+#[test]
+fn the_home_pill_reaches_the_dev_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Developer"),
+        "menu-select:home-pill:Developer",
+        "the Developer destination exists in the home-pill menu"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "dev",
+        "the Developer destination opens the dev screen"
+    );
+}
+// ── Round 23 (the shell drag-gestures PR): the pointer model's drag ─────────
+// React's queue rows (and every later draggable surface) reorder by
+// DRAG: press on a source, move over a drop target, release to drop.
+// The shell's pointer model owned tap and long-press only. This round
+// adds the GENERIC drag model — sources and drop zones registered in
+// frame coordinates by whichever surface owns them (the queue panel's
+// wiring is a later PR's commit; this PR ships the pointer model and
+// nothing on top):
+// - set_drag_sources / set_drop_zones adopt the frame-coordinate rects
+//   (fail-closed: garbage adopts nothing, a prior list survives);
+// - drag_begin captures the source under the point (0 when none);
+// - drag_move tracks the pointer and reports the drop zone under it;
+// - drag_end drops onto the zone under the point (the drop intent
+//   "drop:{source}:{target}") and cancels silently when released
+//   nowhere.
+// The glue's pointer wiring (down/move/up → the three calls, with the
+// tap and long-press suppressed while a drag runs) ships in the same
+// PR and is pinned by the shipped-glue grep gate.
+
+#[test]
+fn drag_begin_captures_the_source_under_the_point() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        d.set_drag_sources(
+            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32},
+                {"id": "row-2", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+                .to_string()
+        ),
+        2
+    );
+    assert_eq!(
+        d.set_drop_zones(
+            r#"[{"id": "slot-a", "x": 300, "y": 400, "width": 700, "height": 32},
+                {"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+                .to_string()
+        ),
+        2
+    );
+
+    // A press on row-2 captures it; the drag state publishes.
+    assert_eq!(d.drag_begin(500.0, 448.0), 1);
+    let s = state(&mut d);
+    assert_eq!(s["drag"]["sourceId"], "row-2");
+    assert_eq!(s["drag"]["x"], 500.0);
+    assert_eq!(s["drag"]["y"], 448.0);
+    assert!(s["drag"]["overId"].is_null(), "no zone under the press yet");
+
+    // The prior drag's pointer sits inside slot-b: the end drops there.
+    assert_eq!(
+        d.drag_end(500.0, 448.0),
+        1,
+        "the prior drag drops on the zone"
+    );
+    assert_eq!(state(&mut d)["lastAction"], "drop:row-2:slot-b");
+    // A press on no source captures nothing.
+    assert_eq!(d.drag_begin(100.0, 100.0), 0);
+    assert!(state(&mut d)["drag"].is_null(), "no drag session opens");
+}
+
+#[test]
+fn drag_move_tracks_the_pointer_and_reports_the_zone() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_drag_sources(
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string(),
+    );
+    d.set_drop_zones(
+        r#"[{"id": "slot-a", "x": 300, "y": 400, "width": 700, "height": 32},
+            {"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+            .to_string(),
+    );
+
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    // Over slot-b now.
+    assert_eq!(d.drag_move(500.0, 448.0), 1);
+    assert_eq!(state(&mut d)["drag"]["overId"], "slot-b");
+    // Back over slot-a.
+    assert_eq!(d.drag_move(500.0, 416.0), 1);
+    assert_eq!(state(&mut d)["drag"]["overId"], "slot-a");
+    // Off every zone: the hover clears.
+    assert_eq!(d.drag_move(1500.0, 416.0), 0);
+    assert!(state(&mut d)["drag"]["overId"].is_null());
+}
+
+#[test]
+fn drag_end_drops_on_the_zone_and_cancels_nowhere() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_drag_sources(
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string(),
+    );
+    d.set_drop_zones(
+        r#"[{"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#.to_string(),
+    );
+
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    assert_eq!(d.drag_move(500.0, 448.0), 1);
+    assert_eq!(d.drag_end(500.0, 448.0), 1);
+    assert_eq!(state(&mut d)["lastAction"], "drop:row-1:slot-b");
+    assert!(state(&mut d)["drag"].is_null(), "the drag session closed");
+
+    // Released nowhere: a silent cancel, no intent.
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    assert_eq!(d.drag_move(1500.0, 416.0), 0);
+    assert_eq!(d.drag_end(1500.0, 416.0), 0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "drop:row-1:slot-b",
+        "the last intent stands; the cancel is silent"
+    );
+    assert!(state(&mut d)["drag"].is_null());
+}
+
+#[test]
+fn drag_adoption_fails_closed_and_survives_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(d.set_drag_sources("not json".to_string()), 0);
+    assert_eq!(d.set_drop_zones("also not json".to_string()), 0);
+
+    // A prior list survives a garbage re-adopt.
+    assert_eq!(
+        d.set_drag_sources(
+            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string()
+        ),
+        1
+    );
+    assert_eq!(d.set_drag_sources("still not json".to_string()), 0);
+    assert_eq!(
+        d.drag_begin(500.0, 416.0),
+        1,
+        "the adopted source still drags"
+    );
+    assert_eq!(d.drag_end(500.0, 416.0), 0);
+}
+
+// ── Workflows parity, slice 5b: the Nomic gallery ────────────────────────────
+// React's /workflows page carries a Nomic tab beside All/Private: the seeded
+// template gallery, grouped into three category sections (Design and
+// Engineering / Preconstruction / Operations — categorizeNomicWorkflow maps
+// by display name, unlisted names fall to Design and Engineering), each card
+// an image block with the class badge over it, the name, the description,
+// Run and Clone & Edit buttons, and a cost estimate. The shell renders it
+// React-derived: no Figma frame exists for the gallery in the compiled
+// design file (the same verified call the browse page carries), so the
+// card geometry follows React's own styles.
+
+/// The seeded Nomic templates, as the /workflows page's nomicWorkflows prop
+/// carries them (the real catalog ids — the cost model keys its per-template
+/// priors by these — with names matching the catalog so the category map
+/// applies).
+fn nomic_gallery_data() -> String {
+    r#"[
+    {"id": "ada3a8ca-a75f-4fec-a77f-b619282c8072", "name": "Drawing Review",
+     "description": "Review drawings against your standards.",
+     "inputs": "Drawings", "outputs": "Review reports",
+     "workflowClass": "Quality", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "019e6b0e-fad9-77b5-a872-6ff377369cc3", "name": "RFI Anticipator",
+     "description": "Surface RFIs before they bite.",
+     "inputs": "Drawings, specs", "outputs": "RFI register",
+     "workflowClass": "Coordination", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d",
+     "name": "Invoice Processing Automation",
+     "description": "Pull data out of invoices.",
+     "inputs": "Invoices", "outputs": "Structured line items",
+     "workflowClass": "Finance", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "3f2a1b0c-9d8e-7f6a-5b4c-3d2e1f0a9b8c",
+     "name": "RFP response drafter",
+     "description": "Draft proposals from the bid package.",
+     "inputs": "RFP package", "outputs": "Draft response",
+     "workflowClass": "Preconstruction", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "2c1b0a99-8e7d-6f5a-4b3c-2d1e0f9a8b7c",
+     "name": "Submittal Log Generator",
+     "description": "Generate the submittal log from the drawings.",
+     "inputs": "Drawings", "outputs": "Submittal log",
+     "workflowClass": "Coordination", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true}
+]"#
+    .to_string()
+}
+
+#[test]
+fn the_nomic_gallery_adopts_the_seeded_templates_through_its_own_lane() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let adopted = d
+        .apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    assert_eq!(adopted, 5, "every well-formed row adopts");
+    // A malformed envelope adopts nothing and errors; an empty array is a
+    // valid gallery and clears it.
+    assert!(d
+        .apply_nomic_workflows_page_data_native("{", WORKFLOWS_NOW_MS)
+        .is_err());
+    assert_eq!(
+        d.apply_nomic_workflows_page_data_native("[]", WORKFLOWS_NOW_MS)
+            .expect("empty is valid"),
+        0
+    );
+}
+
+#[test]
+fn the_nomic_tab_switches_the_main_column_to_the_gallery() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt the browse rows");
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt the templates");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    // The gallery's category headers and cards paint; the browse table does
+    // not (React's tab owns the main column).
+    assert!(
+        texts.iter().any(|t| t == "Design and Engineering"),
+        "the first category section paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Drawing Review"),
+        "the template card paints: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Bid leveler"),
+        "the browse table's row drops out on the gallery tab: {texts:?}"
+    );
+}
+
+#[test]
+fn the_gallery_groups_the_templates_into_reacts_categories() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    let s = state(&mut d);
+    let sections = s["workflowsGallery"]["sections"]
+        .as_array()
+        .expect("the gallery publishes its sections");
+    let names: Vec<&str> = sections
+        .iter()
+        .map(|sec| sec["name"].as_str().expect("the section's name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Design and Engineering", "Preconstruction", "Operations"],
+        "React's category order, only non-empty sections"
+    );
+    let first_cards = sections[0]["cards"].as_array().expect("cards");
+    assert!(
+        first_cards
+            .iter()
+            .any(|c| c["name"].as_str() == Some("Drawing Review")),
+        "Drawing Review lands in Design and Engineering"
+    );
+    let ops = sections[2]["cards"].as_array().unwrap();
+    assert_eq!(
+        ops.len(),
+        2,
+        "RFP drafter and invoice processing in Operations"
+    );
+}
+
+#[test]
+fn the_gallery_cards_carry_reacts_card_fields() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    let s = state(&mut d);
+    let sections = s["workflowsGallery"]["sections"].as_array().unwrap();
+    let card = &sections[0]["cards"].as_array().unwrap()[0];
+    assert_eq!(card["name"], "Drawing Review");
+    assert_eq!(card["badge"], "Quality", "the workflowClass badge");
+    assert_eq!(
+        card["imageId"], "nomic-ada3a8ca-a75f-4fec-a77f-b619282c8072",
+        "the card's image node id (the boot's seam registers the bytes)"
+    );
+    assert_eq!(card["imageUrl"], "/nomic-workflows/drawing-review.jpg");
+    for key in ["runRect", "cloneRect", "costText"] {
+        assert!(
+            card.get(key).is_some(),
+            "the card publishes {key} (the rects contract)"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Clone & Edit"),
+        "the clone button's label paints (present, unbridged)"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("Est. ")),
+        "the cost estimate paints"
+    );
+}
+
+#[test]
+fn the_gallery_run_tap_publishes_the_run_intent_and_clone_its_own() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    let s = state(&mut d);
+    let sections = s["workflowsGallery"]["sections"].as_array().unwrap();
+    let card = &sections[0]["cards"].as_array().unwrap()[0];
+    let run = &card["runRect"];
+    let outcome = d.tap(
+        run["x"].as_f64().unwrap() + run["width"].as_f64().unwrap() / 2.0,
+        run["y"].as_f64().unwrap() + run["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "workflow-run-intent:ada3a8ca-a75f-4fec-a77f-b619282c8072",
+        "the gallery's Run publishes the same intent the table's pill does"
+    );
+    let clone = &card["cloneRect"];
+    let outcome = d.tap(
+        clone["x"].as_f64().unwrap() + clone["width"].as_f64().unwrap() / 2.0,
+        clone["y"].as_f64().unwrap() + clone["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "workflow-clone-intent:ada3a8ca-a75f-4fec-a77f-b619282c8072",
+        "Clone & Edit names its intent (the copy action is unbridged; the \
+         missing clone endpoint is a flagged blocker)"
+    );
+}
+
+// ── Global-search second pass (LPM-23): the features the merged tree
+// unblocks, plus the ⌘K palette and the live status watch. React is the
+// spec (nomic-ai/drive-next dev-alec); no Figma frames exist for the
+// drive-next surfaces (the compiled goldens are the Assistant app's
+// chrome), so the chrome stays React-derived — stated in the PR body.
+
+fn pass2_envelope() -> String {
+    r#"{"files": [
+        {"id": "file-docx", "name": "Structural notes.docx", "kind": "file",
+         "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "size": 12800,
+         "contentUpdatedAt": "2026-12-13T15:40:00.000Z",
+         "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+         "indexing": {"memberships": ["CHUNK_V2"], "operations": [
+            {"operation": "ProcessChunksV2", "status": "READY", "message": null,
+             "updatedAt": "2026-12-13T15:41:00.000Z"}]},
+         "integration": {"id": "int-upload", "service": "upload"},
+         "source": {"url": null, "ownerId": null, "uploader": null},
+         "storage": "stored",
+         "breadcrumbs": [{"id": "root-uploads", "name": "My Uploads", "origin": "drive"}]},
+        {"id": "file-sp-folder", "name": "Site drawings", "kind": "directory",
+         "mimeType": "application/vnd.sharepoint.folder",
+         "contentUpdatedAt": "2026-12-01T09:00:00.000Z",
+         "capabilities": {"write": false, "admin": false},
+         "integration": {"id": "int-sp", "service": "sharepoint"},
+         "source": {"url": "https://sharepoint.example/site", "ownerId": null, "uploader": null},
+         "storage": "stored",
+         "breadcrumbs": [{"id": "site", "name": "Project site", "origin": "drive"}]}
+    ], "hasMore": false, "nextOffset": 2}"#
+        .to_string()
+}
+
+fn open_pass2(ix: &mut AppInteractions, query: &str) {
+    assert!(ix.open_search_screen(query.to_string()), "the page opens");
+    ix.apply_search_page_native(&pass2_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+}
+
+#[test]
+fn the_row_menu_offers_move_and_permissions_the_drive_lanes_unblocked() {
+    // React's FileListRowActionMenu, full order: Open in new tab, Open in
+    // <source>, Download, Rename, Move, Start session, Permissions, Delete
+    // (Index sits with Start session's group when the row offers it).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    let options: Vec<String> = search(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Open in new tab",
+            "Download",
+            "Rename",
+            "Move",
+            "Start session",
+            "Permissions",
+            "Delete",
+        ],
+        "the merged tree's menu: Move and Permissions join"
+    );
+}
+
+#[test]
+fn the_dev_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "dev",
+        "the mobile home-pill carries the same destination"
+    );
+}
+
+#[test]
+fn entering_the_dev_screen_leaves_the_other_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Every other screen opens first, some with adopted state.
+    menu_tap(&mut d, "home-pill", "Workflows");
+    menu_tap(&mut d, "home-pill", "Tags");
+    menu_tap(&mut d, "home-pill", "Projects");
+    // The desktop's Drive destination is the sidebar's Drive item (the
+    // mobile drawer carries the hamburger's Drive entry).
+    tap(&mut d, "drive");
+    d.open_search_screen("cache".to_string());
+    // The Developer destination is exclusive (React navigates away).
+    menu_tap(&mut d, "home-pill", "Developer");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "dev", "the dev screen owns the shell");
+    assert_eq!(
+        s["workflowsQuery"],
+        Value::Null,
+        "the workflows browse state unmounts with the screen"
+    );
+    assert_eq!(
+        s["driveFile"],
+        Value::Null,
+        "the drive surfaces unmount with the screen"
+    );
+    assert_eq!(
+        s["tagDetail"],
+        Value::Null,
+        "the tag detail unmounts with the screen"
+    );
+    assert_eq!(
+        s["projectDetail"],
+        Value::Null,
+        "the project detail unmounts with the screen"
+    );
+}
+
+#[test]
+fn move_opens_the_drive_move_picker_carrying_the_row() {
+    // React's handleMove: the MoveFilesDialog opens with the row's id — the
+    // Drive slice's picker sub-screen, the same surface the drive rows use.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    assert!(d.execute_search_menu_option("Move"), "Move offers and acts");
+    assert!(
+        state(&mut d)["driveMove"].is_object(),
+        "the move picker opens (the shared sub-screen)"
+    );
+}
+
+#[test]
+fn home_and_new_chat_leave_the_dev_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Developer");
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home returns to the chat surface"
+    );
+    menu_tap(&mut d, "home-pill", "Developer");
+    // The dev page owns the whole frame — the covered chrome (the
+    // sidebar's new-session item, the mobile hamburger) does not answer
+    // through it (React's /dev renders none of it); the home-pill menu
+    // is the shell's one live navigation affordance.
+    tap(&mut d, "new-session");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "dev",
+        "the covered new-session control never answers through the page"
+    );
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat", "Home leaves the page");
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    tap(&mut m, "hamburger");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "dev",
+        "the covered mobile hamburger never answers through the page"
+    );
+    menu_tap(&mut m, "home-pill", "Home");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "chat",
+        "the mobile Home returns to the chat surface"
+    );
+}
+
+// ── Developer parity: the /dev landing's data layer ─────────────────────────
+// The landing's scanned state rides the bridge's getDevPageData() (the
+// page's own server-rendered render: inline stats, no named prop, no
+// action, no API route). The scan fails closed: a field the scan could
+// not read structurally publishes null (a visible gap), never a guessed
+// zero; a real zero publishes zero.
+fn dev_page_envelope() -> String {
+    serde_json::json!({
+        "sandbox": true,
+        "counts": {
+            "folderCount": 41,
+            "mcpConnectionCount": 2,
+            "driveSyncCount": 0,
+            "indexFileRequestCount": 9,
+            "permissionSetCount": 4,
+            "workflowCount": 12,
+            "artifactCount": 0,
+            "tagCount": 3,
+            "projectCount": 7,
+            "integrationCount": 1,
+            "spendEventCount": 88,
+            "poolCount": 2
+        },
+        "build": {
+            "namespace": "acme-prod",
+            "buildSource": "Production Build",
+            "gitCommitSha": "a1b2c3d4e5f6",
+            "environment": "production"
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn the_dev_landing_scans_adopt_the_rendered_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["devPage"], Value::Null, "no page at rest");
+    let adopted = d
+        .apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    assert_eq!(adopted, 1, "a valid landing adopts");
+    let s = state(&mut d);
+    let page = &s["devPage"];
+    assert_eq!(page["sandbox"], true);
+    assert_eq!(page["counts"]["folderCount"], 41);
+    assert_eq!(page["counts"]["artifactCount"], 0, "a real zero stays zero");
+    assert_eq!(page["counts"]["tagCount"], 3);
+    assert_eq!(page["build"]["namespace"], "acme-prod");
+    assert_eq!(page["build"]["buildSource"], "Production Build");
+    assert_eq!(page["build"]["gitCommitSha"], "a1b2c3d4e5f6");
+    assert_eq!(page["build"]["environment"], "production");
+}
+
+#[test]
+fn the_dev_scan_fails_closed_on_unreadable_fields() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // A count the scan could not read publishes null — a visible gap,
+    // never a guessed zero (React renders a number there; the shell's
+    // gap tells the truth about the scan).
+    let envelope = serde_json::json!({
+        "sandbox": false,
+        "counts": {"folderCount": "not-a-number", "tagCount": 3},
+        "build": {"namespace": null}
+    })
+    .to_string();
+    d.apply_dev_page_data_native(&envelope)
+        .expect("the landing still adopts");
+    let s = state(&mut d);
+    assert_eq!(s["devPage"]["counts"]["folderCount"], Value::Null);
+    assert_eq!(s["devPage"]["counts"]["tagCount"], 3);
+    assert_eq!(s["devPage"]["build"]["namespace"], Value::Null);
+    assert_eq!(s["devPage"]["sandbox"], false);
+}
+
+#[test]
+fn the_dev_scan_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.apply_dev_page_data_native("[]").is_err());
+    assert!(d.apply_dev_page_data_native("\"page\"").is_err());
+    assert!(d.apply_dev_page_data_native("not json").is_err());
+    assert_eq!(
+        state(&mut d)["devPage"],
+        Value::Null,
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn the_dev_landing_leaves_the_at_rest_frame_untouched() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let before = d.compose(representative_desktop_base()).expect("composes");
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let after = d.compose(representative_desktop_base()).expect("composes");
+    assert_eq!(
+        before, after,
+        "the scanned landing never touches the at-rest frame while the screen is closed"
+    );
+}
+
+// ── Developer parity: the /dev screen's paint ───────────────────────────────
+// React's /dev page (dev/(tools)/page.tsx + DevToolsChrome) is the spec:
+// a full-bleed `container mx-auto p-6` page with NO dashboard chrome —
+// while the dev screen owns the shell's frame the compiled app chrome
+// yields entirely (the clear-before-paint rule), the page paints React's
+// own layout (the v3 Figma snapshot carries no Developer-area frames —
+// the React-derived call, documented), and the loading shape is React's
+// own Suspense skeleton (the layout's h-screen Skeleton) until a scan
+// lands.
+fn dev_open_desktop() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Developer");
+    d
+}
+
+#[test]
+fn the_dev_screen_yields_the_compiled_chrome_while_open() {
+    let mut d = dev_open_desktop();
+    let base = mapped_desktop_base();
+    let nodes = composed_nodes(&d.compose(base).expect("compose"));
+    assert!(
+        !nodes.iter().any(|n| n["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Welcome fellow"))),
+        "the compiled welcome yields while the dev screen owns the frame"
+    );
+    // Home hands the frame back: the compiled chrome returns byte-stable.
+    menu_tap(&mut d, "home-pill", "Home");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes.iter().any(|n| n["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Welcome fellow"))),
+        "the compiled welcome returns when the dev screen leaves"
+    );
+}
+
+#[test]
+fn the_dev_screen_paints_reacts_loading_shape_until_the_scan_lands() {
+    let mut d = dev_open_desktop();
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // React's layout Suspense fallback: one full-height Skeleton block
+    // (bg-accent, rounded-md) — the whole page, chrome included.
+    let skeleton = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() >= Some(9400))
+        .expect("the loading skeleton paints");
+    assert_eq!(skeleton["x"].as_f64().unwrap(), 0.0, "full-bleed left");
+    assert_eq!(
+        skeleton["width"].as_f64().unwrap(),
+        1920.0,
+        "full-bleed width"
+    );
+    assert_eq!(skeleton["height"].as_f64().unwrap(), 1080.0, "h-screen");
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Development Tools")),
+        "the chrome does not paint while the page is loading"
+    );
+    // The scan landing replaces the skeleton with the page.
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Development Tools")),
+        "the chrome paints once the scan lands"
+    );
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "rect"
+            && n["z_index"].as_i64() >= Some(9400)
+            && n["fill"].is_string()),
+        "the skeleton yields once the page paints"
+    );
+}
+
+#[test]
+fn the_dev_screen_paints_reacts_tools_chrome() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let title = nodes
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Development Tools"))
+        .expect("the header link paints");
+    assert_eq!(
+        title["font_size_px"].as_f64().unwrap(),
+        30.0,
+        "React's text-3xl"
+    );
+    assert_eq!(
+        title["font_weight"].as_i64().unwrap(),
+        700,
+        "React's font-bold"
+    );
+    assert_eq!(
+        title["x"].as_f64().unwrap(),
+        216.0,
+        "the container's p-6 inset inside the centered 1536 container"
+    );
+    assert_eq!(
+        title["y"].as_f64().unwrap(),
+        24.0,
+        "the page's p-6 top padding"
+    );
+    let subtitle = nodes
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Internal debugging and data exploration tools"))
+        .expect("the subtitle paints");
+    assert_eq!(subtitle["font_size_px"].as_f64().unwrap(), 16.0);
+    // The link rail: React's 27 tool links in order, teal ink, wrapped.
+    let first_link = nodes
+        .iter()
+        .find(|n| {
+            n["text"].as_str() == Some("Drive Explorer") && n["z_index"].as_i64() >= Some(9400)
+        })
+        .expect("the rail's first link paints");
+    assert_eq!(
+        first_link["color_rgba"][0].as_f64().unwrap(),
+        105.0,
+        "React's text-primary (teal-500) ink"
+    );
+    for label in [
+        "Operations",
+        "Background Tasks",
+        "Agent Traces",
+        "Trace Replay",
+        "Workflows",
+        "Skills",
+        "Agent Role Play",
+        "Artifacts",
+        "Drive Syncs",
+        "Temporary Files",
+        "Permissions",
+        "Projects",
+        "Organizations",
+        "Billing Debug",
+        "Test Spend",
+        "Spend Pools",
+        "Contracts",
+        "Stripe",
+        "Integrations",
+        "MCP Usage",
+        "Usage",
+        "Onboarding",
+        "Announcements",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["text"].as_str() == Some(label) && n["z_index"].as_i64() >= Some(9400)),
+            "the rail carries React's {label} link"
+        );
+    }
+}
+
+#[test]
+fn the_dev_screen_absorbs_taps_like_reacts_page() {
+    let mut d = dev_open_desktop();
+    // A tap over the main column (the compiled composer's spot) must not
+    // focus the composer through the page.
+    d.tap(1000.0, 550.0);
+    let s = state(&mut d);
+    assert_eq!(s["focus"], Value::Null, "the page owns the tap");
+    assert_eq!(
+        s["lastAction"], "dev-surface",
+        "the absorbed tap records its owner"
+    );
+}
+
+#[test]
+fn the_dev_screen_paints_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    m.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&m.compose(mapped_mobile_base()).expect("compose"));
+    let title = nodes
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Development Tools"))
+        .expect("the mobile page paints React's chrome");
+    assert_eq!(
+        title["x"].as_f64().unwrap(),
+        24.0,
+        "the 390 frame's p-6 inset"
+    );
+    assert_eq!(title["y"].as_f64().unwrap(), 24.0);
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Internal debugging and data exploration tools")),
+        "the mobile subtitle paints"
+    );
+}
+
+// ── Developer parity: the dev page's own affordances ────────────────────────
+// React's Links (the rail, the header's title link, the cards' buttons)
+// navigate; the shell publishes each route as the dev-tool intent (the
+// tool pages are follow-up slices). The sandbox-gated analytics surfaces
+// publish only while the scanned page is sandbox — React renders them
+// only then.
+fn tap_dev_target(ix: &mut AppInteractions, key: &str, index: usize) -> String {
+    let target = state(ix)["devTargets"][key]
+        .as_array()
+        .unwrap()
+        .get(index)
+        .unwrap_or_else(|| panic!("the {key}[{index}] target publishes"))
+        .clone();
+    ix.tap(
+        target["x"].as_f64().unwrap() + target["width"].as_f64().unwrap() / 2.0,
+        target["y"].as_f64().unwrap() + target["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+fn first_button_index(ix: &mut AppInteractions, href: &str) -> usize {
+    state(ix)["devTargets"]["buttons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|button| button["href"].as_str() == Some(href))
+        .unwrap_or_else(|| panic!("the {href} button publishes"))
+}
+
+#[test]
+fn the_dev_cards_buttons_publish_their_tool_intents() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let index = first_button_index(&mut d, "/dev/drive");
+    assert_eq!(
+        tap_dev_target(&mut d, "buttons", index),
+        "dev-tool-intent:/dev/drive",
+        "the Drive Explorer card's button publishes React's route"
+    );
+    assert_eq!(
+        state(&mut d)["selection"]["dev-tool-intent"],
+        "/dev/drive",
+        "the intent publishes in the selection map"
+    );
+}
+
+#[test]
+fn the_dev_rail_links_publish_their_tool_intents() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let trace_replay = state(&mut d)["devTargets"]["rail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|link| link["label"].as_str() == Some("Trace Replay"))
+        .expect("the rail carries React's Trace Replay link");
+    assert_eq!(
+        tap_dev_target(&mut d, "rail", trace_replay),
+        "dev-tool-intent:/dev/trace-replay",
+        "the rail link publishes React's route"
+    );
+}
+
+#[test]
+fn the_dev_header_link_publishes_the_landing_intent() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    // The title's band below the (kept-live) home-pill's own rect:
+    // the pill's overlap zone is the pill's tap.
+    d.tap(240.0, 50.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "dev-tool-intent:/dev",
+        "the header's Development Tools link publishes the landing route"
+    );
+}
+
+#[test]
+fn the_dev_sandbox_surfaces_publish_only_when_sandbox() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let targets = state(&mut d)["devTargets"].clone();
+    assert!(
+        targets["rail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["label"].as_str() == Some("Self-serve Analytics")),
+        "the sandbox page carries the analytics link"
+    );
+    assert!(
+        targets["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|button| button["href"].as_str() == Some("/dev/analytics")),
+        "the sandbox page carries the analytics card's button"
+    );
+    // A non-sandbox page renders neither.
+    let envelope = serde_json::json!({
+        "sandbox": false,
+        "counts": {"tagCount": 3},
+        "build": {}
+    })
+    .to_string();
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&envelope)
+        .expect("the landing adopts");
+    let state_after = state(&mut d);
+    let targets = state_after["devTargets"].clone();
+    assert!(
+        !targets["rail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["label"].as_str() == Some("Self-serve Analytics")),
+        "the dedicated page renders no analytics link"
+    );
+    assert!(
+        !targets["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|button| button["href"].as_str() == Some("/dev/analytics")),
+        "the dedicated page renders no analytics card"
+    );
+}
+
+// ── Developer parity: the landing's tail cards ──────────────────────────────
+// The Build Information card reads the scanned build strings; the
+// Development Tools card is React's own static three-column copy; the
+// three variable cards paint React's OWN server-rendered state (their
+// loading skeleton — the client components fetch after hydration; the
+// variables lane is the follow-up slice that fills them).
+#[test]
+fn the_build_information_card_paints_the_scanned_build() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Build Information")),
+        "the build card paints"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Environment Information")),
+        "the build card's own heading paints"
+    );
+    for (label, value) in [
+        ("Namespace:", "acme-prod"),
+        ("Build Source:", "Production Build"),
+        ("Git Commit SHA:", "a1b2c3d4e5f6"),
+        ("Environment:", "production"),
+    ] {
+        assert!(
+            nodes.iter().any(|n| n["text"].as_str() == Some(label)),
+            "the build card carries the {label} label"
+        );
+        assert!(
+            nodes.iter().any(|n| n["text"].as_str() == Some(value)),
+            "the build card carries the scanned {value}"
+        );
+    }
+    // React's GitHub link rides the SHA only when it looks like one
+    // (the /^[0-9a-f]{7}/ rule); the scanned SHA matches, so the intent
+    // affordance publishes.
+    let state_now = state(&mut d);
+    let sha = state_now["devTargets"]["rail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["label"].as_str() == Some("(View on GitHub)"))
+        .expect("the GitHub link publishes for a commit-shaped SHA");
+    assert_eq!(
+        sha["href"],
+        "https://github.com/nomic-ai/drive-next/commit/a1b2c3d4e5f6"
+    );
+}
+
+#[test]
+fn the_build_card_skips_the_github_link_for_a_non_commit_sha() {
+    let mut d = dev_open_desktop();
+    let envelope = serde_json::json!({
+        "sandbox": false,
+        "counts": {},
+        "build": {"namespace": "dev", "buildSource": "Development Mode",
+                  "gitCommitSha": "Dev mode (no commit tracking)", "environment": "development"}
+    })
+    .to_string();
+    d.apply_dev_page_data_native(&envelope)
+        .expect("the landing adopts");
+    let targets = state(&mut d)["devTargets"].clone();
+    assert!(
+        !targets["rail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["label"].as_str() == Some("(View on GitHub)")),
+        "React's own /^[0-9a-f]{{7}}/ rule gates the link"
+    );
+}
+
+#[test]
+fn the_development_tools_card_paints_reacts_three_columns() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for heading in ["Drive Explorer", "File Management", "Database Exploration"] {
+        assert!(
+            nodes
+                .iter()
+                .filter(|n| n["text"].as_str() == Some(heading))
+                .count()
+                >= 1,
+            "the tools card carries React's {heading} column"
+        );
+    }
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("• View file IDs and version IDs")),
+        "the tools card carries React's own bullet copy"
+    );
+}
+
+#[test]
+fn the_variable_cards_paint_reacts_loading_shape() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Organization Settings")),
+        "the organization card paints"
+    );
+    assert!(
+        nodes.iter().any(|n| n["text"].as_str()
+            == Some("Manage configuration variables scoped to a single organization")),
+        "the organization card paints React's own description"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("General Settings")),
+        "the general instance card paints"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Dev configuration")),
+        "the dev instance card paints"
+    );
+}
+
+// ── Developer parity: the dev page's scroll ─────────────────────────────────
+// React's /dev page is a ~2500px document in a 1080 viewport: the wheel
+// scrolls it (the pane precedent's wheel lane, routed by the open
+// screen), the content shifts under a fixed page background, and the
+// scroll clamps at both ends like the browser's own.
+#[test]
+fn the_dev_page_scrolls_like_reacts_document() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let title_y = |ix: &mut AppInteractions| -> f64 {
+        composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"))
+            .iter()
+            .find(|n| n["text"].as_str() == Some("Development Tools"))
+            .and_then(|n| n["y"].as_f64())
+            .expect("the chrome paints")
+    };
+    assert!(
+        (title_y(&mut d) - 24.0).abs() < 0.01,
+        "at rest the page is at its top"
+    );
+    // The wheel scrolls the content up under the fixed background.
+    assert!(d.scroll_dev(300.0), "the scroll applies");
+    assert!(
+        (title_y(&mut d) - (24.0 - 300.0)).abs() < 0.01,
+        "the content shifted"
+    );
+    // Clamped at the content's bottom (the page never over-scrolls).
+    assert!(d.scroll_dev(100000.0), "the bottom clamp applies");
+    let bottom = title_y(&mut d);
+    d.scroll_dev(500.0);
+    assert!(
+        (title_y(&mut d) - bottom).abs() < 0.01,
+        "the scroll holds at the content's bottom"
+    );
+    // Clamped at the top.
+    assert!(d.scroll_dev(-100000.0), "the top clamp applies");
+    assert!(
+        (title_y(&mut d) - 24.0).abs() < 0.01,
+        "the page is back at its top"
+    );
+}
+
+#[test]
+fn the_dev_scroll_resets_with_the_screen() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    d.scroll_dev(400.0);
+    menu_tap(&mut d, "home-pill", "Home");
+    menu_tap(&mut d, "home-pill", "Developer");
+    let title_y = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"))
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Development Tools"))
+        .and_then(|n| n["y"].as_f64())
+        .expect("the chrome paints");
+    assert!(
+        (title_y - 24.0).abs() < 0.01,
+        "a fresh page opens at its top (React's remount rule)"
+    );
+}
+
+#[test]
+fn the_scrolled_dev_targets_stay_hittable() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    // The published rects move with the scroll (the tap dispatch
+    // hit-tests what the paint drew): a 300px wheel turns every rect's
+    // y down by exactly 300.
+    let before = state(&mut d)["devTargets"]["buttons"][0]["y"]
+        .as_f64()
+        .expect("the buttons publish");
+    d.scroll_dev(300.0);
+    let after = state(&mut d)["devTargets"]["buttons"][0]["y"]
+        .as_f64()
+        .expect("the buttons publish");
+    assert!(
+        (after - (before - 300.0)).abs() < 0.01,
+        "the rects ride the scroll"
+    );
+    // At the bottom clamp the grid's targets have scrolled off (React's
+    // own page shows the tail cards there — the scroll carried them up
+    // and out), and the rail with them: the rects track the document.
+    d.scroll_dev(100000.0);
+    let targets = state(&mut d)["devTargets"].clone();
+    let rail_top = targets["rail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| link["y"].as_f64().unwrap_or(0.0))
+        .fold(f64::MAX, f64::min);
+    assert!(
+        rail_top < 0.0,
+        "the bottom clamp carries the rail off the viewport, rects included"
+    );
+}
+
+#[test]
+fn permissions_opens_the_drive_share_panel() {
+    // React's canShare → the FolderShareDialog — the Drive slice's share
+    // panel sub-screen with its own read lane.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    assert!(
+        d.execute_search_menu_option("Permissions"),
+        "Permissions offers and acts"
+    );
+    assert!(
+        state(&mut d)["driveShare"].is_object(),
+        "the share panel opens (the shared sub-screen)"
+    );
+}
+
+#[test]
+fn the_selection_bar_moves_only_the_movable_rows() {
+    // React's moveSelection: the allowed-items policy — the picker carries
+    // whichever selected rows allow the move; the rest are skipped.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.tap(x, y);
+    let (x2, y2) = search_row_checkbox_point(&d, 1);
+    d.tap(x2, y2); // the SharePoint folder: integration-owned, unmovable
+    assert_eq!(search(&mut d)["selected"].as_array().unwrap().len(), 2);
+
+    assert!(
+        d.move_search_selection(),
+        "the bar's Move acts on the allowed subset"
+    );
+    let picker = &state(&mut d)["driveMove"];
+    let carried = picker["files"].as_array().unwrap();
+    assert_eq!(carried.len(), 1, "only the movable row rides the picker");
+    assert_eq!(carried[0], "file-docx");
+}
+
+#[test]
+fn the_header_action_bar_paints_reacts_upload_controls() {
+    // React's DriveHeaderBar on the unscoped /search: showUploadControls —
+    // the Add files button, Create folder, and Start session (the latter
+    // rides the viewer's personal uploads folder id).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Add files"),
+        "the Add files button paints: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Create folder"));
+    assert!(
+        !texts.iter().any(|t| t == "Start session"),
+        "the uploads id is unadopted: Start session stays hidden (React's sessionFolderId rule)"
+    );
+
+    d.set_personal_uploads_folder_id("root-uploads".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Start session"),
+        "the adopted uploads id reveals Start session: {texts:?}"
+    );
+}
+
+#[test]
+fn add_files_triggers_the_shared_upload_lane() {
+    // The Drive slice's mapping: the Add files control publishes the
+    // drive-header-upload observable; the bridge's shared lane clicks the
+    // hidden file input and the uploads pipeline runs.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    assert_eq!(d.tap(340.0, 120.0).last_action(), "drive-header-upload");
+}
+
+#[test]
+fn create_folder_captures_on_the_band_and_commits() {
+    // React's NewFolderDialog through the shell's edit-card idiom: the
+    // capture opens on the band, an empty commit cancels, a name commits
+    // with the drive root as the parent and the page refetches.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    assert_eq!(
+        d.tap(500.0, 120.0).last_action(),
+        "search-create-open",
+        "the Create folder control opens the capture"
+    );
+    d.set_text("Framing set".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "search-create-commit");
+    assert_eq!(
+        search(&mut d)["createCommitted"]["name"],
+        "Framing set",
+        "the one-shot observable carries the name"
+    );
+    assert_eq!(
+        search(&mut d)["createCommitted"]["parentFileId"],
+        "",
+        "the drive root is the parent (React's null folder on /search)"
+    );
+}
+
+// ── Round 20 (LPM-11): the queued-list panel — React's QueuedListPanel ──────
+// FIGMA-FIRST CALL (documented per Alec's rule): the compiled Figma
+// frames (mobile 6492:42089 / desktop 2388:41817) carry no queued-panel
+// region, and the assistant Figma file's other frames cannot be
+// enumerated from this VM (no file key; the FIGMA_TOKEN is file-scoped
+// without projects scope) — the panel is REACT-DERIVED, and the frame
+// question is reported for the design-capture lane. React's panel: a
+// server-side pending-message queue rendered above the composer — a
+// "{count} Queued" header (collapsible past one item, chevron glyphs
+// reported missing), the paused notice ("Paused. Send a message to
+// continue."), 32px rows with the preview text and an action rail
+// (Edit / Remove / Send now — icon glyphs reported missing; the interim
+// paints labeled controls), and drag-to-reorder which the shell's
+// tap/long-press pointer model cannot express (a true blocker,
+// reported). Data rides the session SSE stream (queue.*) plus
+// /api/assistant/{sessionId}/queue — both exist backend-side.
+
+fn queue_items_json() -> String {
+    r#"{"items": [
+            {"id": "q-2", "assistantSessionId": "agent-1", "position": 1, "content": {"type": "user.query", "query": "Second queued question"}, "status": "pending", "rowVersion": 3},
+            {"id": "q-1", "assistantSessionId": "agent-1", "position": 0, "content": {"type": "user.query", "query": "First queued question"}, "status": "pending", "rowVersion": 1},
+            {"id": "q-3", "assistantSessionId": "agent-1", "position": 2, "content": {"type": "user.query", "query": "Cancelled one"}, "status": "cancelled", "rowVersion": 2}
+        ]}"#
+    .to_string()
+}
+
+// ── Projects second pass: the icon-lane glyphs on the two interim paints ────
+// The icon lane (PR #447, commit 09f4627a) carries Projects' two reported
+// glyphs as captured vector assets — icon-plus in the white ink (the
+// new-project button's glyph on the primary fill) and icon-magnifying-glass
+// in the muted ink (the search input's leading icon). The second pass swaps
+// the label-only interims for the real glyphs at React's own geometry: the
+// button's 16px icon, an 8px gap, then the label (React's size-4 icon +
+// gap-2 rhythm); the input's 16px leading icon at left-3 with the text at
+// React's pl-9. An unloaded icon drops from the wire — the surfaces stay
+// alive without it.
+
+#[test]
+fn the_hero_cta_carries_the_plus_glyph_and_reacts_label_offset() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let cta = d.control_rect("projects-hero-cta".to_string()).unwrap();
+    let icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-plus")
+        .expect("the plus glyph paints on the hero CTA");
+    assert_eq!(icon["x"], cta[0] + 12.0);
+    assert_eq!(icon["y"], cta[1] + 8.0);
+    assert_eq!(icon["width"], 16.0);
+    assert_eq!(icon["height"], 16.0);
+    // The label sits after the icon + the 8px gap (React's flex rhythm).
+    let label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "New project")
+        .expect("the CTA label paints");
+    assert_eq!(label["x"], cta[0] + 36.0, "icon 16 + gap 8 + the label");
+}
+
+#[test]
+fn the_search_input_carries_the_magnifier_glyph() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let input = d.control_rect("projects-search".to_string()).unwrap();
+    let icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-magnifying-glass")
+        .expect("the magnifier paints in the search input");
+    assert_eq!(icon["x"], input[0] + 12.0, "React's left-3");
+    assert_eq!(icon["y"], input[1] + 10.0);
+    assert_eq!(icon["width"], 16.0);
+    assert_eq!(icon["height"], 16.0);
+    // The typed value keeps the pl-9 text offset with the icon present.
+    let (sx, sy) = (input[0] + input[2] / 2.0, input[1] + input[3] / 2.0);
+    d.tap(sx, sy);
+    d.insert_text("seis".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "seis"),
+        "the typed query paints at its React offset with the icon present"
+    );
+}
+
+// ── Projects second pass: the filters drawer (React-derived) ────────────────
+// React's /projects toolbar carries a Filters trigger beside the search
+// input (the funnel glyph + "Filters" + the active dot), opening the
+// ProjectsFilterDrawer: the header ("Filters" / "Refine your project
+// list"), the Project type select (All project types + the integrations
+// the scanned rows carry, 'Nomic' for the native ones), the Created on
+// date input, and the Clear filters button while a filter is active. The
+// predicate: the type matches the row's integration ('nomic' matches the
+// null-integration rows), the date matches the createdAt's ISO date
+// prefix. No Figma frame exists for this surface — the layout is
+// React-derived (the PR body says so per the standing rule), painted over
+// the desktop main column only while the projects list owns it.
+
+#[test]
+fn the_filters_trigger_paints_beside_the_search_input() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Filters"),
+        "the trigger's label paints beside the search input: {texts:?}"
+    );
+    // The trigger is an active control only while the list owns the region.
+    let rect = d
+        .control_rect("projects-filters".to_string())
+        .expect("the filters trigger exists while the list owns");
+    assert_eq!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .as_deref(),
+        Some("projects-filters")
+    );
+
+    // At rest the trigger is not active.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    let rect2 = d2.control_rect("projects-filters".to_string()).unwrap();
+    assert!(d2
+        .hit_test(rect2[0] + rect2[2] / 2.0, rect2[1] + rect2[3] / 2.0)
+        .is_none());
+}
+
+#[test]
+fn the_filters_drawer_opens_with_reacts_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    assert_eq!(
+        d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .last_action(),
+        "projects-filter-close",
+        "a second tap on the trigger closes the drawer"
+    );
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in [
+        "Filters",
+        "Refine your project list",
+        "Project type",
+        "Created on",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "the drawer carries React's copy ({copy}): {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "All project types"),
+        "the select shows the all sentinel: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Clear filters"),
+        "no Clear button while nothing is active: {texts:?}"
+    );
+}
+
+#[test]
+fn the_type_select_opens_the_scanned_options_and_filters() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    // The drawer shows the select's VALUE; the options open on the tap
+    // (React's Select).
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "autodesk"),
+        "the options stay closed until the select is tapped: {texts:?}"
+    );
+
+    // Tapping the select row opens the options; picking one filters.
+    let select = d.control_rect("projects-type-select".to_string()).unwrap();
+    d.tap(select[0] + select[2] / 2.0, select[1] + select[3] / 2.0);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "autodesk"),
+        "the scanned integration appears as an option (the slug; the served title map is not in the scan): {texts:?}"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["projectsTypeMenuOpen"], true);
+    // The options card paints: tap the 'autodesk' option (the second row).
+    let option_y = select[1] + select[3] + 4.0 + 29.0 + 14.5;
+    d.tap(select[0] + select[2] / 2.0, option_y);
+    let s = state(&mut d);
+    assert_eq!(s["projectsFilters"]["projectType"], "autodesk");
+    assert_eq!(s["projectsTypeMenuOpen"], false);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "only the autodesk row stays visible"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the filtered-out row leaves the region: {texts:?}"
+    );
+    // The trigger carries React's active dot affordance.
+    assert!(
+        texts.iter().any(|t| t == "Filters"),
+        "the trigger's label stays"
+    );
+}
+
+#[test]
+fn the_nomic_type_filter_matches_null_integration_rows() {
+    // React's sentinel: 'nomic' matches the projects with no integration.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_type("nomic".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-1",
+        "the null-integration row matches the nomic sentinel"
+    );
+}
+
+#[test]
+fn the_created_on_filter_matches_the_created_date() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_created_on("2026-12-10".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "the createdAt's date prefix matches"
+    );
+}
+
+#[test]
+fn clear_filters_resets_both_and_the_publish_carries_them() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_type("autodesk".to_string());
+    d.apply_projects_filter_created_on("2026-12-10".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectsFilters"]["projectType"], "autodesk");
+    assert_eq!(s["projectsFilters"]["createdOn"], "2026-12-10");
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(
+        visible.len(),
+        1,
+        "the filters AND together: only the row matching both stays"
+    );
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "p-2 is autodesk AND created 2026-12-10"
+    );
+
+    d.clear_projects_filters();
+    let s = state(&mut d);
+    assert!(s["projectsFilters"]["projectType"].is_null());
+    assert!(s["projectsFilters"]["createdOn"].is_null());
+    assert_eq!(
+        s["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["visible"] == true)
+            .count(),
+        2,
+        "the clear restores every row"
+    );
+}
+
+#[test]
+fn the_filters_chrome_lives_on_the_projects_list_only() {
+    // The detail owns the region while open: no trigger, no drawer, no
+    // chrome.
+    let (mut d, base) = open_project_detail();
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    assert!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .is_none(),
+        "the filters trigger is inactive on the detail"
+    );
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "Refine your project list"),
+        "no drawer chrome over the detail: {texts:?}"
+    );
+}
+
+// ── Projects second pass: the project pins and the pinned-first sort ────────
+// React's projects table prioritizes the viewer's pinned projects: the
+// comparator places pinned rows first (newest-updated first within the
+// pinned group) and leaves the unpinned rows in their scanned order
+// (comparePrioritizedFirstByRecency with no unpinned tiebreak). The pins
+// ride the sidebar-pins payload the bridge already fetches at attach
+// (listPins' home scope carries both kinds; PinnedProject = {itemType:
+// 'project', itemId, name, updatedAt}) — the same adopt that feeds the
+// session pins now also feeds the projects sort, and a fresh list adopt
+// re-sorts with the standing pins.
+
+fn pins_payload() -> String {
+    r#"[
+        {"itemType": "session", "itemId": "s-9", "title": "A pinned chat",
+         "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"},
+        {"itemType": "project", "itemId": "p-2", "name": "Seismic survey 2026",
+         "updatedAt": "2026-12-13T21:00:00.000Z"}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn project_pins_adopt_and_sort_the_list_pinned_first() {
+    let mut d = desktop();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-2", "the pinned project sorts first");
+    assert_eq!(projects[0]["pinned"], true);
+    assert_eq!(projects[1]["id"], "p-1");
+    assert_eq!(projects[1]["pinned"], false);
+    assert_eq!(
+        s["pinnedProjectIds"].as_array().unwrap().len(),
+        1,
+        "the session pin never joins the projects set"
+    );
+}
+
+#[test]
+fn the_pinned_group_sorts_by_recency_and_the_unpinned_keep_their_order() {
+    // Three projects: the middle one pinned, an older unpinned first, a
+    // newer unpinned last. Pinned first (recency among pinned), then the
+    // unpinned rows STAY in their scanned order (React's comparator has
+    // no unpinned tiebreak).
+    let mut d = desktop();
+    let three = r#"[
+        {"id": "p-a", "name": "Older unpinned", "updatedAt": "2026-12-01T00:00:00.000Z"},
+        {"id": "p-b", "name": "The pinned one", "updatedAt": "2026-12-05T00:00:00.000Z"},
+        {"id": "p-c", "name": "Newer unpinned", "updatedAt": "2026-12-14T00:00:00.000Z"}
+    ]"#
+    .to_string();
+    let pins = r#"[{"itemType": "project", "itemId": "p-b",
+        "name": "The pinned one", "updatedAt": "2026-12-05T00:00:00.000Z"}]"#
+        .to_string();
+    d.apply_pins(pins);
+    d.apply_projects_page_data_native(&three, NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let ids: Vec<&str> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["p-b", "p-a", "p-c"]);
+}
+
+#[test]
+fn a_fresh_list_adopt_keeps_the_pinned_first_order() {
+    // Pins may land before OR after the list: whichever lands last sorts.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list first");
+    d.apply_pins(pins_payload());
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-2", "the pins adopt re-sorted");
+    assert_eq!(projects[0]["pinned"], true);
+}
+
+#[test]
+fn a_dropped_pin_unpins_the_row_on_the_next_adopt() {
+    let mut d = desktop();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    // The fresh pins payload carries no project pins: the row unpins and
+    // falls back to its scanned position.
+    d.apply_pins("[]".to_string());
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-1", "the scanned order returns");
+    assert_eq!(projects[0]["pinned"], false);
+    assert!(s["pinnedProjectIds"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn project_pins_leave_the_at_rest_frame_untouched() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays and no surgery at rest"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}
+
+// ── Projects second pass: the destinations are exclusive ────────────────────
+// React navigates away: opening one destination's screen leaves the other
+// destinations' screens (the tags slice's own cross-clear is the model).
+// The projects opens — the home-pill menu's Projects option (and the
+// sidebar row when the capture lands) — clear the drive/workflows/search/
+// tags screens, and the drive/workflows opens clear the projects screens
+// the same way. Two flags true at once would publish one screen while two
+// surfaces paint the compiled region.
+
+#[test]
+fn the_projects_open_leaves_the_other_destinations() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    // Drive first, then Projects: the projects open must leave the drive
+    // screens (and the reverse order holds by the same rule).
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "projects",
+        "the projects open wins the surface"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveNav"].is_null() || s["driveNav"] == Value::Null,
+        "the drive fetch trigger drops with its screen"
+    );
+}
+
+// ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────────
+// React is the spec (dev-alec): the sidebar callout, the /onboarding hub
+// (AppProjectHeader + the LearnBasics card / the UpNext card + the task
+// list / the done card), and the server actions' semantics. The hub's
+// content column is the Figma frame's verified geometry (frame 1801:23501,
+// worker-carried measurement): x 413..1763 — 1350 wide centered in the
+// 1664 main column; task rows 1350x70, pitch 78; the callout instance
+// 240x110. React's shipped structure wins where the June frame predates
+// it (the task list is hidden on step 1; the UpNext/LearnBasics split).
+
+fn getting_started_envelope(completed: &[&str], current: Option<&str>) -> String {
+    let tasks: Vec<String> = completed.iter().map(|id| format!("\"{id}\"")).collect();
+    let current_json = match current {
+        Some(id) => format!("\"{id}\""),
+        None => "null".to_string(),
+    };
+    format!(
+        r#"{{"enabled": true,
+         "progress": {{"completedTasks": [{}], "currentTaskId": {},
+                      "startedAt": "2026-12-01T10:00:00.000Z", "resetCount": 0}},
+         "completedCount": {}, "totalTasks": 7, "isComplete": {}}}"#,
+        tasks.join(", "),
+        current_json,
+        completed.len(),
+        completed.len() == 7,
+    )
+}
+
+fn adopt_settings(ix: &mut AppInteractions, json: &str) {
+    ix.apply_getting_started_settings_native(json)
+        .expect("the settings envelope adopts");
+}
+
+fn onboarding(ix: &mut AppInteractions) -> Value {
+    state(ix)["onboarding"].clone()
+}
+
+fn open_hub(ix: &mut AppInteractions) {
+    assert!(ix.open_onboarding_screen(), "the onboarding hub opens");
+}
+
+fn hub_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    // The progress rows' pitch (the Figma-measured 78) from the list's
+    // top; the row's own 70 height leaves the 8 gap the pitch carries.
+    (900.0, 394.0 + index as f64 * 78.0 + 35.0)
+}
+
+#[test]
+fn getting_started_settings_adopt_and_derive_reacts_progress() {
+    // React's buildGettingStartedSettings: completedCount from the
+    // progress, isComplete from completedAt, nextTask = the first
+    // registry task the completed list does not include.
+    let mut d = desktop();
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    let s = onboarding(&mut d);
+    assert_eq!(s["settings"]["completedCount"], 0);
+    assert_eq!(s["settings"]["totalTasks"], 7);
+    assert_eq!(s["settings"]["isComplete"], Value::Bool(false));
+    assert_eq!(s["nextTask"]["id"], "learn-basics");
+    assert_eq!(s["percent"], 0);
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    let s = onboarding(&mut d);
+    assert_eq!(s["settings"]["completedCount"], 3);
+    assert_eq!(s["nextTask"]["id"], "try-assistant");
+    assert_eq!(
+        s["percent"], 43,
+        "the percent is React's rounded completedCount/7"
+    );
+}
+
+#[test]
+fn the_sidebar_callout_paints_reacts_get_started_card() {
+    // React's OnboardingSidebarCallout: the separator, then the card —
+    // "Get started" + n/7, the progress bar, "Next: {title}" and the
+    // task's description.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Get started"),
+        "the callout's header label paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "0/7"),
+        "the completed count paints React's n/7 form: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Next: Learn the basics"),
+        "the next task's title paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("What Nomic does that a generic AI tool")),
+        "the next task's description paints: {texts:?}"
+    );
+    // The painted card is the Figma instance's 240x110 at the sidebar's
+    // footer, above the profile row.
+    let callout = onboarding(&mut d)["callout"].clone();
+    assert_eq!(callout["x"], 8.0);
+    assert_eq!(callout["y"], 910.0);
+    assert_eq!(callout["w"], 240.0);
+    assert_eq!(callout["h"], 110.0);
+    let progress_bars = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"].as_f64() == Some(24.0)
+                && n["y"].as_f64() == Some(950.0)
+                && n["width"].as_f64() == Some(208.0)
+        })
+        .count();
+    assert!(
+        progress_bars >= 1,
+        "the progress bar's track paints: {nodes:?}"
+    );
+}
+
+#[test]
+fn the_callout_follows_the_adopted_progress() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "3/7"),
+        "the adopted count paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Next: Try Assistant"),
+        "the next task's title follows the adoption: {texts:?}"
+    );
+    // The bar's fill paints at the adopted percent (the 0% fill paints
+    // nothing — React's Progress renders an empty track).
+    let fills = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"].as_f64() == Some(24.0)
+                && n["y"].as_f64() == Some(950.0)
+                && n["width"]
+                    .as_f64()
+                    .is_some_and(|width| width > 0.0 && width < 208.0)
+        })
+        .count();
+    assert_eq!(
+        fills, 1,
+        "the 3/7 fill paints at its percent width: {nodes:?}"
+    );
+}
+
+#[test]
+fn the_callout_yields_when_disabled_complete_or_pref_off() {
+    // React's render conditions: the callout mounts only while the guide
+    // is enabled AND incomplete AND the sidebar pref shows it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        r#"{"enabled": false, "progress": null, "completedCount": 0,
+            "totalTasks": 7, "isComplete": false}"#,
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Get started"),
+        "a disabled guide paints no callout"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    d.set_onboarding_sidebar_pref(false);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Get started"),
+        "the pref's off state paints no callout (React's localStorage lane)"
+    );
+    assert_eq!(
+        onboarding(&mut d)["callout"],
+        Value::Null,
+        "the unpainted callout publishes no rect"
+    );
+    d.set_onboarding_sidebar_pref(true);
+    assert!(
+        onboarding(&mut d)["callout"] != Value::Null,
+        "the pref's on state brings the callout back"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+                "drawing-review",
+                "edit-workflow",
+                "get-help",
+            ],
+            None,
+        ),
+    );
+    assert_eq!(
+        onboarding(&mut d)["settings"]["isComplete"],
+        Value::Bool(true)
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Get started"),
+        "a complete guide paints no callout (React's !isComplete gate)"
+    );
+}
+
+#[test]
+fn the_callout_tap_opens_the_onboarding_hub() {
+    // React's callout is a Link to /onboarding.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    d.tap(128.0, 965.0);
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+}
+
+#[test]
+fn the_hub_paints_reacts_learn_basics_page() {
+    // React's step-1 view: the AppProjectHeader band, the h1 "Start
+    // here" and its sub, then the LearnBasics card — the sticky header
+    // (badge, title, description, the Continue/Docs row), the intro, the
+    // "What you can do" gallery (the five titled cards), and the "How it
+    // fits your team" pair. The welcome headline and the composer card
+    // yield (React's page has neither).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Onboarding",
+        "Start here",
+        "Read a quick overview, then press Continue to begin the guided setup.",
+        "Step 1 of 7",
+        "Learn the basics",
+        "Skim the examples below, then press Continue to start the guided setup.",
+        "Next up: Explore your files",
+        "Continue",
+        "Docs",
+        "What you can do",
+        "Drawing reviews",
+        "Specs and drawings together",
+        "Code compliance",
+        "Proposals, tenders, and contracts",
+        "Submittals, RFIs, and project coordination",
+        "How it fits your team",
+        "Connected to where your files live",
+        "Get work done, then automate it",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the hub's step-1 view paints {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Your progress"),
+        "the task list stays hidden on step 1 (React's step-1 rule)"
+    );
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline yields to the hub"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card yields to the hub"
+    );
+    // The gallery's five image slots paint under the stable asset ids
+    // (the bridge registers the /onboarding PNGs; unloaded drops, never
+    // fatal — the loaded-asset rule).
+    let images = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "image"
+                && n["image_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("onboarding-"))
+        })
+        .count();
+    assert_eq!(
+        images, 5,
+        "the five gallery cards' image slots paint: {nodes:?}"
+    );
+}
+
+#[test]
+fn the_hub_continues_past_learn_basics_with_the_server_semantics() {
+    // React's Continue: completeOnboardingTask({taskId}) — the local
+    // apply mirrors the server's own semantics (the dedupe, the current
+    // task, completedAt at 7/7) and the one-shot observable carries the
+    // taskId for the bridge's real action call; the refetch adopts the
+    // server truth and the hub re-renders into the progress view.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    assert!(
+        d.complete_onboarding_task("learn-basics"),
+        "the learn-basics Continue commits"
+    );
+    let s = onboarding(&mut d);
+    assert_eq!(s["settings"]["completedCount"], 1);
+    assert_eq!(s["settings"]["currentTaskId"], "learn-basics");
+    assert_eq!(s["taskCommitted"], "learn-basics");
+    assert_eq!(s["nextTask"]["id"], "explore-files");
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("learn-basics")),
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for expected in [
+        "What should you do next",
+        "Follow these steps to get the most out of Nomic. Press Continue on the step below when you're ready.",
+        "Step 2 of 7",
+        "Explore your files",
+        "Your progress",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the hub's progress view paints {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Start here"),
+        "the step-1 headline yields once the step completes"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drawing reviews"),
+        "the learn-basics gallery yields once the step completes"
+    );
+    // The learn-basics Continue is idempotent (the server dedupes): a
+    // second commit leaves the count at 1.
+    assert!(d.complete_onboarding_task("learn-basics"));
+    assert_eq!(onboarding(&mut d)["settings"]["completedCount"], 1);
+}
+
+#[test]
+fn the_progress_rows_start_tasks_and_land_their_destinations() {
+    // React's row click: setCurrentOnboardingTask then the task route's
+    // navigation — the shell lands the destination screen (the tour
+    // machinery itself is the documented scope line).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("explore-files")),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 1);
+    d.tap(x, y);
+    let s = onboarding(&mut d);
+    assert_eq!(s["taskStarted"], "explore-files");
+    assert_eq!(s["settings"]["currentTaskId"], "explore-files");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the files task lands the drive area"
+    );
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("try-assistant")),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 3);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the assistant tasks land the chat surface"
+    );
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+            ],
+            Some("drawing-review"),
+        ),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 4);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "workflows",
+        "the workflow tasks land the workflows surface"
+    );
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("get-help")),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 6);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the get-help task lives on the hub itself"
+    );
+}
+
+#[test]
+fn a_completed_row_is_marked_and_inert() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    open_hub(&mut d);
+    let rows = onboarding(&mut d)["rows"].as_array().cloned().unwrap();
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[0]["complete"], Value::Bool(true));
+    assert_eq!(rows[1]["complete"], Value::Bool(true));
+    assert_eq!(rows[2]["complete"], Value::Bool(true));
+    assert_eq!(rows[2]["current"], Value::Bool(false));
+    assert_eq!(rows[3]["current"], Value::Bool(true));
+    assert_eq!(rows[6]["complete"], Value::Bool(false));
+
+    let (x, y) = hub_row_point(&d, 0);
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        before,
+        "a completed row's tap is inert (React's disabled button)"
+    );
+}
+
+#[test]
+fn the_done_card_replaces_the_page_when_everything_completes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+                "drawing-review",
+                "edit-workflow",
+                "get-help",
+            ],
+            None,
+        ),
+    );
+    open_hub(&mut d);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for expected in ["All done", "You're all set", "Go to Assistant"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the done card paints {expected:?}: {texts:?}"
+        );
+    }
+    let rows = onboarding(&mut d)["rows"].as_array().cloned().unwrap();
+    assert!(
+        rows.iter().all(|row| row["complete"] == Value::Bool(true)),
+        "the full list paints inert in the done view"
+    );
+}
+
+#[test]
+fn the_disabled_adopt_closes_the_hub_like_reacts_redirect() {
+    // React's /onboarding redirects to /settings/onboarding when the
+    // guide is disabled; the shell's mirror is closing the screen on the
+    // disabled adopt.
+    let mut d = desktop();
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    adopt_settings(
+        &mut d,
+        r#"{"enabled": false, "progress": null, "completedCount": 0,
+            "totalTasks": 7, "isComplete": false}"#,
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the disabled adopt closes the hub (React's redirect)"
+    );
+}
+
+#[test]
+fn the_hub_is_destinations_exclusive_with_the_other_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    d.open_search_screen("deck".to_string());
+    assert_eq!(
+        state(&mut d)["screen"],
+        "search",
+        "entering the results page leaves the hub"
+    );
+
+    open_hub(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "tags",
+        "entering the tags area leaves the hub"
+    );
+
+    open_hub(&mut d);
+    tap(&mut d, "new-session");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "a new session returns to the chat surface"
+    );
+
+    // And the hub's open leaves the older screens the same way.
+    d.open_search_screen("deck".to_string());
+    open_hub(&mut d);
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+    assert_eq!(
+        onboarding(&mut d)["settings"]["enabled"],
+        Value::Bool(true),
+        "the adopted settings survive the exclusive swap"
+    );
+}
+
+#[test]
+fn the_hub_is_destinations_exclusive_against_the_ladder_surfaces() {
+    // The merge round's union put the hub beside the ladder's later
+    // destinations (Admin, Settings, Developer, Codes, Parse, Workflows).
+    // The destinations-exclusive rule is both ways across every one of
+    // those seams: the hub's open navigates away from them, and entering
+    // each of them navigates away from the hub. The `screen` chain
+    // resolves the hub slot last, so a hub left open under an earlier
+    // surface is invisible until that surface leaves — and then it
+    // resurfaces as a phantom /onboarding. The published
+    // `onboarding.screen` boolean, not the chain alone, is the proof.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+
+    // Admin -> hub: the hub's open navigates away from /admin.
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], "admin");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the admin surface"
+    );
+    assert_eq!(
+        state(&mut d)["admin"]["nav"],
+        Value::Null,
+        "the admin surface's own state clears with the navigation"
+    );
+
+    // hub -> Admin: entering admin leaves the hub.
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], "admin");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering admin leaves the hub"
+    );
+
+    // Settings -> hub, and hub -> Settings (the profile strip's entry).
+    open_settings(&mut d);
+    assert_eq!(state(&mut d)["screen"], "settings");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the settings area"
+    );
+    open_settings(&mut d);
+    assert_eq!(state(&mut d)["screen"], "settings");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering settings leaves the hub"
+    );
+
+    // Developer -> hub, and hub -> Developer.
+    tap_menu_option(&mut d, "home-pill", "Developer");
+    assert_eq!(state(&mut d)["screen"], "dev");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the developer surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Developer");
+    assert_eq!(state(&mut d)["screen"], "dev");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering dev leaves the hub"
+    );
+
+    // Codes -> hub, and hub -> Codes.
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the codes destination"
+    );
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering codes leaves the hub"
+    );
+
+    // Parse -> hub, and hub -> Parse.
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(state(&mut d)["screen"], "parse");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the parse playground"
+    );
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(state(&mut d)["screen"], "parse");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering parse leaves the hub"
+    );
+
+    // Workflows -> hub, and hub -> Workflows.
+    tap_menu_option(&mut d, "home-pill", "Workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the workflows surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering workflows leaves the hub"
+    );
+}
+
+#[test]
+fn the_hub_is_state_only_on_mobile() {
+    let mut d = mobile();
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    assert!(d.open_onboarding_screen());
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+    let nodes = composed(&mut d, &representative_mobile_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Start here"),
+        "the hub paints no chrome on the mobile band (every area's precedent)"
+    );
+}
+
+#[test]
+fn the_hub_survives_a_callout_reentry_with_a_fresh_view() {
+    // React's navigation remounts the page fresh; the shell's re-open
+    // keeps the adopted settings but resets the transient paint state.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    assert!(!d.open_onboarding_screen(), "the open hub stays open");
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+}
+
+/// The proof driver (the settings/admin lanes' recipe, env-gated so CI
+/// stays a no-op): the onboarding surfaces' own data-bearing states
+/// compose into their scene JSON under ONBOARDING_PROOF_DIR — the PR's
+/// side-by-sides' render half. Four scenes: the sidebar callout at rest
+/// (mid-progress, the hub closed — every dashboard page's sidebar), the
+/// hub's step-1 LearnBasics card, the mid-progress UpNext card + the
+/// task list, and the all-complete done card. The base is the mapped
+/// desktop golden (the compiled frame's own sidebar chrome — the
+/// Pinned/Past-sessions rows and the profile strip the callout sits
+/// above), the same base the onboarding paint tests compose against.
+#[test]
+fn dump_onboarding_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("ONBOARDING_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let write_scene = |ix: &mut AppInteractions, name: &str| {
+        let composed = ix.compose(mapped_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The callout at rest: three of seven done, the guide enabled, the
+    // hub closed — the state every dashboard page's sidebar carries.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-callout");
+    // The hub step 1: nothing completed — the LearnBasics card owns the
+    // column and React hides the task list.
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    write_scene(&mut d, "onboarding-hub-step1");
+    // The mid-progress hub: the UpNext card ("Step 4 of 7") + the list.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-hub-progress");
+    // The done hub: all seven complete — the done card + the full list.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+                "drawing-review",
+                "edit-workflow",
+                "get-help",
+            ],
+            Some("get-help"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-hub-done");
+}
+
 // ── Misc parity: the full-frame screens ─────────────────────────────────────
 // The React routes served outside the dashboard layout: the first-run
 // welcome card, the auth gates, the organization chooser, the bare setup
@@ -16173,6 +19831,195 @@ fn dump_misc_proof_scenes() {
     });
 }
 
+#[test]
+fn the_misc_pages_are_destinations_exclusive_against_the_ladder_surfaces() {
+    // The merge round's union put the full-frame pages beside the
+    // ladder's later destinations (Admin, Developer, Settings, Codes,
+    // Parse, the onboarding hub, Search, Drive). The destinations-
+    // exclusive rule is both ways across every one of those seams.
+    //
+    // A full-frame page ABSORBS every tap (React serves those routes
+    // with no dashboard chrome, so nothing behind the page responds),
+    // which means the ladder destinations' own taps are unreachable
+    // while a page is open — the page's close is the only way back. The
+    // seam that actually bites is the phantom class: the misc family
+    // ranks FIRST in the `screen` chain, so a ladder surface left open
+    // under a misc page is invisible until the page closes — and then
+    // it RESURFACES as a phantom route the user never asked for. The
+    // proof is therefore the chain's own reading after the close: it
+    // must land on the chat surface, never on the covered screen's key.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let gates = [
+        "welcome",
+        "unauthorized",
+        "waiting",
+        "disabled",
+        "org-switch",
+        "setup",
+    ];
+
+    for gate in gates {
+        // Each ladder surface, with a misc page opened over it and the
+        // page closed again: the chat surface is the only acceptable
+        // landing.
+        tap_menu_option(&mut d, "home-pill", "Admin");
+        assert_eq!(state(&mut d)["screen"], "admin");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert_eq!(state(&mut d)["screen"], gate);
+        assert_eq!(
+            state(&mut d)["admin"]["nav"],
+            Value::Null,
+            "the {gate} page's open leaves the admin surface"
+        );
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the admin surface"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Developer");
+        assert_eq!(state(&mut d)["screen"], "dev");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the developer surface"
+        );
+
+        open_settings(&mut d);
+        assert_eq!(state(&mut d)["screen"], "settings");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the settings area"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Codes");
+        assert_eq!(state(&mut d)["screen"], "codes");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the codes destination"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Parse");
+        assert_eq!(state(&mut d)["screen"], "parse");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the parse playground"
+        );
+
+        open_hub(&mut d);
+        assert_eq!(state(&mut d)["screen"], "onboarding");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the onboarding hub"
+        );
+        assert_eq!(
+            onboarding(&mut d)["screen"],
+            Value::Bool(false),
+            "the hub's own flag cleared with the {gate} page's open"
+        );
+
+        tap_menu_option(&mut d, "home-pill", "Workflows");
+        assert_eq!(state(&mut d)["screen"], "workflows");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the workflows surface"
+        );
+
+        tap(&mut d, "drive");
+        assert_eq!(state(&mut d)["screen"], "drive");
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the drive area"
+        );
+
+        // Direction 2: the public dials opened over a misc page clear it
+        // (the hub's and search's dials are the reachable entries; the
+        // destinations' own taps live behind the chrome a page covers).
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.open_onboarding_screen(), "the hub opens");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "onboarding",
+            "the hub's open leaves the {gate} page"
+        );
+        assert_eq!(
+            state(&mut d)["misc"],
+            Value::Null,
+            "the {gate} page's state clears with the navigation"
+        );
+        tap_menu_option(&mut d, "home-pill", "Home");
+
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.open_search_screen("deck".to_string()), "search opens");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "search",
+            "the search destination leaves the {gate} page"
+        );
+        assert_eq!(state(&mut d)["misc"], Value::Null);
+        tap_menu_option(&mut d, "home-pill", "Home");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "Home returns to the chat surface from the {gate} page"
+        );
+    }
+
+    // The bare route pages (not-found, error) follow the same rule —
+    // React serves both outside the dashboard layout.
+    for gate in ["not-found", "error"] {
+        for label in ["Admin", "Developer", "Parse", "Codes", "Workflows"] {
+            tap_menu_option(&mut d, "home-pill", label);
+            assert!(d.open_misc_screen_native(gate), "{gate} opens");
+            assert_eq!(state(&mut d)["screen"], gate);
+            assert!(d.close_misc_screen_native(gate));
+            assert_eq!(
+                state(&mut d)["screen"],
+                "chat",
+                "closing the {gate} page never resurfaces {label}"
+            );
+        }
+        open_hub(&mut d);
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces the hub"
+        );
+        open_settings(&mut d);
+        assert!(d.open_misc_screen_native(gate), "{gate} opens");
+        assert!(d.close_misc_screen_native(gate));
+        assert_eq!(
+            state(&mut d)["screen"],
+            "chat",
+            "closing the {gate} page never resurfaces settings"
+        );
+    }
+}
+
 // ── PDF viewer second pass: the thumbnails rail ─────────────────────────────
 // React's viewer: a header-start ThumbnailsToggle shows/hides WebViewer's
 // thumbnails sidebar (ApryseThumbnailsResizer drags its width); a
@@ -16659,6 +20506,126 @@ fn the_pill_leads_with_select_pan_and_react_s_pinned_markup_tools() {
         Some(436.0),
         "the pill carries Select, Pan, the pinned tools, and More before the zoom cluster"
     );
+}
+
+#[test]
+fn the_drive_open_leaves_the_projects_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+
+    tap(&mut d, "drive");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive", "the drive open wins the surface");
+    assert!(
+        s["projectDetail"].is_null(),
+        "the projects detail closes with its screen"
+    );
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the selection drops with it"
+    );
+}
+
+// ── Projects second pass: Create project from files (React's selection bar) ─
+// React's FileSelectionBar offers "Create project from files" when every
+// selected row would MOVE into the new project (the wizard's own
+// classification): an upload-service file the viewer owns
+// (willMoveIntoProject) that the viewer may manage (the move capability's
+// ADMIN clause), never a session file, never the personal uploads root,
+// never a linked/integration row. Selecting it routes to the create
+// wizard with the selection carried (fileIds=); the shell opens its
+// create capture with the ids carried — the commit lane creates the
+// project and moves the files into its root folder (the wizard's
+// handleSubmit's move step), then opens the created project's detail.
+
+/// The drive ROOT page shape the gate's fixtures ride: the personal
+/// uploads folder is a row here (the folder React excludes by id), beside
+/// owned uploads and the blocked controls (another owner's upload, an
+/// integration row, a non-admin row, a session file).
+fn create_project_drive_page() -> String {
+    r#"{
+        "target": {
+            "id": "drive-root", "name": "Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "up-root", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/My Uploads", "parentId": null,
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"}},
+            {"id": "u-1", "name": "Spec.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 48213,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/My Uploads/Spec.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-2", "name": "Notes.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 1024,
+             "contentUpdatedAt": "2026-12-12T08:00:00.000Z",
+             "path": "/My Uploads/Notes.docx", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-3", "name": "Theirs.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 482,
+             "contentUpdatedAt": "2026-12-11T09:30:00.000Z",
+             "path": "/My Uploads/Theirs.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "someone-else",
+                        "uploader": {"id": "someone-else", "name": "Ben",
+                                     "email": "ben@nomic.ai", "image": null}}},
+            {"id": "u-4", "name": "Integrated.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 2048,
+             "contentUpdatedAt": "2026-12-11T08:00:00.000Z",
+             "path": "/Integrated.docx", "parentId": null,
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-sp", "service": "sharepoint"}},
+            {"id": "u-5", "name": "Risky.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 99,
+             "contentUpdatedAt": "2026-12-11T07:00:00.000Z",
+             "path": "/My Uploads/Risky.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": false},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-6", "name": "Session.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 4096,
+             "contentUpdatedAt": "2026-12-11T06:00:00.000Z",
+             "path": "/My Uploads/Session.docx", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "sessionId": "sess-9",
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}}
+        ],
+        "nextCursor": null,
+        "ancestors": [],
+        "driveSync": null
+    }"#
+    .to_string()
 }
 
 #[test]
@@ -17380,6 +21347,88 @@ fn comparison_envelope() -> String {
 }
 
 #[test]
+fn the_queue_snapshot_adopts_pending_rows_in_position_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+
+    assert_eq!(
+        d.apply_queue_snapshot(queue_items_json()),
+        2,
+        "only pending rows adopt"
+    );
+    let s = state(&mut d);
+    let queue = &s["queue"];
+    assert_eq!(queue["ready"], true);
+    assert_eq!(queue["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        queue["items"][0]["id"], "q-1",
+        "position order wins over served order"
+    );
+    assert_eq!(queue["items"][1]["id"], "q-2");
+    assert_eq!(queue["items"][0]["text"], "First queued question");
+    assert_eq!(queue["items"][0]["rowVersion"], 1);
+    assert_eq!(queue["paused"], false);
+}
+
+#[test]
+fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    d.apply_conversation(
+        r#"{"data": {"id": "agent-1", "title": "T", "messages": [{"id": "m1", "createdAt": "2026-12-14T01:58:00.000Z", "type": "user", "text": "hi"}, {"id": "m2", "createdAt": "2026-12-14T01:59:00.000Z", "type": "assistant", "text": "On it."}]}}"#
+            .to_string(),
+    )
+    .expect("conversation parses");
+    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "2 Queued",
+        "First queued question",
+        "Second queued question",
+        "Edit",
+        "Remove",
+        "Send now",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+
+    // The panel sits ABOVE the docked composer, centered in the main
+    // column at React's max-w-3xl.
+    let s = state(&mut d);
+    let panel = &s["queue"]["panel"];
+    let composer_top = s["geometry"]["dockTop"].as_f64().unwrap_or(0.0);
+    let panel_bottom = panel["y"].as_f64().unwrap() + panel["height"].as_f64().unwrap();
+    assert!(
+        panel_bottom <= composer_top,
+        "the panel floats above the composer: {panel:?} vs composer top {composer_top}"
+    );
+    assert!(
+        panel["x"].as_f64().unwrap() >= 256.0,
+        "the panel centers in the main column"
+    );
+}
+
+fn bar_labels(s: &Value) -> Vec<String> {
+    s["driveBar"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
 fn the_comparison_adopts_react_s_page_comparison_shape() {
     let mut d = desktop();
     d.apply_file_info_native("f-1", &file_info_envelope())
@@ -18027,6 +22076,19 @@ fn the_home_pill_reaches_the_parse_surface() {
 }
 
 #[test]
+fn start_session_from_the_header_creates_with_the_uploads_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    d.set_personal_uploads_folder_id("root-uploads".to_string());
+    assert_eq!(
+        d.tap(600.0, 120.0).last_action(),
+        "search-header-start-session:root-uploads",
+        "the header's Start session publishes the create intent"
+    );
+}
+
+#[test]
 fn the_parse_destination_exists_on_mobile_too() {
     let mut m = mobile();
     register_test_font(&mut m);
@@ -18034,6 +22096,103 @@ fn the_parse_destination_exists_on_mobile_too() {
     assert_eq!(
         state(&mut m)["screen"], "parse",
         "the destination exists on both frames (state-only paint on mobile, like the other screens)"
+    );
+}
+
+#[test]
+fn cmd_k_toggles_the_global_file_palette_and_resets_on_reopen() {
+    // React's GlobalSearchShortcut: ⌘K / Ctrl+K toggles app-wide; the
+    // dialog never reopens onto a previous search (the query and the
+    // results reset on open).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.toggle_file_palette(), "the chord opens the palette");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    let palette = &state(&mut d)["filePalette"];
+    assert_eq!(palette["open"], Value::Bool(true));
+    assert_eq!(palette["query"], "");
+
+    d.set_text("deck".to_string());
+    d.apply_palette_results_native(
+        r#"{"files": [{"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored",
+             "breadcrumbs": [{"id": "b1", "name": "My Uploads", "origin": "drive"}]}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+    assert!(d.toggle_file_palette(), "the chord closes");
+    assert!(d.toggle_file_palette(), "the chord reopens");
+    let palette = &search_palette(&mut d);
+    assert_eq!(palette["query"], "", "the reopen resets (React's rule)");
+    assert!(palette["rows"].as_array().unwrap().is_empty());
+}
+
+fn search_palette(ix: &mut AppInteractions) -> Value {
+    state(ix)["filePalette"].clone()
+}
+
+#[test]
+fn the_palette_paints_reacts_states_and_rows() {
+    // React's GlobalFileSearchDialog: "Start typing to search your files."
+    // while empty, the Searching… spinner while a response is in flight,
+    // "No files found." when empty, and the Files group's rows (the type
+    // icon, the name, the trail under it).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.toggle_file_palette();
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Start typing to search your files."),
+        "the empty palette's copy paints: {texts:?}"
+    );
+
+    d.set_text("deck".to_string());
+    let palette = &search_palette(&mut d);
+    assert_eq!(
+        palette["request"]["query"], "deck",
+        "the typeahead triggers"
+    );
+    assert_eq!(
+        palette["request"]["limit"], 10,
+        "React's RESULT_LIMIT rides the request"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Searching…"),
+        "the in-flight state paints (React's isSearching rule)"
+    );
+
+    d.apply_palette_results_native(
+        r#"{"files": [{"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored",
+             "breadcrumbs": [{"id": "b1", "name": "My Uploads", "origin": "drive"}]}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Files"),
+        "the group heading paints"
+    );
+    assert!(texts.iter().any(|t| t == "Deck.pdf"));
+    assert!(texts.iter().any(|t| t == "My Uploads"), "the trail paints");
+
+    d.apply_palette_results_native(r#"{"files": []}"#, SEARCH_NOW_MS)
+        .expect("the empty page parses");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No files found."),
+        "the empty result's copy paints: {texts:?}"
     );
 }
 
@@ -18234,6 +22393,57 @@ fn composed_texts(ix: &mut AppInteractions) -> Vec<String> {
 }
 
 #[test]
+fn the_selection_bar_offers_create_project_from_files_for_a_movable_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // One owned upload selects: the bar's label is the count.
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    assert_eq!(state(&mut d)["driveLabel"], "1 selected");
+    let _ = d.tap(18.0, 324.0); // the bar menu opens
+    let s = state(&mut d);
+    assert_eq!(
+        bar_labels(&s),
+        vec![
+            "Clear",
+            "Start session",
+            "Move",
+            "Create project from files",
+            "Permissions",
+            "Delete"
+        ],
+        "React's bar order with the create action after Move, the menu's \
+         Permissions on the single managed selection, and Delete last in the \
+         remove slot"
+    );
+    // React's dropdown sizes to its content: the shell's card widens for
+    // the long label (the short-label card is 140 wide).
+    let create = s["driveBar"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        create["width"].as_f64().unwrap(),
+        216.0,
+        "the long label's card width (the label paints untruncated)"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Create project from files"),
+        "the option's label paints in full: {texts:?}"
+    );
+}
+
+#[test]
 fn the_parse_screen_paints_the_header_band() {
     let mut d = desktop();
     register_test_font(&mut d);
@@ -18252,6 +22462,74 @@ fn the_parse_screen_paints_the_header_band() {
     assert!(
         texts.iter().any(|t| t == "Docs"),
         "the header's Docs button paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_palette_pick_opens_the_hit_react_way() {
+    // React's openFile: the dialog closes and the hit navigates — a chat
+    // upload to the originating session, a Drive file to the drive file
+    // page (the merged tree's own open path now).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.toggle_file_palette();
+    d.set_text("deck".to_string());
+    d.apply_palette_results_native(
+        r#"{"files": [
+            {"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"},
+            {"id": "p-2", "name": "Sketch.png", "kind": "file",
+             "mimeType": "image/png", "size": 512,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored",
+             "sessionId": "session-7"}
+        ]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+
+    // The keyboard pick: the arrows move, Enter opens the highlighted.
+    d.move_palette_cursor(1);
+    d.move_palette_cursor(1);
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "palette-open:p-2");
+    assert_eq!(
+        search_palette(&mut d),
+        Value::Null,
+        "the dialog closes (a closed palette publishes null)"
+    );
+    assert_eq!(
+        search(&mut d)["openSession"]["sessionId"],
+        "session-7",
+        "the chat upload opens its session"
+    );
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    // A drive hit: the drive file page opens (the merged tree's path).
+    d.toggle_file_palette();
+    d.set_text("deck".to_string());
+    d.apply_palette_results_native(
+        r#"{"files": [{"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+    d.move_palette_cursor(1);
+    d.submit();
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive-file",
+        "the drive hit opens the drive file page (React's /drive/<id>)"
     );
 }
 
@@ -18744,6 +23022,182 @@ fn the_paddle_row_never_applies_outside_the_nomic_family() {
 }
 
 #[test]
+fn the_results_drive_hit_open_navigates_the_drive_file_page() {
+    // The merged tree consumes the open: the results table's double tap
+    // navigates the drive screen's file page the way React's router does.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.double_tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert_eq!(
+        search(&mut d)["openHit"],
+        Value::Null,
+        "the intent lane retires"
+    );
+}
+
+#[test]
+fn the_create_project_option_fails_closed_on_every_react_block() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let open_bar = |d: &mut AppInteractions| {
+        let _ = d.tap(18.0, 324.0);
+    };
+    // A tap outside the open menu card closes it (the menu's own miss
+    // rule) — each blocked case re-selects from a closed bar.
+    let close_bar = |d: &mut AppInteractions| {
+        assert_eq!(d.tap(960.0, 700.0).last_action(), "drive-bar-close");
+    };
+
+    // No viewer id known yet: the owner comparison fails closed (the
+    // invoker's getViewerId contract — null keeps the gates closed).
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "an unknown viewer id keeps the action off the bar"
+    );
+    close_bar(&mut d);
+
+    // The viewer known but the row owned by someone else.
+    d.set_viewer_id_native("viewer-1");
+    let (x3, y3) = row_point(&d, 3);
+    let _ = modifier_tap(&mut d, x3, y3, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "another owner's upload cannot move into the project"
+    );
+    close_bar(&mut d);
+
+    // An integration-owned row (a linked source, React's storage block).
+    let (x4, y4) = row_point(&d, 4);
+    let _ = modifier_tap(&mut d, x4, y4, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "an integration row cannot move into the project"
+    );
+    close_bar(&mut d);
+
+    // A non-admin row (the move capability's permission block).
+    let (x5, y5) = row_point(&d, 5);
+    let _ = modifier_tap(&mut d, x5, y5, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "a row the viewer cannot manage keeps the action off the bar"
+    );
+    close_bar(&mut d);
+
+    // A session file (React's sessionId clause).
+    let (x6, y6) = row_point(&d, 6);
+    let _ = modifier_tap(&mut d, x6, y6, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "a session file stays with its chat (the action omits)"
+    );
+    close_bar(&mut d);
+
+    // The personal uploads root itself (the drive root lists it as a row).
+    let (x0, y0) = row_point(&d, 0);
+    let _ = modifier_tap(&mut d, x0, y0, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "the personal uploads root cannot move into the project"
+    );
+    // The card is the short-label width on a blocked bar (the menu still
+    // open — the published rects read only while it paints).
+    assert_eq!(
+        state(&mut d)["driveBar"].as_array().unwrap()[0]["width"]
+            .as_f64()
+            .unwrap(),
+        140.0,
+        "the blocked bars keep the short-label card"
+    );
+    close_bar(&mut d);
+}
+
+#[test]
+fn the_create_project_option_opens_the_create_capture_with_the_files_carried() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let (x2, y2) = row_point(&d, 2);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = modifier_tap(&mut d, x2, y2, true, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-bar-create-project:u-1,u-2",
+        "the activation's observable carries the selection (the move commit lane's idiom)"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "projects",
+        "React routes to /projects/create — the projects surface wins"
+    );
+    assert_eq!(
+        s["focus"], "project-create",
+        "the create capture owns the keystrokes (the wizard's info step)"
+    );
+    assert_eq!(
+        s["projectCreateFiles"],
+        serde_json::json!(["u-1", "u-2"]),
+        "the selection rides the capture (the wizard's pre-selected files)"
+    );
+    assert!(
+        s["driveBar"].is_null(),
+        "the bar menu closed with the navigation"
+    );
+    assert!(
+        s["driveSelectedIds"].as_array().unwrap().is_empty(),
+        "the selection cleared with the drive surface (React's clearSelection)"
+    );
+    assert!(
+        s["driveNav"].is_null(),
+        "the drive fetch trigger drops with its screen"
+    );
+}
+
+#[test]
 fn the_reset_button_resets_and_disables_at_the_defaults() {
     let mut d = desktop();
     register_test_font(&mut d);
@@ -18769,6 +23223,89 @@ fn the_reset_button_resets_and_disables_at_the_defaults() {
     assert!(
         parse_control_opt(&mut d, "reset-defaults").is_none(),
         "the affordance disappears at the defaults again"
+    );
+}
+
+#[test]
+fn the_status_watch_publishes_the_visible_ids_scope() {
+    // React's getFileStatusSubscriptionIds with fileId null (the search
+    // page): the VISIBLE file ids, deduped, sorted, comma-joined — the
+    // /api/files/watch subscription key. A contract change republishes;
+    // leaving the page clears it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    assert_eq!(
+        search(&mut d)["statusWatch"],
+        Value::from("file-docx,file-sp-folder"),
+        "sorted, deduped, comma-joined (React's key rule)"
+    );
+
+    d.leave_search_screen();
+    assert_eq!(
+        search(&mut d)["statusWatch"],
+        Value::Null,
+        "the watch closes with the page"
+    );
+}
+
+#[test]
+fn the_carried_files_ride_the_commit_and_reset_with_the_next_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    d.insert_text("Tower job".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreateCommitted"], "Tower job",
+        "the committed name is the create observable"
+    );
+    assert_eq!(
+        s["projectCreateFiles"],
+        serde_json::json!(["u-1"]),
+        "the files STAY published beside the commit — the bridge's one-shot observer reads both"
+    );
+
+    // The next capture is a plain one (the list's own affordance): the
+    // carried files reset with it — a stale selection never rides a new
+    // project.
+    menu_tap(&mut d, "home-pill", "Home");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 14.0 + 29.0 * 2.0);
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "project-create", "the plain capture opens");
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "a plain create carries no files"
+    );
+    d.insert_text("Plain".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["projectCreateCommitted"], "Plain");
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "the plain commit carries no files either"
     );
 }
 
@@ -18846,6 +23383,89 @@ fn the_examples_cards_publish_their_load_intent() {
     assert_eq!(
         tap_parse_control(&mut d, "example-card-1"),
         "parse-example-load:scientific-paper"
+    );
+}
+
+#[test]
+fn a_status_envelope_updates_the_rows_live() {
+    // The SSE's file.status envelope: the last-writer-wins merge (the
+    // lexicographic updatedAt token), the row's status re-derives, and a
+    // stale envelope never regresses a newer one.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    assert_eq!(search_rows(&mut d)[0]["status"], "indexed");
+
+    // RUNNING arrives newer than the snapshot's READY: the row shows indexing.
+    d.apply_search_status_envelope_native(
+        r#"{"fileId": "file-docx", "parentFileId": null, "fileType": "DOCUMENT",
+            "operations": [{"operation": "ProcessChunksV2", "status": "RUNNING",
+                            "message": null, "updatedAt": "2026-12-14T10:00:00.000Z"}]}"#,
+    )
+    .expect("the envelope parses");
+    assert_eq!(search_rows(&mut d)[0]["status"], "indexing");
+
+    // An OLDER envelope (the snapshot's own timestamp) never regresses.
+    d.apply_search_status_envelope_native(
+        r#"{"fileId": "file-docx", "parentFileId": null, "fileType": "DOCUMENT",
+            "operations": [{"operation": "ProcessChunksV2", "status": "FAILED",
+                            "message": null, "updatedAt": "2026-12-13T15:41:00.000Z"}]}"#,
+    )
+    .expect("the envelope parses");
+    assert_eq!(
+        search_rows(&mut d)[0]["status"],
+        "indexing",
+        "the last-writer-wins rule keeps the newer state"
+    );
+
+    // FAILED newer still: the failure shows.
+    d.apply_search_status_envelope_native(
+        r#"{"fileId": "file-docx", "parentFileId": null, "fileType": "DOCUMENT",
+            "operations": [{"operation": "ProcessChunksV2", "status": "FAILED",
+                            "message": "{\"errorCode\":\"unsupported\"}",
+                            "updatedAt": "2026-12-14T11:00:00.000Z"}]}"#,
+    )
+    .expect("the envelope parses");
+    assert_eq!(search_rows(&mut d)[0]["status"], "unopenable");
+}
+
+#[test]
+fn the_carried_files_cancel_with_the_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["projectCreateFiles"],
+        serde_json::json!(["u-1"])
+    );
+    // An empty commit cancels (the capture's own rule): the carried files
+    // drop with it — React's abandoned wizard leaves nothing behind.
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["focus"].is_null(),
+        "the capture released the keys (the focus publishes null off a cancel)"
+    );
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "the cancelled wizard's files drop"
     );
 }
 
@@ -19607,4 +24227,3050 @@ fn the_parse_viewer_wheel_routes_by_pointer_region() {
         state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap() > settings_before,
         "the right region's wheel moved the settings pane"
     );
+}
+
+// ── CAD viewers parity: the drawing pane's data layer ───────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId). The shell's cad lane
+// mirrors the pdf lane's producer contract: request_cad publishes
+// cadRequest {fileId, seq} (seq is the state's monotonic counter, NOT a
+// selection key, so a re-tap after a close retriggers the fetch), the
+// file-info adopt IS the open intent, and the source phases carry React's
+// DwgFreeViewer load states (ready / unavailable / error). The request
+// never touches lastAction; close keeps the DATA published (the render
+// cache rule) so a re-open shows the bound preview.
+
+fn cad_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Site plan.dwg", "mimeType": "application/acad"},
+        "fileVersion": {"id": "fv-1", "size": 2048, "shortId": "abc"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn cad_info_opens_the_cad_document_slot() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the file-info envelope adopts");
+    assert_eq!(adopted, 1, "a first adopt changes the document");
+    let s = state(&mut d);
+    let cad = s["cad"]
+        .as_object()
+        .expect("the open cad document publishes");
+    assert_eq!(cad["fileId"], "f-1");
+    assert_eq!(cad["fileName"], "Site plan.dwg");
+    assert_eq!(cad["fileVersionId"], "fv-1");
+    assert_eq!(cad["open"], true, "the adopt IS the open intent");
+    assert_eq!(cad["phase"], "loading", "no source yet");
+    assert!(cad["preview"].is_null(), "no preview bound yet");
+    assert!(cad["canSave"].is_null(), "no canSave read yet");
+    // A landing document fulfills whatever producer request was pending.
+    assert!(s["cadRequest"].is_null());
+}
+
+#[test]
+fn cad_info_readopting_the_same_document_is_a_no_op() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the first adopt");
+    let adopted = d
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the re-adopt parses");
+    assert_eq!(adopted, 0, "an identical document re-adopt changes nothing");
+}
+
+#[test]
+fn cad_info_new_version_clears_the_bound_preview() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the first adopt");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let next_version = r#"{
+        "file": {"name": "Site plan.dwg", "mimeType": "application/acad"},
+        "fileVersion": {"id": "fv-2", "size": 4096, "shortId": "abd"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_cad_info_native("f-1", &next_version)
+        .expect("the new version adopts");
+    assert_eq!(adopted, 1, "a new version changes the document");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["fileVersionId"], "fv-2");
+    assert!(
+        cad["preview"].is_null(),
+        "the old version's preview never rides into the new drawing"
+    );
+    assert_eq!(cad["phase"], "loading", "the new drawing has no source yet");
+}
+
+#[test]
+fn cad_info_rejects_malformed_envelopes_and_blank_ids() {
+    let mut d = desktop();
+    assert!(d.apply_cad_info_native("f-1", "{ not json").is_err());
+    assert!(
+        d.apply_cad_info_native("f-1", r#"{"file": {"name": "x.dwg"}}"#)
+            .is_err(),
+        "a document without a version id is not one the lane can serve"
+    );
+    assert!(d.apply_cad_info_native("", &cad_info_envelope()).is_err());
+    assert!(d
+        .apply_cad_info_native("   ", &cad_info_envelope())
+        .is_err());
+}
+
+#[test]
+fn cad_source_ready_marks_the_document_ready() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the ready source adopts");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["phase"], "ready");
+    assert!(
+        cad["preview"].is_null(),
+        "the preview binds separately (the decoded asset)"
+    );
+}
+
+#[test]
+fn cad_source_unavailable_and_error_carry_the_react_load_states() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "unavailable")
+        .expect("the null source url adopts");
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "unavailable",
+        "getDwgSourceUrl returned null: React's unavailable load state"
+    );
+    d.apply_cad_source_native("fv-1", "error")
+        .expect("the thrown fetch adopts");
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "error",
+        "a thrown fetch: React's error load state"
+    );
+    assert!(
+        d.apply_cad_source_native("fv-1", "nonsense").is_err(),
+        "an unknown source status is a protocol error, not a phase"
+    );
+}
+
+#[test]
+fn cad_source_for_another_version_is_a_stale_race() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_cad_source_native("fv-other", "ready").is_err(),
+        "a source response for a version the pane never opened is stale"
+    );
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "loading",
+        "the stale response never moved the open document's phase"
+    );
+}
+
+#[test]
+fn cad_can_save_keys_to_the_open_file() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_can_save_native("f-1", true)
+        .expect("the open file's canSave adopts");
+    assert_eq!(state(&mut d)["cad"]["canSave"], true);
+    assert!(
+        d.apply_cad_can_save_native("f-other", false).is_err(),
+        "a canSave read for another file is a stale race"
+    );
+    assert_eq!(
+        state(&mut d)["cad"]["canSave"],
+        true,
+        "the stale read never moved the open file's gate"
+    );
+}
+
+#[test]
+fn bind_cad_preview_binds_the_decoded_asset() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let preview = state(&mut d)["cad"]["preview"]
+        .as_object()
+        .expect("the bound preview publishes")
+        .clone();
+    assert_eq!(preview["assetId"], "asset-1");
+    assert_eq!(preview["width"], 640.0);
+    assert_eq!(preview["height"], 480.0);
+    // A rebind replaces the raster (a decode retry's own asset).
+    d.bind_cad_preview_native("fv-1", "asset-2", 800.0, 600.0)
+        .expect("the rebind replaces");
+    let preview = state(&mut d)["cad"]["preview"].as_object().unwrap().clone();
+    assert_eq!(preview["assetId"], "asset-2");
+}
+
+#[test]
+fn bind_cad_preview_guards_like_the_pdf_bind() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.bind_cad_preview_native("fv-1", "", 640.0, 480.0).is_err(),
+        "a blank asset id binds nothing"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-1", "asset-1", 0.0, 480.0)
+            .is_err(),
+        "a zero width is not a decodable raster"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-1", "asset-1", 640.0, f64::NAN)
+            .is_err(),
+        "a non-finite height is not a raster"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-other", "asset-1", 640.0, 480.0)
+            .is_err(),
+        "a bind for another version is a stale race"
+    );
+    assert!(state(&mut d)["cad"]["preview"].is_null());
+}
+
+#[test]
+fn request_cad_publishes_the_seq_request_without_touching_last_action() {
+    let mut d = desktop();
+    tap(&mut d, "drive");
+    let before = state(&mut d)["lastAction"].clone();
+    let seq = d.request_cad_native("f-9").expect("a valid id requests");
+    assert_eq!(seq, 1, "the seq is the state's monotonic counter");
+    assert_eq!(state(&mut d)["lastAction"], before);
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["fileId"], "f-9");
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(d.request_cad_native("").is_err(), "a blank id rejects");
+    assert!(d.request_cad_native("   ").is_err(), "a blank id rejects");
+}
+
+#[test]
+fn request_cad_retriggers_after_a_close() {
+    let mut d = desktop();
+    let seq = d.request_cad_native("f-9").expect("the first request");
+    assert_eq!(seq, 1);
+    d.apply_cad_info_native("f-9", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the adopt fulfills the pending request"
+    );
+    d.close_cad_native();
+    let seq = d.request_cad_native("f-9").expect("the re-request");
+    assert_eq!(seq, 2, "a re-tap after a close bumps the seq");
+    assert_eq!(state(&mut d)["cadRequest"]["seq"], 2);
+}
+
+#[test]
+fn close_cad_keeps_the_data_published() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let closed = d.close_cad_native();
+    assert!(closed, "the open pane closes");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["open"], false, "the pane closed");
+    assert_eq!(
+        cad["preview"]["assetId"], "asset-1",
+        "the data stays published: a producer re-open shows the bound preview, never a blank slate"
+    );
+    assert!(!d.close_cad_native(), "no second close of a closed pane");
+}
+
+#[test]
+fn request_cad_only_dispatches_for_cad_mimes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the PDF's viewer entry never publishes a cad request"
+    );
+}
+
+// ── CAD viewers parity: the entry dispatch ──────────────────────────────────
+// React mounts the DwgViewer by mime (file-explorer-view.tsx: isCad + a
+// latestFileVersionId); the shell's viewer entry dispatches by mime the same
+// way: a CAD file's open fires request_cad ONCE per open, a PDF's keeps
+// firing request_pdf, and neither disturbs the other.
+
+fn cad_drive_page() -> String {
+    r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [
+        {"id": "f-cad", "name": "Site plan.dwg", "kind": "file", "mimeType": "application/acad", "size": 2048},
+        {"id": "f-dxf", "name": "Elevation.dxf", "kind": "file", "mimeType": "image/vnd.dxf", "size": 4096}
+    ], "nextCursor": null}"#
+    .to_string()
+}
+
+#[test]
+fn a_cad_files_open_publishes_the_drawing_request() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["cadRequest"]["fileId"], "f-cad",
+        "the open dispatches the drawing request (React's automatic viewer mount)"
+    );
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(
+        s["pdfRequest"].is_null(),
+        "the CAD open never fires the PDF lane"
+    );
+    // The viewer entry is the file page's last painted row; its tap
+    // re-requests (the manual path after the automatic one) and keeps the
+    // drive area's own observable.
+    let rows = s["driveFilePage"].as_array().expect("rows publish").clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry is among the painted rows");
+    let (x, y) = row_point(&d, entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-viewer-entry:f-cad");
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["seq"], 2, "the entry tap bumps the seq");
+    assert_eq!(s["cadRequest"]["fileId"], "f-cad");
+}
+
+#[test]
+fn a_dxf_file_dispatches_the_cad_lane_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["fileId"], "f-dxf");
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(s["pdfRequest"].is_null());
+}
+
+// ── CAD viewers parity: the drawing pane ────────────────────────────────────
+// No compiled frame defines a CAD surface (the pane is "frame unverified"
+// until Alec's per-screen Figma inventory lands). The layout READS React's
+// source: the pane is FileViewerContainer — a docked full-bleed pane with a
+// 36px header band (h-9, px-3): the drawing's name as a 12px label at the
+// left, the actions at the right (the React xs Save button when canSave
+// grants — painted in React's clean disabled state, since the shell cannot
+// edit the drawing — and the shell's labeled Close, the React tab strip's
+// X mapped the pdf lane's way). The viewport is px-0 with pt-[35px] (CAD's
+// own viewportClassName), bg-background. The load states carry React's
+// DwgFreeViewer copies verbatim.
+
+fn cad_pane_ready(ix: &mut AppInteractions, with_preview: bool) {
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    if with_preview {
+        ix.apply_cad_can_save_native("f-1", true)
+            .expect("the canSave read lands");
+        ix.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+            .expect("the preview binds");
+    }
+}
+
+#[test]
+fn the_open_cad_pane_paints_its_panel() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        cad_pane_ready(&mut ix, true);
+        let nodes = composed_nodes(&ix.compose(base).expect("compose"));
+        let pane = nodes
+            .iter()
+            .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+            .expect("{frame}: the pane surface paints");
+        let (pane_x, pane_w, pane_h) = if frame == "mobile" {
+            (0.0, 390.0, 844.0)
+        } else {
+            (256.0, 1664.0, 1080.0)
+        };
+        assert_eq!(
+            pane["x"].as_f64().unwrap(),
+            pane_x,
+            "{frame}: full-bleed left edge"
+        );
+        assert_eq!(
+            pane["width"].as_f64().unwrap(),
+            pane_w,
+            "{frame}: full-bleed width"
+        );
+        assert_eq!(
+            pane["height"].as_f64().unwrap(),
+            pane_h,
+            "{frame}: full-height pane"
+        );
+        // The drawing's name paints in the header at 12px (text-xs).
+        let name = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "Site plan.dwg")
+            .expect("{frame}: the header names the open drawing");
+        assert_eq!(
+            name["font_size_px"].as_f64().unwrap(),
+            12.0,
+            "{frame}: the header name is the React text-xs size"
+        );
+        // The close affordance (the React tab strip's X, as the header's
+        // labeled control).
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Close"),
+            "{frame}: the close affordance paints"
+        );
+        // The Save affordance paints gated by the real canSave read.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Save"),
+            "{frame}: the Save affordance paints when canSave grants"
+        );
+        // The preview raster paints inside the viewport (below the 35px
+        // viewport top inset, never over the header).
+        let preview = nodes
+            .iter()
+            .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+            .expect("{frame}: the bound preview paints");
+        assert!(
+            preview["y"].as_f64().unwrap() >= 35.0,
+            "{frame}: the preview starts under the viewport's pt-[35px]"
+        );
+    }
+}
+
+#[test]
+fn the_cad_pane_replaces_the_covered_main_column() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    cad_pane_ready(&mut ix, false);
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    // The clear-before-paint rule: the covered main column's painted
+    // content yields to the pane (text renders in its own pass, so no
+    // shape can mask covered text). The sidebar keeps its chrome beside
+    // the pane.
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "the covered welcome headline yields to the pane: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the covered composer placeholder yields to the pane: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Pinned"),
+        "the sidebar keeps its chrome beside the pane"
+    );
+}
+
+#[test]
+fn cad_data_leaves_the_at_rest_frame_untouched_when_closed() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_cad_info_native("f-1", &cad_info_envelope())
+            .expect("the document opens");
+        ix.apply_cad_source_native("fv-1", "ready")
+            .expect("the source turns ready");
+        ix.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+            .expect("the preview binds");
+        ix.close_cad_native();
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with closed cad data"
+        );
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+        // The DATA survives the close: a producer re-open shows the bound
+        // preview (the render-cache rule), never a blank slate.
+        let s = state(&mut ix);
+        assert_eq!(s["cad"]["open"], false);
+        assert_eq!(s["cad"]["fileId"], "f-1");
+        assert_eq!(s["cad"]["preview"]["assetId"], "asset-1");
+    }
+}
+
+#[test]
+fn the_cad_pane_paints_the_loading_label_until_the_preview_binds() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading drawing…"),
+        "the React FileViewerLoading label paints while the source loads"
+    );
+    // The source resolves and the preview binds: the label yields to the
+    // raster.
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    ix.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading drawing…"),
+        "the loading label yields once the preview binds"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "asset-1"),
+        "the preview paints"
+    );
+}
+
+#[test]
+fn the_cad_preview_paints_aspect_fit_centered() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    cad_pane_ready(&mut ix, true);
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let preview = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+        .expect("the bound preview paints");
+    // The desktop pane: (256, 0, 1664, 1080); the viewport starts 35px
+    // down (pt-[35px]) and spans the pane's full width (px-0): 1664 x
+    // 1045. A 640x480 raster aspect-fits: scale = min(2.6, ~2.177) ≈
+    // 2.177 → ~1393.3 x 1045, centered.
+    let (vw, vh) = (1664.0_f64, 1045.0_f64);
+    let scale = (vw / 640.0).min(vh / 480.0);
+    let (dw, dh) = (640.0 * scale, 480.0 * scale);
+    let expected_x = 256.0 + (vw - dw) / 2.0;
+    let expected_y = 35.0 + (vh - dh) / 2.0;
+    let x = preview["x"].as_f64().unwrap();
+    let y = preview["y"].as_f64().unwrap();
+    let w = preview["width"].as_f64().unwrap();
+    let h = preview["height"].as_f64().unwrap();
+    assert!(
+        (w - dw).abs() < 0.5 && (h - dh).abs() < 0.5,
+        "aspect-fit dims: got {w}x{h}, want ~{dw}x{dh}"
+    );
+    assert!(
+        (x - expected_x).abs() < 0.5 && (y - expected_y).abs() < 0.5,
+        "aspect-fit centered: got ({x},{y}), want ~({expected_x},{expected_y})"
+    );
+}
+
+#[test]
+fn the_cad_pane_paints_reacts_unavailable_copy() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "unavailable")
+        .expect("the null source url adopts");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "This drawing is unavailable"),
+        "React's unavailable headline: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Could not load this drawing for viewing."),
+        "React's unavailable sub copy: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Loading drawing…"),
+        "the loading label yielded to the load state"
+    );
+}
+
+#[test]
+fn the_cad_pane_paints_reacts_error_copy() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "error")
+        .expect("the thrown fetch adopts");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "This drawing is unavailable"),
+        "React's error headline (the same unavailable headline): {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "An unexpected error stopped us from opening this DWG."),
+        "React's error sub copy: {texts:?}"
+    );
+}
+
+#[test]
+fn the_cad_pane_hides_save_until_can_save_grants() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    // React renders Save only when canSave grants; the read is pending →
+    // no Save.
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Save"),
+        "no Save while the canSave read is pending"
+    );
+    // A denied read keeps Save hidden (React's exact gate).
+    ix.apply_cad_can_save_native("f-1", false)
+        .expect("the denied read lands");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Save"),
+        "no Save when canSave denies"
+    );
+    // A granted read paints Save in React's clean disabled state: the
+    // shell cannot edit the drawing, so dirty stays false and the button
+    // stays disabled (the outline variant's disabled look, alpha 128).
+    ix.apply_cad_can_save_native("f-1", true)
+        .expect("the granted read lands");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let save = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Save")
+        .expect("Save paints when canSave grants");
+    assert_eq!(
+        save["color_rgba"],
+        serde_json::json!([163, 163, 154, 255]),
+        "the disabled Save's text is the muted gray (React's text-disabled look)"
+    );
+    let wash = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect")
+        .find(|n| n["color_rgba"][3].as_i64() == Some(128) && n["y"].as_f64().unwrap() < 36.0)
+        .expect("the disabled Save's surface-disabled wash paints in the header");
+    assert!(
+        wash["y"].as_f64().unwrap() >= 0.0,
+        "the wash sits in the header band"
+    );
+}
+
+#[test]
+fn the_cad_close_affordance_closes_the_screen() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    cad_pane_ready(&mut ix, true);
+    // The Close control is the header's leftmost action: its center sits
+    // in the header band (y < 36), left of the Save control.
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let close_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Close")
+        .expect("the close affordance paints");
+    let save_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Save")
+        .expect("the Save affordance paints");
+    assert!(
+        close_label["x"].as_f64().unwrap() < save_label["x"].as_f64().unwrap(),
+        "the Close sits left of Save (the tab strip's X mapped onto the header)"
+    );
+    let (x, y) = (
+        close_label["x"].as_f64().unwrap() + close_label["box_width_px"].as_f64().unwrap() / 2.0,
+        close_label["y"].as_f64().unwrap() + close_label["box_height_px"].as_f64().unwrap() / 2.0,
+    );
+    let outcome = ix.tap(x, y);
+    assert_eq!(outcome.last_action(), "cad-close");
+    assert_eq!(state(&mut ix)["cad"]["open"], false);
+    // The composed frame returns to at-rest after the close.
+    let after = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !after
+            .iter()
+            .any(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000)),
+        "the pane surface is gone after the close"
+    );
+}
+
+#[test]
+fn a_ready_cad_pane_without_a_preview_paints_an_empty_viewport() {
+    // The DXF case: the format carries no embedded preview and the shell
+    // has no DXF renderer; the pane opens with the chrome and an empty
+    // viewport (reported as blocked surface).
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Loading drawing…"),
+        "the loading label yielded when the source resolved"
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "asset-1"),
+        "no raster to paint without a preview"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "This drawing is unavailable"),
+        "a ready pane never paints the load-state copies"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Site plan.dwg"),
+        "the chrome still paints"
+    );
+}
+
+#[test]
+fn the_viewer_panes_stay_destinations_exclusive() {
+    // One file page carries one file area (React mounts the current
+    // file's viewer): a landing document of the other lane closes the
+    // open pane — a stale surface never resurfaces behind a close.
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    ix.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the pdf document opens");
+    assert_eq!(state(&mut ix)["pdf"]["open"], true);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the cad document opens");
+    assert_eq!(
+        state(&mut ix)["pdf"]["open"],
+        false,
+        "the cad landing closed the pdf pane"
+    );
+    ix.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the pdf document re-opens");
+    assert_eq!(
+        state(&mut ix)["cad"]["open"],
+        false,
+        "the pdf landing closed the cad pane"
+    );
+}
+
+// ── CAD viewers parity: the versionless drawing ─────────────────────────────
+// React's file area for a CAD file the viewer lane resolved with NO version
+// id paints "This file is not ready to view yet" (file-explorer-view.tsx's
+// mount else-branch) — the still-indexing upload's state. The shell's lane
+// runs on the viewer request; its versionless resolution adopts the same
+// copy onto the file page (no pane, no viewer entry affordance — React
+// mounts nothing there).
+
+#[test]
+fn a_versionless_drawing_marks_its_file_page_not_ready() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let before = state(&mut d);
+    assert!(
+        before["driveFilePage"]
+            .as_array()
+            .expect("rows publish")
+            .iter()
+            .any(|row| row == "Open full viewer"),
+        "the at-rest page still offers the viewer entry before the lane resolves"
+    );
+    // The lane's versionless resolution: the page carries React's copy.
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveFilePage"],
+        serde_json::json!(["This file is not ready to view yet"]),
+        "React's not-ready copy replaces the file page's rows"
+    );
+    assert!(
+        s["cad"].is_null(),
+        "a versionless drawing opens no pane (React mounts no viewer)"
+    );
+    // The copy's tap is dead: React's not-ready state offers no viewer
+    // affordance, so the entry row's old slot swallows its taps.
+    let entry_slot = before["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .len()
+        - 1;
+    let last_action = state(&mut d)["lastAction"].clone();
+    let (x, y) = row_point(&d, entry_slot);
+    let _ = d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        last_action,
+        "the swallowed tap never dispatches a viewer entry"
+    );
+}
+
+#[test]
+fn a_not_ready_marker_never_leaks_onto_another_files_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    // The DXF file's page: a different file id — its own rows paint.
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .clone();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row == "This file is not ready to view yet"),
+        "another file's page never carries the first file's not-ready copy"
+    );
+    assert!(
+        rows.iter().any(|row| row == "Open full viewer"),
+        "the other file's page still offers its own viewer entry"
+    );
+}
+
+#[test]
+fn a_not_ready_resolution_fulfills_the_pending_drawing_request() {
+    let mut d = desktop();
+    d.request_cad_native("f-1")
+        .expect("the producer request publishes");
+    assert_eq!(state(&mut d)["cadRequest"]["fileId"], "f-1");
+    d.apply_cad_not_ready_native("f-1")
+        .expect("the not-ready adopt");
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the fetch pipeline the request triggered is done (the landing adopt's rule)"
+    );
+}
+
+#[test]
+fn a_drawing_that_gains_a_version_clears_its_not_ready_marker() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    // The file gained a version: the same file's file-info adopt opens the
+    // pane and lifts the copy off the page.
+    d.apply_cad_info_native("f-cad", &cad_info_envelope())
+        .expect("the document opens");
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .clone();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row == "This file is not ready to view yet"),
+        "the file became servable: the not-ready copy yields"
+    );
+}
+
+#[test]
+fn a_not_ready_adopt_requires_the_file_id_it_resolved() {
+    let mut d = desktop();
+    assert!(d.apply_cad_not_ready_native("").is_err());
+    assert!(d.apply_cad_not_ready_native("   ").is_err());
+}
+
+// The parity proof's producer: the CAD pane's composed frames dump as
+// scene documents when LUVATRIX_CAD_PROOF_DIR is set (the side-by-side
+// artifacts render through the scene-png bin). The assertions always
+// run — the dump is the same composed truth the pane's tests pin, so
+// the proof can never drift from the painted behavior.
+#[test]
+fn cad_pane_proof_frames_dump_when_the_proof_env_is_set() {
+    let dir = match std::env::var("LUVATRIX_CAD_PROOF_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => return,
+    };
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+
+    let mut ix = desktop();
+    register_test_font(&mut ix);
+    let base = mapped_desktop_base();
+
+    // Ready: the pane with the bound preview (the primary side-by-side).
+    cad_pane_ready(&mut ix, true);
+    let ready = ix.compose(base.clone()).expect("the ready frame composes");
+    let ready_nodes = composed_nodes(&ready);
+    let pane = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .expect("the ready frame carries the pane surface");
+    assert_eq!(pane["x"].as_f64().unwrap(), 256.0);
+    assert_eq!(pane["width"].as_f64().unwrap(), 1664.0);
+    let preview = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+        .expect("the ready frame carries the bound preview");
+    // 640x480 aspect-fit into the 1664x1045 viewport, centered.
+    let expected_w = 1045.0 / 480.0 * 640.0;
+    assert!(
+        (preview["width"].as_f64().unwrap() - expected_w).abs() < 1e-6,
+        "the preview paints at the viewport's fit width"
+    );
+    assert_eq!(preview["height"].as_f64().unwrap(), 1045.0);
+
+    // Loading: the adopt is the open intent — the label paints until the
+    // source resolves.
+    let mut loading = desktop();
+    register_test_font(&mut loading);
+    loading
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    let loading_frame = loading.compose(base.clone()).expect("the loading frame");
+    assert!(
+        node_texts(&composed_nodes(&loading_frame))
+            .iter()
+            .any(|t| t == "Loading drawing…"),
+        "the loading frame carries React's loader label"
+    );
+
+    // Unavailable: the null source url's copy.
+    let mut unavailable = desktop();
+    register_test_font(&mut unavailable);
+    unavailable
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    unavailable
+        .apply_cad_source_native("fv-1", "unavailable")
+        .expect("the source resolves unavailable");
+    let unavailable_frame = unavailable
+        .compose(base.clone())
+        .expect("the unavailable frame");
+    let unavailable_texts = node_texts(&composed_nodes(&unavailable_frame));
+    assert!(
+        unavailable_texts
+            .iter()
+            .any(|t| t == "This drawing is unavailable"),
+        "the unavailable frame carries React's headline"
+    );
+
+    let write = |name: &str, composed: &str| {
+        let value: serde_json::Value = serde_json::from_str(composed).expect("composed parses");
+        std::fs::write(
+            dir.join(name),
+            serde_json::to_string_pretty(&value).expect("the frame serializes"),
+        )
+        .expect("the proof frame writes");
+    };
+    write("cad-pane-ready.json", &ready);
+    write("cad-pane-loading.json", &loading_frame);
+    write("cad-pane-unavailable.json", &unavailable_frame);
+}
+
+// ── Codes parity: the /codes destination joins the shell's screen chain ─────
+// React's /codes family is a standalone URL route group (`/codes`,
+// `/codes/jurisdictions`, `/codes/documents`, `/codes/model-codes`) sharing
+// one layout ("Codes Explorer" + four nav tabs); nothing in React's sidebar
+// or dev-tools chrome links into it — the URL is the entry. In the one-app
+// shell the same destination hangs off the home-pill destinations menu (the
+// shape the tags destination rides), the shell's Home and a new session
+// return to the chat, and the destinations stay exclusive (React navigates
+// away when a destination opens). The screen is state first: the published
+// ui_state carries `screen` ("codes") and the pages' data rides the bridge's
+// page scans; the paint follows (desktop first, like the workflows page).
+
+#[test]
+fn the_home_pill_reaches_the_codes_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Codes"),
+        "menu-select:home-pill:Codes"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "codes",
+        "the Codes destination opens the codes surface"
+    );
+    assert_eq!(
+        s["codes"]["page"], "explorer",
+        "the destination opens on the /codes Explorer page (the route's default)"
+    );
+}
+
+#[test]
+fn the_codes_destination_is_reachable_on_mobile_too() {
+    // The mobile compile has no sidebar items — the destinations hang off
+    // the home-pill menu (the same affordance the tags screen rides).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_menu_option(&mut m, "home-pill", "Codes");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "codes",
+        "the destination exists on both frames (state-only paint on mobile)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_codes_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    tap_pill_option(&mut d, "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home returns to the chat surface"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_codes_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn entering_codes_leaves_the_other_destinations() {
+    // The destinations are exclusive (React navigates away): opening Codes
+    // unmounts the other screens' view state — the projects list's search
+    // query is the observable one (React's input unmounts with its page).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Projects");
+    // The real input lane: the list's search input focuses on tap and the
+    // glue's insert_text carries the query (the same lane the projects
+    // slice's tests drive).
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the search control exists while the list owns the region");
+    assert_eq!(d.tap(sx, sy).last_action(), "projects-search-focus");
+    d.insert_text("reservoir".to_string());
+    assert_eq!(state(&mut d)["projectsQuery"], "reservoir");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    assert_eq!(
+        state(&mut d)["projectsQuery"],
+        "",
+        "the projects page's view state died with its screen (React's navigation)"
+    );
+}
+
+// ── Codes parity: the explorer page's scanned data ──────────────────────────
+// The bridge scans the served /codes page the way React renders it: the
+// CodesQueryExplorer client component's props serialize into the flight
+// stream as named keys (jurisdictions, codes, jurisdictionCodeYears,
+// codeFamilies, searchResult, selectedJurisdiction, selectedCodeYear,
+// selectedCodeFamily). The scan's params ride the URL exactly as React's
+// router.push builds them — the server re-runs the agent's own search and
+// the page carries the fresh result.
+
+fn codes_explorer_page_data() -> String {
+    r#"{
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"},
+            {"slug": "illinois", "name": "Illinois", "parentSlug": null},
+            {"slug": "boston", "name": "Boston", "parentSlug": "massachusetts"}
+        ],
+        "codes": [
+            {"shortTitle": "IBC", "publisher": "icc", "longTitle": "International Building Code",
+             "family": "Building Code", "pubPrefix": "icc_ibc", "years": [2024, 2021]},
+            {"shortTitle": "IFC", "publisher": "icc", "longTitle": "International Fire Code",
+             "family": "Fire Code", "pubPrefix": "icc_ifc", "years": [2024]}
+        ],
+        "jurisdictionCodeYears": {"chicago": [2019, 2014], "illinois": [2021]},
+        "codeFamilies": ["Building Code", "Fire Code"],
+        "searchResult": null,
+        "selectedJurisdiction": null,
+        "selectedCodeYear": null,
+        "selectedCodeFamily": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn codes_explorer_page_data_adopts_the_scanned_props() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("the scanned props adopt");
+    assert_eq!(adopted, 3, "the three renderable jurisdictions publish");
+    let s = state(&mut d);
+    let explorer = &s["codes"]["explorer"];
+    let jurisdictions = explorer["jurisdictions"].as_array().unwrap();
+    assert_eq!(jurisdictions.len(), 3);
+    assert_eq!(jurisdictions[0]["slug"], "chicago");
+    assert_eq!(jurisdictions[0]["name"], "Chicago");
+    assert_eq!(jurisdictions[0]["parentSlug"], "illinois");
+    let codes = explorer["codes"].as_array().unwrap();
+    assert_eq!(codes.len(), 2);
+    assert_eq!(codes[0]["shortTitle"], "IBC");
+    assert_eq!(codes[0]["pubPrefix"], "icc_ibc");
+    assert_eq!(codes[0]["years"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        explorer["jurisdictionCodeYears"]["chicago"]
+            .as_array()
+            .unwrap(),
+        &[serde_json::Value::from(2019), serde_json::Value::from(2014)]
+    );
+    assert_eq!(
+        explorer["codeFamilies"].as_array().unwrap(),
+        &[
+            serde_json::Value::from("Building Code"),
+            serde_json::Value::from("Fire Code")
+        ]
+    );
+    assert_eq!(explorer["searchResult"], Value::Null);
+}
+
+#[test]
+fn codes_explorer_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_codes_explorer_page_data_native("{ not json")
+        .is_err());
+    assert!(
+        d.apply_codes_explorer_page_data_native(r#"{"jurisdictions": 5}"#)
+            .is_err(),
+        "a non-object envelope adopts nothing"
+    );
+}
+
+#[test]
+fn codes_explorer_page_data_adopts_the_search_result() {
+    // The queried page: /codes?jurisdiction=chicago&codeYear=2019 — the
+    // server ran getCodesSearchData (the agent's own function) and the
+    // fresh result rides the same props.
+    let mut d = desktop();
+    let json = r#"{
+        "jurisdictions": [{"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"}],
+        "codes": [{"shortTitle": "IBC", "publisher": "icc", "longTitle": null,
+                   "family": "Building Code", "pubPrefix": "icc_ibc", "years": [2024]}],
+        "jurisdictionCodeYears": {"chicago": [2019]},
+        "codeFamilies": ["Building Code"],
+        "searchResult": {
+            "fileVersionIds": ["fv-1", "fv-2", "fv-1"],
+            "relevantModelCodes": [
+                {"name": "IBC 2018", "state": "included", "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"},
+                 "pubPrefix": "icc_ibc", "codeVersionYear": 2018},
+                {"name": "IBC 2021", "state": "unprocessed", "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"},
+                 "pubPrefix": "icc_ibc", "codeVersionYear": 2021}
+            ],
+            "relevantLegislation": [
+                {"name": "Chicago 2019 ordinance", "state": "missing", "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"},
+                 "document": {"hash": "abc123def456789a", "type": "NEW_ADOPTION",
+                              "url": "https://example.org/ordinance.pdf"}}
+            ]
+        },
+        "selectedJurisdiction": "chicago",
+        "selectedCodeYear": 2019,
+        "selectedCodeFamily": null
+    }"#;
+    d.apply_codes_explorer_page_data_native(json)
+        .expect("the queried scan adopts");
+    let s = state(&mut d);
+    let result = &s["codes"]["explorer"]["searchResult"];
+    assert_eq!(
+        result["fileVersionIds"].as_array().unwrap(),
+        &[
+            serde_json::Value::from("fv-1"),
+            serde_json::Value::from("fv-2")
+        ],
+        "the file version ids dedupe (React renders the joined list)"
+    );
+    let codes = result["relevantModelCodes"].as_array().unwrap();
+    assert_eq!(codes.len(), 2);
+    assert_eq!(codes[0]["state"], "included");
+    assert_eq!(codes[0]["inclusionReason"], "code");
+    assert_eq!(
+        codes[0]["sourceJurisdiction"], "Chicago",
+        "the badge grouping reads the source jurisdiction's name"
+    );
+    let docs = result["relevantLegislation"].as_array().unwrap();
+    assert_eq!(
+        docs[0]["hash"], "abc123def456789a",
+        "the doc hit's badge reads the hash (reduced flat shape)"
+    );
+    assert_eq!(docs[0]["type"], "NEW_ADOPTION");
+    assert_eq!(s["codes"]["explorer"]["selectedJurisdiction"], "chicago");
+    assert_eq!(s["codes"]["explorer"]["selectedCodeYear"], 2019);
+}
+
+// ── Codes parity: the documents page's scanned data ─────────────────────────
+// /codes/documents: the DocumentsFilter client component's props
+// (documents, jurisdictions, coverage) serialize as named keys; the
+// jurisdiction filter is pure client state (no refetch in React).
+
+fn codes_documents_page_data() -> String {
+    r#"{
+        "documents": [
+            {"hash": "abc123def456789a", "title": "Chicago building ordinance",
+             "type": "NEW_ADOPTION", "jurisdictionSlug": "chicago",
+             "effectiveDate": "2019-06-12T00:00:00.000Z",
+             "url": "https://example.org/ordinance.pdf",
+             "affectedCodes": [{"codeShortTitle": "IBC", "codeYear": 2018},
+                               {"codeShortTitle": "IFC", "codeYear": 2018},
+                               {"codeShortTitle": "IEBC", "codeYear": 2018},
+                               {"codeShortTitle": "IPC", "codeYear": 2018}]},
+            {"hash": "ffffffffffffffff", "title": "Illinois errata",
+             "type": "ERRATA", "jurisdictionSlug": "illinois",
+             "effectiveDate": null, "url": "https://example.org/errata.pdf",
+             "affectedCodes": []}
+        ],
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"},
+            {"slug": "illinois", "name": "Illinois", "parentSlug": null}
+        ],
+        "coverage": {"abc123def456789a": {"hasFiles": true, "processed": true}}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn codes_documents_page_data_adopts_the_scanned_props() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("the scanned props adopt");
+    assert_eq!(adopted, 2, "the two documents publish");
+    let s = state(&mut d);
+    let docs = s["codes"]["documents"]["documents"].as_array().unwrap();
+    assert_eq!(docs[0]["hash"], "abc123def456789a");
+    assert_eq!(docs[0]["title"], "Chicago building ordinance");
+    assert_eq!(docs[0]["type"], "NEW_ADOPTION");
+    assert_eq!(docs[0]["effectiveDate"], "2019-06-12T00:00:00.000Z");
+    assert_eq!(docs[0]["affectedCodes"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        s["codes"]["documents"]["coverage"]["abc123def456789a"]["processed"],
+        true
+    );
+    assert_eq!(
+        s["codes"]["documents"]["jurisdictions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn codes_documents_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_codes_documents_page_data_native("not json")
+        .is_err());
+}
+
+// ── Codes parity: the model-codes page's scanned data ───────────────────────
+// /codes/model-codes: the ModelCodesList client component's props
+// (codes, codeAdoptions, jurisdictions, availableYears) serialize as
+// named keys. The page's derived surfaces (processed items, the docs
+// JSON, the progress bar) recompute from the same data React uses.
+
+fn codes_model_codes_page_data() -> String {
+    r#"{
+        "codes": [
+            {"shortTitle": "IBC", "publisher": "icc", "longTitle": "International Building Code",
+             "family": "Building Code", "pubPrefix": "icc_ibc", "years": [2024, 2021]},
+            {"shortTitle": "IFC", "publisher": "icc", "longTitle": null,
+             "family": "Fire Code", "pubPrefix": "icc_ifc", "years": [2021]}
+        ],
+        "codeAdoptions": [
+            {"codeVersionCodeShortTitle": "IBC", "codeVersionYear": 2018,
+             "jurisdictionSlug": "chicago", "jurisdictionCodeYear": 2019,
+             "adoptionYear": 2019, "effectiveStartDate": "2019-06-12T00:00:00.000Z",
+             "effectiveEndDate": null, "adoptionState": "ADOPTED_WITHOUT_AMENDMENTS"},
+            {"codeVersionCodeShortTitle": "IBC", "codeVersionYear": 2021,
+             "jurisdictionSlug": "boston", "jurisdictionCodeYear": 2021,
+             "adoptionYear": 2021, "effectiveStartDate": null,
+             "effectiveEndDate": null, "adoptionState": "NOT_ADOPTED"},
+            {"codeVersionCodeShortTitle": "IFC", "codeVersionYear": 2021,
+             "jurisdictionSlug": "illinois", "jurisdictionCodeYear": null,
+             "adoptionYear": 2021, "effectiveStartDate": null,
+             "effectiveEndDate": null, "adoptionState": "ADOPTED_WITH_AMENDMENTS"}
+        ],
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"},
+            {"slug": "illinois", "name": "Illinois", "parentSlug": null}
+        ],
+        "availableYears": {
+            "icc_ibc": {"2024": {"processed": true, "hasPdfs": true, "fileId": "f-24"},
+                        "2021": {"processed": false, "hasPdfs": true, "fileId": "f-21"}}
+        }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn codes_model_codes_page_data_adopts_the_scanned_props() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("the scanned props adopt");
+    assert_eq!(adopted, 2, "the two model codes publish");
+    let s = state(&mut d);
+    let page = &s["codes"]["modelCodes"];
+    let codes = page["codes"].as_array().unwrap();
+    assert_eq!(codes[0]["shortTitle"], "IBC");
+    assert_eq!(codes[0]["publisher"], "icc");
+    let adoptions = page["codeAdoptions"].as_array().unwrap();
+    assert_eq!(adoptions.len(), 3);
+    assert_eq!(adoptions[0]["adoptionState"], "ADOPTED_WITHOUT_AMENDMENTS");
+    assert_eq!(adoptions[0]["codeVersionYear"], 2018);
+    assert_eq!(page["availableYears"]["icc_ibc"]["2024"]["processed"], true);
+    assert_eq!(page["availableYears"]["icc_ibc"]["2024"]["fileId"], "f-24");
+}
+
+#[test]
+fn codes_model_codes_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_codes_model_codes_page_data_native("nope").is_err());
+}
+
+// ── Codes parity: the explorer's derived stats and the jurisdictions page ────
+// The explorer's stat cards and the jurisdictions page's table recompute
+// from the same data React derives them from — no extra scans, no
+// hand-carried columns.
+
+#[test]
+fn the_explorer_page_derives_reacts_stat_counts() {
+    let mut d = desktop();
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["explorer"]["stats"]["jurisdictions"], 3,
+        "the Jurisdictions card counts the scanned list (React's stats object)"
+    );
+    assert_eq!(
+        s["codes"]["explorer"]["stats"]["codes"], 2,
+        "the Model Codes card counts the scanned list"
+    );
+}
+
+#[test]
+fn the_jurisdictions_page_derives_the_table_columns() {
+    // React derives Children (the parentSlug tree) and Code Years (the
+    // adoptions' cycle years) from the same lists; the jurisdictions page
+    // carries no client props of its own, so the shell derives the columns
+    // from the explorer scan.
+    let mut d = desktop();
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "jurisdictions");
+    let rows = state(&mut d)["codes"]["jurisdictions"]["rows"]
+        .as_array()
+        .expect("the derived rows publish")
+        .clone();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "Chicago");
+    assert_eq!(rows[0]["parentSlug"], "illinois");
+    assert_eq!(
+        rows[0]["children"], 0,
+        "Chicago is a leaf: no jurisdiction declares it a parent"
+    );
+    let illinois = rows
+        .iter()
+        .find(|r| r["slug"] == "illinois")
+        .expect("illinois row");
+    assert_eq!(
+        illinois["children"], 1,
+        "Illinois parents Chicago (React's childCounts)"
+    );
+    let years = illinois["codeYears"].as_array().unwrap();
+    assert_eq!(
+        years,
+        &[serde_json::Value::from(2021)],
+        "the adoption's cycle years ride the explorer's jurisdictionCodeYears"
+    );
+}
+
+#[test]
+fn a_jurisdiction_year_badge_reaches_the_explorer_with_the_selection() {
+    // React's Code Years badge links to /codes?jurisdiction=slug&codeYear=y
+    // — the explorer opens with the selection applied and the agent's
+    // search runs against it.
+    let mut d = desktop();
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "jurisdictions");
+    let s = state(&mut d);
+    let badge = &s["codes"]["jurisdictions"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["slug"] == "illinois")
+        .unwrap()["yearBadges"];
+    let (bx, by, bw, bh) = (
+        badge[0]["x"].as_f64().unwrap(),
+        badge[0]["y"].as_f64().unwrap(),
+        badge[0]["width"].as_f64().unwrap(),
+        badge[0]["height"].as_f64().unwrap(),
+    );
+    d.tap(bx + bw / 2.0, by + bh / 2.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["page"], "explorer",
+        "the badge navigates to the explorer (React's link)"
+    );
+    assert_eq!(
+        s["codes"]["explorer"]["selectedJurisdiction"], "illinois",
+        "the badge's jurisdiction rides the link"
+    );
+    assert_eq!(s["codes"]["explorer"]["selectedCodeYear"], 2021);
+}
+
+fn tap_codes_tab(ix: &mut AppInteractions, id: &str) -> String {
+    let s = state(ix);
+    let tab = &s["codes"]["tabs"]
+        .as_array()
+        .expect("the layout's nav tabs publish")
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap_or_else(|| panic!("the {id} tab exists"));
+    let (x, y) = (
+        tab["x"].as_f64().unwrap() + tab["width"].as_f64().unwrap() / 2.0,
+        tab["y"].as_f64().unwrap() + tab["height"].as_f64().unwrap() / 2.0,
+    );
+    ix.tap(x, y).last_action()
+}
+
+// ── Codes parity: the pages' own interactions ───────────────────────────────
+// React's own flows: the query explorer's selects ride the URL (the
+// jurisdiction choice clears the year — the "most recent" default — and
+// the placeholder row clears all three), the documents page's
+// jurisdiction filter is pure client state, the model-codes list's
+// family filter is a multi-select with a search field, the accordion
+// expands one year group at a time per code, and the Copy button puts
+// the docs JSON on the clipboard.
+
+#[test]
+fn the_explorer_select_opens_and_its_choice_rides_the_url_flow() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let select = &state(&mut d)["codes"]["explorer"]["selects"]
+        .as_array()
+        .unwrap()[0]
+        .clone();
+    let (sx, sy) = (
+        select["x"].as_f64().unwrap() + select["width"].as_f64().unwrap() / 2.0,
+        select["y"].as_f64().unwrap() + select["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        d.tap(sx, sy).last_action(),
+        "codes-select-open:jurisdiction",
+        "the select trigger opens its option menu"
+    );
+    let options = state(&mut d)["codes"]["explorer"]["selectOptions"]
+        .as_array()
+        .expect("the open select publishes its options")
+        .clone();
+    let chicago = options
+        .iter()
+        .find(|o| o["value"] == "chicago")
+        .expect("the jurisdiction options list the scanned rows")
+        .clone();
+    d.tap(
+        chicago["x"].as_f64().unwrap() + chicago["width"].as_f64().unwrap() / 2.0,
+        chicago["y"].as_f64().unwrap() + chicago["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["explorer"]["selectedJurisdiction"], "chicago",
+        "the choice is the selection (React's URL param)"
+    );
+    assert_eq!(
+        s["codes"]["explorer"]["selectedCodeYear"],
+        Value::Null,
+        "a new jurisdiction clears the year (React's most-recent default)"
+    );
+    let request = &s["codes"]["explorer"]["selectionRequest"];
+    assert_eq!(request["jurisdiction"], "chicago");
+    assert_eq!(
+        request["codeYear"],
+        Value::Null,
+        "the refetch's params carry the cleared year"
+    );
+}
+
+#[test]
+fn the_year_select_stays_disabled_until_a_jurisdiction_is_picked() {
+    // React's disabled prop: the Code Year select answers nothing while
+    // no jurisdiction is chosen (its option list is the jurisdiction's
+    // own cycle years).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let select = &state(&mut d)["codes"]["explorer"]["selects"]
+        .as_array()
+        .unwrap()[1]
+        .clone();
+    let (sx, sy) = (
+        select["x"].as_f64().unwrap() + select["width"].as_f64().unwrap() / 2.0,
+        select["y"].as_f64().unwrap() + select["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        d.tap(sx, sy).last_action(),
+        "codes-select-disabled:codeYear",
+        "the disabled year select executes nothing"
+    );
+    assert_eq!(
+        state(&mut d)["codes"]["explorer"]["selectOptions"],
+        Value::Null,
+        "no option menu opens"
+    );
+}
+
+#[test]
+fn the_documents_filter_is_pure_client_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let filter = state(&mut d)["codes"]["documents"]["filter"].clone();
+    let (tx, ty) = (
+        filter["trigger"]["x"].as_f64().unwrap()
+            + filter["trigger"]["width"].as_f64().unwrap() / 2.0,
+        filter["trigger"]["y"].as_f64().unwrap()
+            + filter["trigger"]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.tap(tx, ty);
+    let options = state(&mut d)["codes"]["documents"]["filterOptions"]
+        .as_array()
+        .expect("the open filter publishes its options")
+        .clone();
+    let illinois = options
+        .iter()
+        .find(|o| o["value"] == "illinois")
+        .expect("the dropdown lists the documents' jurisdictions (name-sorted)")
+        .clone();
+    d.tap(
+        illinois["x"].as_f64().unwrap() + 100.0,
+        illinois["y"].as_f64().unwrap() + illinois["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["documents"]["filter"]["jurisdiction"], "illinois",
+        "the filter's selection is client state (React's useState)"
+    );
+    let visible = s["codes"]["documents"]["visible"]
+        .as_array()
+        .expect("the filtered view publishes")
+        .clone();
+    assert_eq!(
+        visible.len(),
+        1,
+        "the table shows only the filtered jurisdiction's documents"
+    );
+    assert_eq!(visible[0]["hash"], "ffffffffffffffff");
+}
+
+#[test]
+fn the_documents_coverage_and_type_counts_recompute() {
+    // React's Coverage card and the per-type cards recompute from the
+    // filtered set.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["documents"]["coverageStats"],
+        json!({"processed": 1, "unprocessed": 0, "missing": 1, "total": 2}),
+        "the unfiltered view's coverage stats"
+    );
+    let types = s["codes"]["documents"]["typeCounts"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(types.len(), 2, "one card per document type");
+    assert_eq!(types[0]["type"], "NEW_ADOPTION");
+    assert_eq!(types[1]["type"], "ERRATA");
+}
+
+#[test]
+fn the_family_multiselect_filters_and_the_search_narrows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let families = state(&mut d)["codes"]["modelCodes"]["families"].clone();
+    let (tx, ty) = (
+        families["trigger"]["x"].as_f64().unwrap()
+            + families["trigger"]["width"].as_f64().unwrap() / 2.0,
+        families["trigger"]["y"].as_f64().unwrap()
+            + families["trigger"]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.tap(tx, ty);
+    // The search field sits at the dropdown's top; typing narrows the
+    // option rows (React's MultiSelect search).
+    let search = state(&mut d)["codes"]["modelCodes"]["familiesSearch"].clone();
+    d.tap(
+        search["x"].as_f64().unwrap() + 40.0,
+        search["y"].as_f64().unwrap() + search["height"].as_f64().unwrap() / 2.0,
+    );
+    d.insert_text("fire".to_string());
+    let options = state(&mut d)["codes"]["modelCodes"]["familiesOptions"]
+        .as_array()
+        .expect("the narrowed options publish")
+        .clone();
+    assert_eq!(
+        options.len(),
+        1,
+        "the fire draft leaves only the Fire Code row: {options:?}"
+    );
+    assert_eq!(options[0]["label"], "Fire Code");
+    d.tap(
+        options[0]["x"].as_f64().unwrap() + 60.0,
+        options[0]["y"].as_f64().unwrap() + options[0]["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["modelCodes"]["families"]["selected"],
+        json!(["Fire Code"]),
+        "the checked family filters the list"
+    );
+    assert_eq!(
+        s["codes"]["modelCodes"]["visibleCodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "the cards list shows only the selected family's codes"
+    );
+}
+
+#[test]
+fn the_accordion_opens_one_year_group() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let trigger = &state(&mut d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .unwrap()[0]["triggers"]
+        .as_array()
+        .unwrap()[0]
+        .clone();
+    let (x, y) = (
+        600.0,
+        trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        d.tap(x, y).last_action(),
+        format!("codes-accordion-open:{}", trigger["key"].as_str().unwrap()),
+        "the year trigger opens its group"
+    );
+    assert!(
+        state(&mut d)["codes"]["modelCodes"]["accordions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| *k == trigger["key"]),
+        "the open key publishes"
+    );
+    // React's single-collapsible accordion: opening another group of the
+    // same code closes the first.
+    let second = &state(&mut d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .unwrap()[0]["triggers"]
+        .as_array()
+        .unwrap()[1]
+        .clone();
+    d.tap(
+        600.0,
+        second["y"].as_f64().unwrap() + second["height"].as_f64().unwrap() / 2.0,
+    );
+    let open = state(&mut d)["codes"]["modelCodes"]["accordions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        open.len(),
+        1,
+        "one group stays open (React's single-collapsible type)"
+    );
+    assert_eq!(open[0], second["key"]);
+}
+
+#[test]
+fn the_copy_affordance_publishes_the_clipboard_payload() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let copy = state(&mut d)["codes"]["modelCodes"]["copy"].clone();
+    assert_eq!(
+        d.tap(
+            copy["x"].as_f64().unwrap() + copy["width"].as_f64().unwrap() / 2.0,
+            copy["y"].as_f64().unwrap() + copy["height"].as_f64().unwrap() / 2.0,
+        )
+        .last_action(),
+        "codes-copy-processed-json"
+    );
+    let binding = state(&mut d);
+    let payload = binding["codes"]["modelCodes"]["processedJson"]
+        .as_str()
+        .expect("the clipboard payload publishes");
+    let parsed: Value =
+        serde_json::from_str(payload).expect("the payload is React's JSON.stringify output");
+    assert_eq!(parsed[0]["shortTitle"], "IBC");
+    assert_eq!(
+        parsed[0]["supportedYears"],
+        json!([2024]),
+        "only the processed year rides the docs list (React's own rule)"
+    );
+    assert_eq!(
+        parsed[0]["adoptingJurisdictionCount"], 2,
+        "the adopting jurisdictions count is the unique set across the code's adoptions"
+    );
+}
+
+// ── Codes parity: the pages' paint (React-derived; frame unverified) ────────
+// Alec's standing visual rule: the default is whatever the React app does.
+// The Figma frame inventory has not confirmed any codes frame yet (the
+// compiled v3 snapshot carries only the Assistant pages), so the chrome's
+// styles are React-derived pending the inventory — every screen's call is
+// restated in the PR body. The pages are main-column surfaces: the welcome
+// headline and the composer card yield (React's pages have neither), and
+// the app's sidebar persists underneath. Mobile stays state-only.
+
+#[test]
+fn the_codes_pages_paint_reacts_layout_chrome_over_the_chat_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Codes Explorer"),
+        "the layout's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("Browse building codes, jurisdictions")),
+        "the layout's description paints: {texts:?}"
+    );
+    for tab in ["Explorer", "Jurisdictions", "Documents", "Model Codes"] {
+        assert!(
+            texts.iter().any(|t| *t == tab),
+            "the layout's {tab} tab paints: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline yields to the page: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card yields to the page: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the sidebar's session rows persist: {texts:?}"
+    );
+    // Home returns: the chat surface is whole again.
+    tap_pill_option(&mut d, "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline returns: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| *t == "Codes Explorer"),
+        "the layout chrome leaves with the screen: {texts:?}"
+    );
+}
+
+#[test]
+fn the_codes_pages_are_state_only_on_mobile() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut m, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut m, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Codes Explorer"),
+        "the pages' paint is its own slice (state-only on mobile): {texts:?}"
+    );
+}
+
+#[test]
+fn the_explorer_page_paints_reacts_stat_cards_and_query_card() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Codes Data Explorer"),
+        "the page's own h1 paints over the layout's: {texts:?}"
+    );
+    for card in ["Jurisdictions", "Model Codes", "Adoptions", "Documents"] {
+        assert!(
+            texts.iter().any(|t| *t == card),
+            "the {card} stat card paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().filter(|t| **t == "3").count() >= 1,
+        "the jurisdictions count paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "View All →"),
+        "the cards' View All links paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Query below"),
+        "the Adoptions card's badge paints (React's copy)"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Query by Jurisdiction"),
+        "the query card's title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Select jurisdiction"),
+        "the jurisdiction select's placeholder paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Most recent"),
+        "the year select's placeholder paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All families"),
+        "the family select's placeholder paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_explorer_query_paints_reacts_coverage_and_agent_view() {
+    // The queried page's scan: the selections ride the props (the URL
+    // flow's server truth), the coverage bars and the agent view render
+    // from the fresh result.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let mut queried = codes_explorer_page_data();
+    queried = queried.replace(
+        "\"searchResult\": null,",
+        r#""searchResult": {
+            "fileVersionIds": ["fv-1", "fv-2"],
+            "relevantModelCodes": [
+                {"pubPrefix": "icc_ibc", "codeVersionYear": 2018, "state": "included",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"}},
+                {"pubPrefix": "icc_ifc", "codeVersionYear": 2021, "state": "missing",
+                 "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"}}
+            ],
+            "relevantLegislation": [
+                {"hash": "abc123def456789a", "type": "NEW_ADOPTION",
+                 "name": "Chicago 2019 ordinance", "state": "unprocessed",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"}}
+            ]
+        },"#,
+    );
+    d.apply_codes_explorer_page_data_native(&queried)
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Model Code Coverage"),
+        "the coverage card's title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Legislative Document Coverage"),
+        "the legislative coverage card's title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "What the Agent Sees"),
+        "the agent view's card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All File Version IDs (2)"),
+        "the file-version ids' count paints (the deduped list): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Direct adoptions:"),
+        "the direct group paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Inherited from Illinois:"),
+        "the inherited group paints with its source: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "icc_ibc_2018"),
+        "the badge reads pubPrefix_year (React's own badge copy): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Legislative Documents (1)"),
+        "the legislative docs' count paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_jurisdictions_page_paints_reacts_table() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "jurisdictions");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Jurisdictions").count() >= 1,
+        "the page's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "3 jurisdictions across 1 top-level regions"),
+        "the page's count line paints (React's own derivation: the top-level
+         count is the jurisdictions whose parentSlug is null in the scanned
+         list): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All Jurisdictions"),
+        "the card's title paints: {texts:?}"
+    );
+    for header in ["Name", "Slug", "Parent", "Children", "Code Years"] {
+        assert!(
+            texts.iter().any(|t| *t == header),
+            "the {header} header paints: {texts:?}"
+        );
+    }
+    for name in ["Chicago", "Illinois", "Boston"] {
+        assert!(
+            texts.iter().any(|t| *t == name),
+            "the {name} row paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "1 children"),
+        "Illinois's children badge paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "2021"),
+        "Illinois's year badge paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_documents_page_paints_reacts_table_and_coverage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Legislative Documents"),
+        "the page's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "2 documents across 2 jurisdictions"),
+        "the page's count line paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Coverage"),
+        "the coverage card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Processed: 1"),
+        "the coverage legend paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All Documents"),
+        "the unfiltered table's title paints: {texts:?}"
+    );
+    for header in [
+        "Status",
+        "Title",
+        "Type",
+        "Jurisdiction",
+        "Effective Date",
+        "Affected Codes",
+    ] {
+        assert!(
+            texts.iter().any(|t| *t == header),
+            "the {header} header paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "Chicago building ordinance"),
+        "the document row's title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "+1"),
+        "the fourth affected code rides the +N badge (React's slice(0, 3)): {texts:?}"
+    );
+}
+
+#[test]
+fn the_model_codes_page_paints_reacts_sections() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Model Codes").count() >= 1,
+        "the page's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "2 model codes with adoption information"),
+        "the page's count line paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Processed Items"),
+        "the processed items card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Processed Items JSON"),
+        "the JSON card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Copy"),
+        "the copy affordance paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Code Processing Progress"),
+        "the progress card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("total code versions")),
+        "the progress count line paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Filter by Family:"),
+        "the family filter bar paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "IBC") && texts.iter().any(|t| t == "icc"),
+        "the code card's shortTitle and publisher badge paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Years"),
+        "the years section paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Adoption Jurisdictions"),
+        "the adoptions section paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "2018"),
+        "the accordion's year trigger paints: {texts:?}"
+    );
+    // React's accordion: the adoption rows render under their OPEN year
+    // group (the trigger tap opens it, the state test pins the key).
+    let trigger = &state(&mut d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .unwrap()[0]["triggers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["year"] == "2018")
+        .expect("the IBC card carries the 2018 group")
+        .clone();
+    d.tap(
+        600.0,
+        trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Chicago 2019"),
+        "the adoption row's jurisdiction + cycle year paints (React's own \
+         composition): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "ADOPTED WITHOUT AMENDMENTS"),
+        "the adoption state badge paints (React's underscores→spaces): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Effective: 6/12/2019"),
+        "the adoption row's effective date paints (React's toLocaleDateString): {texts:?}"
+    );
+}
+
+// ── Admin parity (LPM-15): the admin surface — the destinations entry, the
+// React-derived chrome (SurfaceSidebarHeader + the four nav groups), and the
+// Overview page's cards (banner, setup, usage limits, active users). Every
+// admin surface is React-derived (the compiled Figma snapshot carries no
+// admin frame — the call is documented per screen in the PR body).
+
+/// The painted admin page bodies' key geometry — the skeletons' and the
+/// zero-data bodies' structural rects (the shell's admin paint derives
+/// the same numbers; the tests pin the shapes through them).
+const ADMIN_MEMBERS_BAND: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 56.0);
+const ADMIN_MEMBERS_CARD: (f64, f64, f64, f64) = (596.0, 292.0, 1240.0, 404.0);
+const ADMIN_TABLE_CARD: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 444.0);
+const ADMIN_WORKFLOWS_TABLE: (f64, f64, f64, f64) = (596.0, 292.0, 1240.0, 444.0);
+const ADMIN_STATS_BAND: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 52.0);
+const ADMIN_USAGE_SUMMARY: (f64, f64, f64, f64) = (596.0, 224.0, 612.0, 150.0);
+const ADMIN_USAGE_CHART: (f64, f64, f64, f64) = (596.0, 390.0, 1240.0, 420.0);
+const ADMIN_BILLING_CARD: (f64, f64, f64, f64) = (596.0, 304.0, 1240.0, 384.0);
+const ADMIN_ANALYTICS_CHART: (f64, f64, f64, f64) = (596.0, 276.0, 1240.0, 520.0);
+const ADMIN_OUTCOMES_CARD: (f64, f64, f64, f64) = (596.0, 276.0, 1240.0, 400.0);
+const ADMIN_PROJECTS_BLOCK: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 64.0);
+const ADMIN_SETTINGS_CARD: (f64, f64, f64, f64) = (870.0, 224.0, 966.0, 420.0);
+
+/// Whether the composed nodes paint a rect (rounded or plain) at the
+/// exact rect.
+fn rect_at(nodes: &[Value], rect: (f64, f64, f64, f64)) -> bool {
+    let (x, y, w, h) = rect;
+    nodes.iter().any(|n| {
+        (n["type"] == "rounded_rect" || n["type"] == "rect")
+            && n["x"].as_f64() == Some(x)
+            && n["y"].as_f64() == Some(y)
+            && n["width"].as_f64() == Some(w)
+            && n["height"].as_f64() == Some(h)
+    })
+}
+
+/// The admin Overview's server-rendered page data — the shape
+/// extractAdminOverviewPageData scans out of /admin's flight stream (the
+/// invoker lane's contract): the setup steps, the usage-limit metrics, the
+/// active-users chart block, the pending-requests banner count, and the
+/// nav gates.
+fn admin_overview_envelope() -> String {
+    r#"{
+      "steps": [
+        {"id": "connect-slack", "title": "Connect Slack", "description": "Link your workspace so Nomic can read channels.", "guideHref": "https://docs.nomic.ai/slack", "status": {"done": false, "summary": null, "proof": []}, "actions": [{"kind": "integration", "slug": "slack", "label": null, "href": null}]},
+        {"id": "invite-team", "title": "Invite your team", "description": "Bring your teammates into the organization.", "guideHref": "https://docs.nomic.ai/team", "status": {"done": true, "summary": "3 of 12 seats active", "proof": ["3 members joined"]}, "actions": []}
+      ],
+      "metrics": [
+        {"key": "seats", "label": "Seats", "used": 3, "total": 12, "percent": 25.0, "badge": {"label": "25% of seats", "variant": "default"}, "detail": "3 of 12 seats in use.", "showDollarSign": false, "showContactLink": false},
+        {"key": "ai_usage", "label": "AI usage", "used": 148, "total": 200, "percent": 74.0, "badge": null, "detail": "Credits consumed this cycle.", "showDollarSign": true, "showContactLink": true}
+      ],
+      "users": {
+        "data": [
+          {"date": "2026-11-16", "category": "all", "count": 4},
+          {"date": "2026-11-17", "category": "all", "count": 7},
+          {"date": "2026-11-18", "category": "all", "count": 5}
+        ],
+        "totals": {"period": 9, "last24h": 5, "last7d": 7, "last30d": 9},
+        "periodStart": "2026-11-16T00:00:00.000Z",
+        "periodEnd": "2026-12-15T00:00:00.000Z"
+      },
+      "count": 2,
+      "enabledGates": []
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_destination_opens_the_admin_screen() {
+    let mut d = desktop();
+    let action = tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(action, "menu-select:home-pill:Admin");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("admin".to_string()));
+    assert_eq!(s["admin"]["nav"], Value::String("overview".to_string()));
+    // React's Overview is the group's landing: it opens with no banner
+    // state and no expanded step until the page's own data lands.
+    assert_eq!(s["admin"]["bannerCount"], Value::Null);
+    assert_eq!(s["admin"]["bannerDismissed"], Value::Bool(false));
+}
+
+#[test]
+fn the_admin_screen_is_destinations_exclusive() {
+    let mut d = desktop();
+    // Entering admin leaves the tags screen open elsewhere (React
+    // navigates away from /tags when it lands on /admin).
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], Value::String("tags".to_string()));
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("admin".to_string()));
+    assert_eq!(s["tagsScreen"], Value::Bool(false));
+    // And the other direction: entering tags leaves the admin surface.
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("tags".to_string()));
+    assert_eq!(s["admin"]["nav"], Value::Null);
+}
+
+#[test]
+fn the_admin_screen_is_destinations_exclusive_against_the_ladder_surfaces() {
+    // The merge round's union put Admin beside the ladder's later
+    // destinations (Settings, Developer, Codes, Parse). The
+    // destinations-exclusive rule is both ways across every one of those
+    // seams: entering admin navigates away from them (React leaves
+    // /settings, /dev, /codes, and /developer/parse for /admin), and
+    // entering each of them navigates away from /admin. The `screen`
+    // chain resolves the admin slot first, so a stale admin flag would
+    // hide the newer surface entirely — the booleans are the proof.
+    let mut d = desktop();
+    // Settings -> Admin.
+    open_settings(&mut d);
+    assert_eq!(state(&mut d)["screen"], "settings");
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "admin",
+        "entering admin leaves the settings surface"
+    );
+    // Admin -> Developer (and back).
+    tap_menu_option(&mut d, "home-pill", "Developer");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "dev",
+        "entering dev leaves the admin surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(
+        state(&mut d)["devTargets"],
+        Value::Null,
+        "entering admin leaves the dev surface"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "admin",
+        "the admin surface owns the screen after the round trip"
+    );
+    // Admin -> Codes (and back).
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "codes",
+        "entering codes leaves the admin surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "admin",
+        "the admin surface owns the screen after the round trip"
+    );
+    // Admin -> Parse (and back).
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "parse",
+        "entering parse leaves the admin surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "admin",
+        "the admin surface owns the screen after the round trip"
+    );
+    // And the settings surface does not resurface from under admin.
+    open_settings(&mut d);
+    assert_eq!(state(&mut d)["screen"], "settings");
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "Home returns to the chat surface, never to a stale settings page"
+    );
+}
+
+#[test]
+fn the_admin_screen_leaves_on_home_and_new_chat() {
+    let mut d = desktop();
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], Value::String("admin".to_string()));
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], Value::String("chat".to_string()));
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // Desktop's new-session is the sidebar item (mobile's drawer carries
+    // the "New chat" option — the drive screen's two-frame precedent).
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], Value::String("chat".to_string()));
+}
+
+#[test]
+fn the_admin_overview_paints_the_react_cards() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    // The admin chrome: SurfaceSidebarHeader + the four groups' nav rows.
+    for expected in [
+        "Admin settings",
+        "Overview",
+        "Settings",
+        "Members",
+        "Requests",
+        "Integrations",
+        "MCPs",
+        "Implementation",
+        "Developer",
+        "Usage",
+        "Forecast",
+        "Analytics",
+        "Audit Logs",
+        "Billing",
+        "Budgets",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the admin chrome carries '{expected}'"
+        );
+    }
+    // The Overview page: the banner (count 2), the PageTitle, the setup
+    // card, the usage grid, and the active-users card.
+    for expected in [
+        "2 pending requests awaiting review",
+        "Members have requested access or spend-limit changes.",
+        "Review",
+        "Setup progress, seats and AI usage for your organization.",
+        "Organization setup",
+        "1 of 2",
+        "Connect Slack",
+        "Invite your team",
+        "Seats",
+        "3 / 12",
+        "3 of 12 seats in use.",
+        "25% of seats",
+        "AI usage",
+        "$148.00 / $200.00",
+        "Credits consumed this cycle.",
+        "Contact Nomic",
+        "Active users",
+        "9",
+        "Last 24h",
+        "Last 7d",
+        "Last 30d",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the admin overview carries '{expected}'"
+        );
+    }
+}
+
+#[test]
+fn the_admin_setup_step_expands_and_collapses() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    // The first non-done step is selected by default (React's
+    // firstOpen): its panel paints the description + the action button
+    // + the Guide link; the done step stays collapsed.
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Link your workspace so Nomic can read channels."),
+        "the selected step's panel paints its description"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Set up Slack"),
+        "the integration action paints its Set up button"
+    );
+    assert!(texts.iter().any(|t| t == "Guide"));
+    // Tapping the selected step collapses it; tapping the done step
+    // expands it (its summary subtitle + its done proof line).
+    d.tap(640.0, 316.0); // the first step's row
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Link your workspace so Nomic can read channels."),
+        "the collapsed step's panel yields"
+    );
+    d.tap(640.0, 316.0 + 30.0); // the second step's row
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "3 of 12 seats active"),
+        "the done step's panel paints its status summary"
+    );
+}
+
+#[test]
+fn the_admin_nav_rows_navigate_to_their_pages() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    // The Members row (the Manage group's first row): React navigates to
+    // /admin/members, and the page paints its title with its
+    // while-streaming body (the server-component data has no shell lane
+    // yet — the painted body is the data-pending state, never invented
+    // rows).
+    let action = d.tap(380.0, 214.0).last_action();
+    assert_eq!(action, "admin-nav:members");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("admin".to_string()));
+    assert_eq!(s["admin"]["nav"], Value::String("members".to_string()));
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Members"),
+        "the members page paints its title"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Organization setup"),
+        "the overview's cards yield on the members page"
+    );
+    // The members body is the data-pending skeleton (React's
+    // MembersPageSkeleton): the stats band and the rows card.
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_BAND),
+        "the members skeleton's stats band paints"
+    );
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_CARD),
+        "the members skeleton's rows card paints"
+    );
+    // The Overview row navigates the built page back (the cards
+    // re-render). The Overview row paints at y 90..118 (the groups' top
+    // + the first group's label).
+    let action = d.tap(380.0, 104.0).last_action();
+    assert_eq!(action, "admin-nav:overview");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Organization setup"),
+        "the overview's cards return"
+    );
+}
+
+#[test]
+fn the_admin_pages_paint_their_react_titles() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // Every built page paints the text React's own page renders at its
+    // top: the PageTitle's h1 (24px semibold) with its description where
+    // the page carries one, the PageHeader's 18px medium row where React
+    // uses the header component, and (integrations, which carries no
+    // title) the zero-configured-rows body's own text. The nav rows' y
+    // ride the computed chain (the groups' label bands + the 30px rows +
+    // the 18px gaps).
+    for (row_y, slug, title, description) in [
+        (238.0, "action-requests", "Requests", None),
+        (268.0, "integrations", "No integrations available.", None),
+        (298.0, "mcp", "MCPs", None),
+        (
+            328.0,
+            "implementation",
+            "Overview",
+            Some("The shared plan for rolling Nomic out here: who owns what, when it is due, and what this instance already shows as done."),
+        ),
+        (
+            358.0,
+            "developer",
+            "Developer",
+            Some("Every API key in your organization. Revoke any key that is no longer needed or may have leaked; its owner can create a new one from the Developer API."),
+        ),
+        (432.0, "usage", "Usage", None),
+        (
+            462.0,
+            "forecast",
+            "Forecast",
+            Some("See how AI spend is distributed across users, measured per active user-week and user-month."),
+        ),
+        (612.0, "audit-logs", "Audit logs", Some("Recent user activity and system events.")),
+        (686.0, "billing", "Billing", None),
+        (716.0, "budgets", "AI usage budgets", None),
+    ] {
+        let action = d.tap(380.0, row_y).last_action();
+        assert_eq!(action, format!("admin-nav:{slug}"), "the row navigates");
+        assert_eq!(
+            state(&mut d)["admin"]["nav"],
+            Value::String(slug.to_string()),
+            "the {slug} page is the surface's active page"
+        );
+        let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+        assert!(
+            texts.iter().any(|t| t == title),
+            "the {slug} page paints its title"
+        );
+        if let Some(description) = description {
+            assert!(
+                texts.iter().any(|t| t == description),
+                "the {slug} page paints its description"
+            );
+        }
+        // Back to the overview for the next row.
+        d.tap(380.0, 104.0);
+    }
+}
+
+#[test]
+fn the_admin_streaming_pages_paint_their_skeleton_bodies() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The MeasuredSuspense pages' data blocks are server components with
+    // no shell lane yet — the body paints React's own while-streaming
+    // fallback (the shared skeleton components), never invented rows.
+    // Members: the stats band and the rows card.
+    d.tap(380.0, 214.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_BAND), "the members band");
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_CARD), "the members rows card");
+    // Requests: the workflows-table skeleton's card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 238.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_TABLE_CARD), "the requests table card");
+    // Budgets rides the same members skeleton.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 716.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_BAND), "the budgets band");
+    // Usage and forecast ride the usage-page skeleton (the two summary
+    // cards + the chart card).
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 432.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_SUMMARY),
+        "the usage summary card"
+    );
+    assert!(rect_at(&nodes, ADMIN_USAGE_CHART), "the usage chart card");
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 462.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_CHART),
+        "the forecast chart card"
+    );
+    // Billing: the billing card skeleton's first card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 686.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_BILLING_CARD), "the billing card");
+    // Workflows: the stats band + the table card (shifted under the band).
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 552.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_STATS_BAND),
+        "the workflows stats band"
+    );
+    assert!(
+        rect_at(&nodes, ADMIN_WORKFLOWS_TABLE),
+        "the workflows table card"
+    );
+    // Analytics: the chart card + the leaderboard card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 492.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_ANALYTICS_CHART),
+        "the analytics chart card"
+    );
+    // Projects: the single table block.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 522.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_PROJECTS_BLOCK), "the projects block");
+    // Implementation: the page shell's two-block fallback.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 328.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, (596.0, 224.0, 1240.0, 112.0)),
+        "the implementation header block"
+    );
+    assert!(
+        rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)),
+        "the implementation body block"
+    );
+}
+
+#[test]
+fn the_admin_zero_data_pages_paint_their_real_empty_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // Integrations with no configured integration rows paints React's
+    // centered empty text.
+    d.tap(380.0, 268.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No integrations available."),
+        "the integrations empty state paints"
+    );
+    // MCPs with no plugins paints the search row, the Add MCP control,
+    // and the organization section's dashed empty state.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 298.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "MCPs",
+        "Search MCPs...",
+        "Add MCP",
+        "Organization MCPs",
+        "No organization MCPs yet. Choose Add MCP to connect one for everyone.",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the mcp page carries '{expected}'"
+        );
+    }
+    // Developer with zero keys paints the status tabs (each carrying its
+    // zero count) and the active tab's dashed empty card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 358.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in ["Active", "Expired", "Revoked", "No active keys."] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the developer page carries '{expected}'"
+        );
+    }
+    assert_eq!(
+        texts.iter().filter(|t| *t == "0").count(),
+        3,
+        "each status tab carries its zero count"
+    );
+    // Audit logs with no events paints the empty card's message.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 612.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No audit events found"),
+        "the audit logs empty state paints"
+    );
+}
+
+#[test]
+fn the_admin_settings_page_carries_the_tab_rail_and_the_tab_bodies() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The Settings row (the Overview group's second row) opens the
+    // settings page: React's SecondaryNav rail carries the five tabs
+    // with General active (the bare URL's default), and the active tab's
+    // body paints its while-streaming skeleton.
+    let action = d.tap(380.0, 134.0).last_action();
+    assert_eq!(action, "admin-nav:settings");
+    let s = state(&mut d);
+    assert_eq!(s["admin"]["nav"], Value::String("settings".to_string()));
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "General",
+        "Privacy & Auth",
+        "Deployment",
+        "Indexing",
+        "Models",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the settings rail carries '{expected}'"
+        );
+    }
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Organization profile and basic configuration."),
+        "the active tab's description paints"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Organization setup"),
+        "the overview's cards yield on the settings page"
+    );
+    assert!(
+        rect_at(
+            &composed(&mut d, &representative_desktop_base()),
+            ADMIN_SETTINGS_CARD
+        ),
+        "the settings tab's skeleton card paints"
+    );
+    // The rail's row navigates the ?tab= param (React's SecondaryNav
+    // replace navigation); the tab's own header + body follow.
+    let action = d.tap(700.0, 179.0).last_action();
+    assert_eq!(action, "admin-settings-tab:privacy-auth");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Sign-in requirements, data governance, and security exports."),
+        "the switched tab's description paints"
+    );
+    // Returning to the settings page lands on General again (React's
+    // bare /admin/settings URL carries no ?tab).
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 134.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Organization profile and basic configuration."),
+        "the fresh settings page lands on General"
+    );
+}
+
+#[test]
+fn the_admin_gated_outcomes_row_navigates() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The gate resolves: the Outcomes sub-row navigates the outcomes
+    // page (the title + description paint; the panel body is the
+    // while-streaming skeleton).
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    let action = d.tap(380.0, 523.0).last_action();
+    assert_eq!(action, "admin-nav:analytics/outcomes");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Outcomes"),
+        "the outcomes page paints its title"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "How your organization uses Nomic, how far along the AI maturity ladder people are, and who to help next."),
+        "the outcomes page paints its description"
+    );
+    assert!(
+        rect_at(
+            &composed(&mut d, &representative_desktop_base()),
+            ADMIN_OUTCOMES_CARD
+        ),
+        "the outcomes panel skeleton paints"
+    );
+}
+
+#[test]
+fn the_admin_parsing_page_carries_the_breadcrumb_header() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The Parsing sub-row opens the parsing page: React's PageHeader
+    // paints the "Analytics / Parsing" breadcrumb (the link + the
+    // separator + the current page) and the usage-page skeleton body.
+    let action = d.tap(380.0, 582.0).last_action();
+    assert_eq!(action, "admin-nav:parsing");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Analytics"),
+        "the breadcrumb's parent link paints"
+    );
+    assert!(
+        texts.iter().any(|t| t == "/"),
+        "the breadcrumb's separator paints"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Parsing"),
+        "the breadcrumb's current page paints"
+    );
+    assert!(
+        rect_at(
+            &composed(&mut d, &representative_desktop_base()),
+            ADMIN_USAGE_CHART
+        ),
+        "the parsing body rides the usage-page skeleton"
+    );
+}
+
+#[test]
+fn the_admin_banner_reviews_and_dismisses() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    // Review navigates to the requests page (React's router.push to
+    // /admin/action-requests; the page paints its while-streaming body).
+    let action = d.tap(1750.0, 66.0).last_action();
+    assert_eq!(action, "admin-nav:action-requests");
+    assert_eq!(
+        state(&mut d)["admin"]["nav"],
+        Value::String("action-requests".to_string())
+    );
+    assert!(
+        node_texts(&composed(&mut d, &representative_desktop_base()))
+            .iter()
+            .any(|t| t == "Requests"),
+        "the requests page paints its title"
+    );
+    // Back on the overview, the X dismisses the banner for the session
+    // (React's local state).
+    d.tap(380.0, 104.0);
+    d.tap(1820.0, 66.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "2 pending requests awaiting review"),
+        "the dismissed banner yields"
+    );
+    assert_eq!(state(&mut d)["admin"]["bannerDismissed"], Value::Bool(true));
+}
+
+#[test]
+fn the_admin_outcomes_subitem_rides_the_gate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // No gates: the Outcomes sub-item hides (React's isVisible).
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Outcomes"),
+        "the ungated Outcomes sub-item hides"
+    );
+    // The gate resolves: the sub-item paints beside its siblings.
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Outcomes"),
+        "the gated Outcomes sub-item paints"
+    );
+    // The Projects/Workflows/Parsing sub-items are ungated (they paint
+    // beside it).
+    for expected in ["Projects", "Workflows", "Parsing"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the analytics sub-item '{expected}' paints"
+        );
+    }
+}
+
+#[test]
+fn the_admin_welcome_and_composer_yield_while_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // At rest the welcome and the composer paint.
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Welcome fellow, nice to see you")),
+        "the welcome paints at rest"
+    );
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Welcome fellow, nice to see you")),
+        "the welcome yields while the admin surface is open"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card cluster yields while the admin surface is open"
+    );
+}
+
+#[test]
+fn the_usage_cards_render_the_unlimited_variant() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // A total-less metric renders "N / Unlimited" (React's null-total
+    // branch) and its contact link keeps the trailing copy.
+    let mut envelope = admin_overview_envelope();
+    envelope = envelope.replace(
+        r#""used": 148, "total": 200, "percent": 74.0"#,
+        r#""used": 148, "total": null, "percent": null"#,
+    );
+    d.apply_admin_overview_data_native(&envelope)
+        .expect("the overview adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "148 / Unlimited"),
+        "the null-total metric paints the unlimited variant"
+    );
+}
+
+/// The proof driver (the parse/misc/settings lanes' recipe, env-gated so
+/// CI stays a no-op): every admin page's own state composes into its
+/// scene JSON under ADMIN_PROOF_DIR — the PR's side-by-sides' render
+/// half. The Overview composes with the scanned page data (the envelope
+/// the invoker lane dials); the remaining pages compose their own
+/// while-streaming and zero-data bodies (the server-component data has
+/// no shell lane yet — React's own fallbacks, never invented rows); the
+/// gated Outcomes page composes last (its gate rides the overview
+/// envelope, which the adoption replaces).
+#[test]
+fn dump_admin_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("ADMIN_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    // Every page routes through the Overview row first (the tests' own
+    // routing — the rail's rows ride the computed chain; the Overview
+    // row resets it before each row's tap).
+    let open_page = |d: &mut AppInteractions, row_y: f64| {
+        d.tap(380.0, 104.0);
+        if (row_y - 104.0).abs() > f64::EPSILON {
+            d.tap(380.0, row_y);
+        }
+    };
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    write_scene(&mut d, "admin-overview");
+    for (name, row_y) in [
+        ("admin-settings", 134.0),
+        ("admin-members", 214.0),
+        ("admin-action-requests", 238.0),
+        ("admin-integrations", 268.0),
+        ("admin-mcp", 298.0),
+        ("admin-implementation", 328.0),
+        ("admin-developer", 358.0),
+        ("admin-usage", 432.0),
+        ("admin-forecast", 462.0),
+        ("admin-analytics", 492.0),
+        ("admin-analytics-projects", 522.0),
+        ("admin-analytics-workflows", 552.0),
+        ("admin-analytics-parsing", 582.0),
+        ("admin-audit-logs", 612.0),
+        ("admin-billing", 686.0),
+        ("admin-budgets", 716.0),
+    ] {
+        open_page(&mut d, row_y);
+        write_scene(&mut d, name);
+    }
+    // The gated Outcomes page: the gate rides the overview envelope
+    // (which replaces the scanned data), so it composes last — the
+    // Outcomes sub-row takes the Analytics group's first slot.
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    open_page(&mut d, 523.0);
+    write_scene(&mut d, "admin-analytics-outcomes");
 }
