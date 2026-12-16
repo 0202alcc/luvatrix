@@ -11116,6 +11116,15 @@ impl AppInteractions {
         Some((donors.first_title_y, donors.pitch))
     }
 
+    /// The projects region's painted slot under `y` (the list's rows and
+    /// its trailing affordance, or the detail's sessions), on the same
+    /// painted grid the session rows answer. Negative above the first
+    /// painted row (the woven label band); None before any compose.
+    fn projects_painted_slot(&self, y: f64) -> Option<i64> {
+        let (origin, pitch) = self.painted_rows_grid()?;
+        Some(((y - origin) / pitch).floor() as i64)
+    }
+
     /// How many past rows the compose paints with the current pins
     /// (the pinned section takes a header, its shown pin rows, and any
     /// pagination footer bands from the compiled region's capacity).
@@ -16358,32 +16367,41 @@ impl AppInteractions {
                             }
                             return;
                         }
+                        // The projects rows paint one label band below the
+                        // rows control's grid; their taps follow the paint.
+                        let row = if self.projects_screen {
+                            self.projects_painted_slot(y).unwrap_or(row)
+                        } else {
+                            row
+                        };
+                        if self.projects_screen && row < 0 {
+                            return;
+                        }
                         if self.projects_screen && self.project_detail.is_some() {
                             // Projects slice 2: the detail's rows open their
                             // session the way React's project page does — the
                             // selection carries the session's id (the bridge's
                             // open-session affordance) and the shell returns
                             // to the chat surface (the session view). Slots
-                            // beyond the loaded sessions are dead.
-                            if let Some(session) = self
+                            // beyond the loaded sessions are dead: the detail
+                            // owns the region, so they never reach the list.
+                            let Some(session) = self
                                 .project_detail
                                 .as_ref()
                                 .and_then(|d| d.sessions.get(row as usize))
-                            {
-                                let id = session.id.clone();
-                                self.set_selection(
-                                    "project-session-row".to_string(),
-                                    Value::from(row),
-                                );
-                                self.selected_project_session = Some(id);
-                                // The shell returns to the chat surface (the
-                                // session view) — React leaves the project
-                                // page for the project's session page.
-                                self.projects_screen = false;
-                                self.project_detail = None;
-                                self.last_action = format!("select-project-session:{row}");
+                            else {
                                 return;
-                            }
+                            };
+                            let id = session.id.clone();
+                            self.set_selection("project-session-row".to_string(), Value::from(row));
+                            self.selected_project_session = Some(id);
+                            // The shell returns to the chat surface (the
+                            // session view) — React leaves the project page
+                            // for the project's session page.
+                            self.projects_screen = false;
+                            self.project_detail = None;
+                            self.last_action = format!("select-project-session:{row}");
+                            return;
                         }
                         if self.projects_screen {
                             // Projects slice 1: the projects LIST's rows select
@@ -16391,7 +16409,15 @@ impl AppInteractions {
                             // project's id (the detail surface's affordance).
                             // Slots beyond the loaded rows are dead.
                             let visible = self.visible_projects();
-                            if row == visible.len() as i64 {
+                            // The create slot answers only where "+ New
+                            // project" paints: never over the empty-filter
+                            // cell, never past the compiled capacity.
+                            let create_paints = !visible.is_empty()
+                                && self
+                                    .session_donors
+                                    .as_ref()
+                                    .is_none_or(|donors| visible.len() < donors.capacity);
+                            if create_paints && row == visible.len() as i64 {
                                 // The create affordance opens the name capture
                                 // — the composer owns the keystrokes from here.
                                 if self.project_create.is_none() {
