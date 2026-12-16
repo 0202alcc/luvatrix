@@ -19732,6 +19732,462 @@ fn the_error_page_carries_the_details_box_and_retry() {
     assert_eq!(state(&mut d)["misc"]["detailsOpen"], true);
 }
 
+// ── Misc parity follow-up (PG-01): the welcome stepper family ──────────────
+// #463's boundary item: `/welcome/[step]` + OnboardingStepper + Stepper.
+// React serves four step ids (login-rules / invite-members / integrations
+// for a first-time admin; connect-integrations otherwise), inside one card
+// with "Step {n} of {m}", a progress bar, the step title, and a footer
+// Back/Continue pair whose last action is Complete (admin initial setup)
+// or Continue. React is the spec; the paints and taps read the same
+// painted geometry.
+
+#[test]
+fn the_welcome_continue_hands_off_to_the_stepper_not_the_onboarding_hub() {
+    // The merged bridge's hand-off dialed `open_onboarding_screen(0|3)`,
+    // but that dial takes no step: the arguments were dropped, so the
+    // welcome card's Continue landed on the /onboarding hub instead of
+    // React's `/welcome/[step]` stepper. Both halves are the contract:
+    // the card publishes the route, and the host's dial opens THAT step.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome",
+        r#"{"isAdmin":true,"setupCompleted":false,"integrationsNeedingConnection":0}"#,
+    )
+    .expect("the welcome card adopts");
+    let (cx, cy) = find_checkbox(&composed_nodes(
+        &d.compose(representative_desktop_base()).unwrap(),
+    ))
+    .expect("the checkbox paints");
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (bx, by) = find_text_center(&nodes, "Get Started").expect("the button paints");
+    assert_eq!(
+        d.tap(bx, by).last_action(),
+        "welcome-continue:login-rules",
+        "the first-time admin's Continue routes to the first stepper step"
+    );
+
+    // The host's own dial opens the stepper at the named step, and it is
+    // NOT the onboarding hub (the defect's exact symptom).
+    assert!(d.open_welcome_step_native("login-rules"));
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "welcome-step", "the stepper owns the frame");
+    assert_ne!(s["screen"], "onboarding", "never the onboarding hub");
+    assert_eq!(s["misc"]["screen"], "welcome-step");
+    assert_eq!(s["misc"]["step"], "login-rules");
+    assert_eq!(s["welcomeStep"]["step"], "login-rules");
+    assert_eq!(s["welcomeStep"]["index"], 1, "React counts steps from 1");
+    assert_eq!(s["welcomeStep"]["total"], 3);
+
+    // An unknown step id fails closed (React's validSteps check 404s).
+    let mut d = desktop();
+    assert!(!d.open_welcome_step_native("about-you"));
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn the_stepper_titles_follow_ssoIncluded_like_react() {
+    // React: ssoIncluded ? 'Set up login and SSO rules' : 'Set up login
+    // rules' — the Business plan launches without SSO.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":false}"#,
+    )
+    .expect("the stepper adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Step 1 of 3").is_some(),
+        "the step counter paints"
+    );
+    assert!(
+        find_text_center(&nodes, "Set up login rules").is_some(),
+        "the non-SSO title paints"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":true}"#,
+    )
+    .expect("the stepper adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Set up login and SSO rules").is_some(),
+        "the SSO-included title paints"
+    );
+}
+
+#[test]
+fn the_stepper_walks_its_steps_with_back_and_continue() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+
+    // Back is disabled on the first step (React's disabled Back).
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (back_x, back_y) = find_text_center(&nodes, "Back").expect("Back paints");
+    assert_eq!(
+        d.tap(back_x, back_y).executed(),
+        0,
+        "step 1's Back is disabled"
+    );
+
+    // Continue walks to the invite step.
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (next_x, next_y) = find_text_center(&nodes, "Continue").expect("Continue paints");
+    let action = d.tap(next_x, next_y).last_action();
+    assert_eq!(action, "welcome-step-next:invite-members");
+    assert_eq!(state(&mut d)["welcomeStep"]["step"], "invite-members");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "Step 2 of 3").is_some());
+    assert!(
+        find_text_center(&nodes, "Invite users to your Nomic instance").is_some(),
+        "the invite step's title paints"
+    );
+
+    // Back walks to the login step again.
+    let (back_x, back_y) = find_text_center(&nodes, "Back").expect("Back paints");
+    assert_eq!(
+        d.tap(back_x, back_y).last_action(),
+        "welcome-step-back:login-rules"
+    );
+    assert_eq!(state(&mut d)["welcomeStep"]["step"], "login-rules");
+
+    // The last step's label is Complete (the admin initial setup), and
+    // its tap is the completing publish — not a step advance.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"integrations","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Step 3 of 3").is_some(),
+        "the last admin step paints"
+    );
+    let (done_x, done_y) = find_text_center(&nodes, "Complete").expect("Complete paints");
+    assert_eq!(d.tap(done_x, done_y).last_action(), "welcome-step-complete");
+    assert_eq!(state(&mut d)["welcomeStep"]["completing"], true);
+    // The bridge's ack settles the spinner.
+    assert!(d.ack_welcome_step_complete());
+    assert_eq!(state(&mut d)["welcomeStep"]["completing"], false);
+}
+
+#[test]
+fn the_stepper_collapses_to_one_step_for_everyone_else() {
+    // React: first-time admins get the three admin steps; everyone else
+    // (already-set-up admins and members) gets connect-integrations alone.
+    for data in [
+        r#"{"step":"connect-integrations","isAdmin":true,"setupCompleted":true}"#,
+        r#"{"step":"connect-integrations","isAdmin":false,"setupCompleted":false}"#,
+    ] {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        d.apply_misc_page_data_native("welcome-step", data)
+            .expect("adopts");
+        let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+        assert!(
+            find_text_center(&nodes, "Step 1 of 1").is_some(),
+            "the single-step counter paints for {data}"
+        );
+        assert!(
+            find_text_center(&nodes, "Sign in to your work accounts").is_some(),
+            "the connect step's title paints for {data}"
+        );
+        // The single step's last action is Continue (React's
+        // completeLabel is Complete only for the initial admin setup).
+        assert!(find_text_center(&nodes, "Continue").is_some());
+        assert!(find_text_center(&nodes, "Complete").is_none());
+        // Back stays disabled on the only step.
+        let (bx, by) = find_text_center(&nodes, "Back").expect("Back paints");
+        assert_eq!(
+            d.tap(bx, by).executed(),
+            0,
+            "the single step's Back is dead"
+        );
+    }
+}
+
+#[test]
+fn the_login_rules_step_paints_the_domain_and_sso_cards() {
+    // ssoIncluded: both cards (verify domain + connect provider), the
+    // SSO-flavoured heading and copy.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":true,"domains":[{"domain":"acme.com","verified":true},{"domain":"acme.co","verified":false}],"ssoProvider":{"type":"Okta","active":false}}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(&nodes, "Enable single sign-on (SSO) for your team").is_some(),
+        "the SSO heading paints"
+    );
+    assert!(find_text_center(&nodes, "Verify your domain").is_some());
+    assert!(find_text_center(&nodes, "Connect SSO provider").is_some());
+    assert!(
+        find_text_center(&nodes, "acme.com").is_some(),
+        "the verified domain badge paints"
+    );
+    assert!(
+        find_text_center(&nodes, "acme.co").is_some(),
+        "the pending domain badge paints"
+    );
+    assert!(
+        find_text_center(&nodes, "Okta").is_some(),
+        "the connected provider paints"
+    );
+    // The button labels follow the connected state (React's ternaries).
+    let (add_x, add_y) = find_text_center(&nodes, "Add domain").expect("Add domain paints");
+    assert_eq!(
+        d.tap(add_x, add_y).last_action(),
+        "welcome-step-verify-domain"
+    );
+    assert_eq!(
+        state(&mut d)["welcomeStep"]["step"],
+        "login-rules",
+        "the portal link keeps the step (React's admin-portal hand-off)"
+    );
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (sso_x, sso_y) =
+        find_text_center(&nodes, "Edit provider settings").expect("the edit label paints");
+    assert_eq!(d.tap(sso_x, sso_y).last_action(), "welcome-step-sso-portal");
+
+    // ssoIncluded false: one card, the domain-flavoured heading, and the
+    // first-domain label (React's verifiedDomains.length ternary).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false,"ssoIncluded":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(find_text_center(&nodes, "Verify your company domain").is_some());
+    assert!(
+        find_text_center(&nodes, "Connect SSO provider").is_none(),
+        "no SSO card without the plan's SSO"
+    );
+    assert!(find_text_center(&nodes, "Verify domain").is_some());
+}
+
+#[test]
+fn the_invite_step_captures_emails_and_commits_them() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"invite-members","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (open_x, open_y) =
+        find_text_center(&nodes, "Invite teammates").expect("the trigger paints");
+    assert_eq!(
+        d.tap(open_x, open_y).last_action(),
+        "welcome-step-invite-open"
+    );
+    assert_eq!(state(&mut d)["welcomeStep"]["invite"]["open"], true);
+
+    // The modal's textarea owns the keystrokes (React's controlled input).
+    d.insert_text("ada@acme.com, grace@acme.com".to_string());
+    let s = state(&mut d);
+    assert_eq!(
+        s["welcomeStep"]["invite"]["emails"],
+        "ada@acme.com, grace@acme.com"
+    );
+    assert!(
+        s["text"].as_str().unwrap().is_empty(),
+        "the composer draft stays untouched while the modal owns the input"
+    );
+
+    // The commit splits on commas and newlines and publishes the pairs.
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "welcome-step-invite-commit");
+    let s = state(&mut d);
+    assert_eq!(
+        s["welcomeStep"]["invite"],
+        Value::Null,
+        "the modal closes on a clean commit"
+    );
+    assert_eq!(s["welcomeStepInviteCommitted"]["emails"][0], "ada@acme.com");
+    assert_eq!(
+        s["welcomeStepInviteCommitted"]["emails"][1],
+        "grace@acme.com"
+    );
+    assert_eq!(s["welcomeStepInviteCommitted"]["role"], "member");
+    // One-shot: the next submit sends no chat message.
+    assert_eq!(d.submit().last_action(), "submit-blocked-empty");
+    assert!(state(&mut d)["welcomeStepInviteCommitted"].is_null());
+}
+
+#[test]
+fn an_invalid_invite_keeps_the_modal_and_names_the_bad_emails() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"invite-members","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (open_x, open_y) = find_text_center(&nodes, "Invite teammates").unwrap();
+    d.tap(open_x, open_y);
+    d.insert_text("good@acme.com not-an-email".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "welcome-step-invite-invalid");
+    let s = state(&mut d);
+    assert_eq!(
+        s["welcomeStep"]["invite"]["open"], true,
+        "React toasts and keeps the modal open on a bad address"
+    );
+    assert_eq!(s["welcomeStep"]["invite"]["invalid"][0], "not-an-email");
+    assert!(
+        s["welcomeStepInviteCommitted"].is_null(),
+        "nothing commits while an address is invalid"
+    );
+
+    // The role picker changes the committed role (React's Member/Admin).
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (role_x, role_y) = find_text_center(&nodes, "Admin").expect("the role picker paints");
+    assert_eq!(
+        d.tap(role_x, role_y).last_action(),
+        "welcome-step-invite-role:admin"
+    );
+    // Cancel closes without committing.
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let (cancel_x, cancel_y) = find_text_center(&nodes, "Cancel").expect("Cancel paints");
+    assert_eq!(
+        d.tap(cancel_x, cancel_y).last_action(),
+        "welcome-step-invite-cancel"
+    );
+    assert!(state(&mut d)["welcomeStep"]["invite"].is_null());
+}
+
+#[test]
+fn the_connect_step_lists_the_sign_in_rows_and_the_skip_note() {
+    // React's signInIntro: singular for one integration, plural otherwise.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"connect-integrations","isAdmin":false,"setupCompleted":false,"integrations":["sharepoint"]}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(
+            &nodes,
+            "Your admin has already connected this service to Nomic. Sign in with your own account so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account."
+        )
+        .is_some(),
+        "the singular intro paints"
+    );
+    assert!(
+        find_text_center(&nodes, "SharePoint").is_some(),
+        "the integration row paints"
+    );
+    assert!(
+        find_text_center(
+            &nodes,
+            "You can skip this and sign in later from Settings → Integrations."
+        )
+        .is_some(),
+        "the skip note paints"
+    );
+    let (row_x, row_y) = find_text_center(&nodes, "SharePoint").expect("the row paints");
+    assert_eq!(
+        d.tap(row_x, row_y).last_action(),
+        "welcome-step-integration:sharepoint"
+    );
+
+    // Two or more: the plural intro.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"connect-integrations","isAdmin":false,"integrations":["sharepoint","egnyte"]}"#,
+    )
+    .expect("adopts");
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(
+        find_text_center(
+            &nodes,
+            "Your admin has already connected these services to Nomic. Sign in with your own account for each one so Nomic shows you only what you already have access to. Nothing new is shared or synced from your account."
+        )
+        .is_some(),
+        "the plural intro paints"
+    );
+}
+
+#[test]
+fn the_welcome_stepper_is_full_frame_and_destinations_exclusive() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The stepper owns the whole desktop frame (no dashboard chrome).
+    d.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    let owned = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    for node in &owned {
+        if node["type"] == "clear" {
+            continue;
+        }
+        let z = node["z_index"].as_i64().expect("overlay nodes carry z");
+        assert!(z >= 9000, "no dashboard node survives the stepper");
+    }
+
+    // Both directions across the ladder seam: a ladder surface opened
+    // over the stepper clears it, and the stepper clears them.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], "admin");
+    assert!(d.open_welcome_step_native("login-rules"));
+    assert_eq!(state(&mut d)["screen"], "welcome-step");
+    assert_eq!(
+        state(&mut d)["admin"]["nav"],
+        Value::Null,
+        "the stepper's open leaves the admin surface"
+    );
+    assert!(d.close_misc_screen_native("welcome-step"));
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "closing the stepper never resurfaces the admin surface"
+    );
+    assert!(d.open_welcome_step_native("login-rules"));
+    assert!(d.open_onboarding_screen(), "the hub opens over the stepper");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open clears the stepper"
+    );
+
+    // Mobile parity stays state-only (the house rule).
+    let mut m = mobile();
+    m.apply_misc_page_data_native(
+        "welcome-step",
+        r#"{"step":"login-rules","isAdmin":true,"setupCompleted":false}"#,
+    )
+    .expect("adopts");
+    assert_eq!(state(&mut m)["screen"], "welcome-step");
+    assert_eq!(state(&mut m)["misc"]["screen"], "welcome-step");
+}
+
 // ── Misc parity: the proof driver ───────────────────────────────────────────
 
 /// Compose one full-frame page's state into its own scene document and
