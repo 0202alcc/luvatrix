@@ -28070,3 +28070,99 @@ fn the_detail_index_surfaces_stay_state_only_on_mobile() {
     assert!(s["tagDetailSwitch"].is_null());
     assert_eq!(s["tagDetailRows"], json!([]));
 }
+
+/// The proof driver (the parse/misc/onboarding lanes' recipe, env-gated so
+/// CI stays a no-op): the tag detail's states compose into scene JSON under
+/// TAGS_DETAIL_PROOF_DIR — the PR's side-by-sides' render half (scene-png).
+/// TAGS_DETAIL_PROOF_FONT_DIR, when set, registers the caller's fonts so the
+/// composed measurements match the render's faces (no font bytes ship).
+#[test]
+fn dump_tags_detail_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("TAGS_DETAIL_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let fresh = || {
+        let mut d = desktop();
+        match env::var("TAGS_DETAIL_PROOF_FONT_DIR") {
+            Ok(dir) => {
+                for entry in std::fs::read_dir(dir).expect("the font dir reads") {
+                    let path = entry.expect("a font entry").path();
+                    let name = path.file_name().unwrap().to_string_lossy().to_string();
+                    if name.ends_with(".otf") || name.ends_with(".ttf") {
+                        d.set_font_bytes(name, std::fs::read(&path).expect("font bytes"))
+                            .expect("the font registers");
+                    }
+                }
+            }
+            Err(_) => register_test_font(&mut d),
+        }
+        d
+    };
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(mapped_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    // The links: the status row, then a document and a folder row.
+    let mut d = fresh();
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    write_scene(&mut d, "tags-detail-links");
+    // The toggle in flight: flipped, disabled, the caption following.
+    tap_tag_index_switch(&mut d);
+    write_scene(&mut d, "tags-detail-pending");
+    // A document link's destination: the drive-file page.
+    let mut d = fresh();
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    tap_tag_detail_row(&mut d, "file", Some("f-1"));
+    write_scene(&mut d, "tags-detail-file-open");
+    // The requests card under the files table.
+    let mut d = fresh();
+    open_tag_detail(
+        &mut d,
+        &tag_detail_with_requests(&format!("[{ALEC_REQUEST}]")),
+    );
+    write_scene(&mut d, "tags-detail-requests");
+    // An empty, unindexed tag.
+    let mut d = fresh();
+    open_tag_detail(
+        &mut d,
+        r#"{"id":"t-2","name":"Empty tag","namespace":"user","fileCount":0,"indexed":false,"files":[]}"#,
+    );
+    write_scene(&mut d, "tags-detail-empty");
+}
+
+#[test]
+fn the_tags_area_keeps_the_base_frame_under_its_rows() {
+    // The tags surfaces own the compiled ROW REGION — the session rows and
+    // the region's label yield, nothing else. The rest of the base frame
+    // (the clear, the backgrounds, the pinned section, the profile strip,
+    // the main column's chrome) must survive under the detail and the list.
+    let base = mapped_desktop_base();
+    let base_nodes = composed_nodes(&base);
+    let survivors = |nodes: &[Value]| -> Vec<String> {
+        let texts = node_texts(nodes);
+        let mut missing = Vec::new();
+        if !nodes.iter().any(|n| n["type"] == "clear") {
+            missing.push("the clear".to_string());
+        }
+        for copy in ["Pinned", "Chestnut Hill Reservoir", "Andriy Mulyar", "Home", "Ask Nomic anything..."] {
+            if !texts.iter().any(|t| t == copy) {
+                missing.push(copy.to_string());
+            }
+        }
+        missing
+    };
+    assert!(survivors(&base_nodes).is_empty(), "the fixture carries every probe");
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    let missing = survivors(&composed(&mut d, &base));
+    assert!(missing.is_empty(), "the detail wiped base nodes: {missing:?}");
+
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags");
+    let missing = survivors(&composed(&mut d, &base));
+    assert!(missing.is_empty(), "the list wiped base nodes: {missing:?}");
+}
