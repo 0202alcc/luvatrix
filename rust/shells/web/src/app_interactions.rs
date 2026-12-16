@@ -878,6 +878,23 @@ const MOBILE_SPEC: FrameSpec = FrameSpec {
     expand_rect: (4.0, 12.0, 26.0, 26.0),
     controls: MOBILE_CONTROLS,
 };
+/// The standalone 2D viewer's window spec (Alec's Dec 16 direction: the
+/// same viewer runnable on its own, outside the full Nomic shell). No
+/// sidebar, no chat controls — the viewer pane IS the window; the boot
+/// page owns the start surface (the base scene) and the file picker.
+const VIEWER_SPEC: FrameSpec = FrameSpec {
+    name: "viewer",
+    width: 1280.0,
+    height: 800.0,
+    sidebar_width: 0.0,
+    header_bottom: 56.0,
+    dock_bottom_margin: 96.0,
+    card: (240.0, 640.0, 800.0, 92.0),
+    placeholder: (252.0, 652.0),
+    chip_rect: (1040.0, 700.0, 82.0, 24.0),
+    expand_rect: (4.0, 12.0, 26.0, 26.0),
+    controls: &[],
+};
 const DESKTOP_SPEC: FrameSpec = FrameSpec {
     name: "desktop",
     width: 1920.0,
@@ -1377,6 +1394,10 @@ struct RenderedPage {
     url: Option<String>,
     desc: Option<String>,
     raster: Option<PdfRaster>,
+    /// The 2D viewer's drawing-sheet size (drawing units) when the page
+    /// is a DXF sheet — the card's aspect and the geometry's mapping
+    /// frame; `None` for the PDF route's raster pages.
+    sheet: Option<(f64, f64)>,
 }
 
 /// The decoded raster bound to a page: the synthetic asset id the
@@ -1828,6 +1849,12 @@ struct PdfDocument {
     view: Option<String>,
     open: bool,
     pages: Vec<RenderedPage>,
+    /// The 2D viewer's DXF content (Alec's Dec 16 direction: one 2D
+    /// document viewer for PDF and DXF): the parsed drawing's sheets
+    /// when the open document is a DXF file, `None` for the PDF route's
+    /// raster pages. The sheet cards paint the drawing's real geometry;
+    /// the markup, zoom, and pan machinery treat them like any page.
+    dxf: Option<Vec<crate::dxf::DxfSheet>>,
     /// The pane's pipeline state (the React ViewerStatus analog): the
     /// bridge reports loading/ready/failed through its own fetch phases;
     /// a fresh document starts loading.
@@ -6669,6 +6696,7 @@ impl AppInteractions {
             "taskCommitted": self.onboarding_task_committed,
         });
         let workflows_gallery_json = self.workflows_gallery_json_value();
+        let pdf_layout_json = self.pdf_layout_json();
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -7393,6 +7421,9 @@ impl AppInteractions {
                         }),
                     "scroll": pdf_scroll_value,
                     "scrollX": pdf_scroll_x_value,
+                    // The pane's published geometry (the proofs' tap
+                    // source — see pdf_layout_json).
+                    "layout": pdf_layout_json,
                     "zoom": pdf_zoom_value,
                     "currentPage": pdf_current_page_value,
                     "loaderPhase": self.pdf_loader_phase,
@@ -7413,9 +7444,34 @@ impl AppInteractions {
                                         "dpi": raster.dpi,
                                     })
                                 }),
+                                "sheet": p.sheet.map(|(width, height)| {
+                                    json!({
+                                        "width": width,
+                                        "height": height,
+                                    })
+                                }),
                             })
                         })
                         .collect::<Vec<_>>(),
+                    // The 2D viewer's DXF content (Alec's Dec 16
+                    // direction): the parsed drawing's sheets — names,
+                    // extents, and the geometry's counts (the paint
+                    // carries the coordinates; the state stays lean).
+                    "dxf": pdf.dxf.as_ref().map(|sheets| {
+                        json!({
+                            "sheets": sheets.iter().map(|sheet| {
+                                json!({
+                                    "name": sheet.name,
+                                    "width": sheet.width,
+                                    "height": sheet.height,
+                                    "strokeCount": sheet.strokes.len(),
+                                    "circleCount": sheet.circles.len(),
+                                    "textCount": sheet.texts.len(),
+                                    "truncated": sheet.truncated,
+                                })
+                            }).collect::<Vec<_>>(),
+                        })
+                    }),
                     "comparison": match &self.pdf_comparison {
                         Some(comparison) => {
                             let shown = if comparison.status == "ready" {
@@ -8264,6 +8320,21 @@ impl AppInteractions {
         results_json: String,
     ) -> Result<u32, JsValue> {
         self.apply_render_pages_core(&file_version_id, &results_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The 2D viewer's DXF lane: the drawing's raw source bytes (the
+    /// presigned url's fetch, the same lane the drawing pane's preview
+    /// rides) parse into the open document's sheets — the bounded 2D
+    /// geometry the pane paints. A parse for a version other than the
+    /// open document's is a stale race; a failed parse marks the
+    /// pipeline failed (the pane's retry card) and errors.
+    pub fn apply_dxf_source(
+        &mut self,
+        file_version_id: String,
+        bytes: &[u8],
+    ) -> Result<u32, JsValue> {
+        self.apply_dxf_source_core(&file_version_id, bytes)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -9732,9 +9803,10 @@ impl AppInteractions {
         let spec = match frame {
             "mobile" => &MOBILE_SPEC,
             "desktop" => &DESKTOP_SPEC,
+            "viewer" => &VIEWER_SPEC,
             other => {
                 return Err(format!(
-                    "unknown frame `{other}`: expected 'mobile' or 'desktop'"
+                    "unknown frame `{other}`: expected 'mobile', 'desktop', or 'viewer'"
                 ))
             }
         };
@@ -10733,6 +10805,15 @@ impl AppInteractions {
         results_json: &str,
     ) -> Result<u32, String> {
         self.apply_render_pages_core(file_version_id, results_json)
+    }
+
+    /// The DXF source parse with plain error text, for the native tests.
+    pub fn apply_dxf_source_native(
+        &mut self,
+        file_version_id: &str,
+        bytes: &[u8],
+    ) -> Result<u32, String> {
+        self.apply_dxf_source_core(file_version_id, bytes)
     }
 
     /// The cad request with plain error text, for the native tests.
@@ -12793,17 +12874,30 @@ impl AppInteractions {
             self.pdf_comparison = None;
             Vec::new()
         };
+        // The DXF content belongs to the version it parsed from: the
+        // same document keeps its sheets (the render cache's rule); a
+        // new version's drawing is unknown until the source parses. The
+        // same rule holds the sheet count's page count: a DXF file-info
+        // envelope carries no pageCount, and a re-open of a parsed
+        // drawing must not un-name it.
+        let (dxf_kept, existing_page_count) = if same_document {
+            let existing = self.pdf.as_ref().expect("checked above");
+            (existing.dxf.clone(), existing.page_count)
+        } else {
+            (None, None)
+        };
         let next = PdfDocument {
             file_id: parsed.file_id,
             file_name: parsed.file_name,
             file_version_id: parsed.file_version_id,
-            page_count: parsed.page_count,
+            page_count: parsed.page_count.or(existing_page_count),
             view: parsed.view,
             // The adopt IS the open intent: the fetch happened because a
             // producer asked to view this document.
             open: true,
             load_state: "loading".to_string(),
             pages: pages_kept,
+            dxf: dxf_kept,
         };
         let changed = match &self.pdf {
             Some(existing) => {
@@ -12873,6 +12967,52 @@ impl AppInteractions {
         if adopted > 0 {
             document.load_state = "ready".to_string();
         }
+        Ok(adopted)
+    }
+
+    /// The portable core behind `apply_dxf_source` (String errors): the
+    /// 2D viewer's DXF lane — the drawing's raw bytes parse into
+    /// bounded 2D geometry (the sheets) that replace the document's
+    /// pages, the way the render route's results replace a PDF's. The
+    /// parse failure is the pipeline's failed state (the retry card).
+    fn apply_dxf_source_core(
+        &mut self,
+        file_version_id: &str,
+        bytes: &[u8],
+    ) -> Result<u32, String> {
+        let document = self
+            .pdf
+            .as_mut()
+            .ok_or_else(|| "dxf source arrived with no open viewer document".to_string())?;
+        if document.file_version_id != file_version_id {
+            return Err(format!(
+                "dxf source is for a different file version (open {}, source {file_version_id})",
+                document.file_version_id
+            ));
+        }
+        let parsed = match crate::dxf::parse_dxf_sheets(bytes) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                document.load_state = "failed".to_string();
+                return Err(err);
+            }
+        };
+        let mut pages = Vec::with_capacity(parsed.sheets.len());
+        for (index, sheet) in parsed.sheets.iter().enumerate() {
+            pages.push(RenderedPage {
+                page: index as u64 + 1,
+                status: "rendered".to_string(),
+                url: None,
+                desc: None,
+                raster: None,
+                sheet: Some((sheet.width, sheet.height)),
+            });
+        }
+        let adopted = pages.len() as u32;
+        document.pages = pages;
+        document.page_count = Some(parsed.sheets.len() as u64);
+        document.dxf = Some(parsed.sheets);
+        document.load_state = "ready".to_string();
         Ok(adopted)
     }
 
@@ -13463,6 +13603,41 @@ impl AppInteractions {
         })
     }
 
+    /// The open pane's published geometry — the rendered-pixels proofs'
+    /// tap source: the panel rect, the thumbnails toggle, and the
+    /// current page's sheet box. Null while the pane is closed: a closed
+    /// pane has no geometry to tap, and a stale rect is worse than none.
+    fn pdf_layout_json(&mut self) -> Value {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return Value::Null;
+        };
+        let Some(layout) = self.pdf_layout() else {
+            return Value::Null;
+        };
+        let rect =
+            |r: (f64, f64, f64, f64)| json!({"x": r.0, "y": r.1, "width": r.2, "height": r.3});
+        // One stack walk for both answers (the same source the paint
+        // uses), rather than the two that `pdf_current_page` and
+        // `pdf_page_box` would each take on their own.
+        let (cards, _, max_scroll) = self.pdf_stack(panel);
+        let sheet_box =
+            current_page_in(&cards, panel, self.pdf_scroll, max_scroll).and_then(|page| {
+                let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, ..)| *p == page)?;
+                let (box_w, box_h) = self
+                    .pdf
+                    .as_ref()
+                    .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
+                    .map(page_box_dims)
+                    .unwrap_or(DEFAULT_PAGE_BOX);
+                Some(rect(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h)))
+            });
+        json!({
+            "panel": rect(layout.panel),
+            "thumbsToggle": rect(layout.thumbs_toggle),
+            "sheetBox": sheet_box,
+        })
+    }
+
     /// The open stack's page cards in frame coordinates
     /// `(page, x, y, w, h)`, scroll-applied and in page order, plus
     /// `(stack_height, max_scroll)`. The card width is the viewport's
@@ -13495,6 +13670,9 @@ impl AppInteractions {
                 .raster
                 .as_ref()
                 .map(|raster| raster.width / raster.height)
+                // The 2D viewer's drawing sheets: the card takes the
+                // drawing extents' aspect when no raster binds.
+                .or_else(|| page.sheet.map(|(width, height)| width / height))
                 .unwrap_or(PDF_PAGE_ASPECT);
             let height = card_w / aspect;
             cards.push((
@@ -13525,17 +13703,7 @@ impl AppInteractions {
     fn pdf_current_page(&mut self) -> Option<u64> {
         let panel = self.pdf_panel_rect()?;
         let (cards, _, max_scroll) = self.pdf_stack(panel);
-        let at_end = max_scroll > 0.0 && (self.pdf_scroll - max_scroll).abs() <= f64::EPSILON;
-        if at_end {
-            return cards.last().map(|(page, ..)| *page);
-        }
-        let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
-        cards
-            .iter()
-            .rev()
-            .find(|(_, _, y, ..)| *y <= viewport_top)
-            .or_else(|| cards.first())
-            .map(|(page, ..)| *page)
+        current_page_in(&cards, panel, self.pdf_scroll, max_scroll)
     }
 
     /// The portable core behind `scroll_pdf` (a plain boolean): the
@@ -14124,22 +14292,17 @@ impl AppInteractions {
 
     /// The page's raster box (the aspect-fit rect inside its card): the
     /// markup coordinates' frame anchor. A bound raster carries its own
-    /// aspect; an unanswered page keeps the letter card's.
+    /// aspect; a drawing sheet carries the extents'; an unanswered page
+    /// keeps the letter card's.
     fn pdf_page_box(&self, panel: (f64, f64, f64, f64), page: u64) -> Option<(f64, f64, f64, f64)> {
         let (cards, _, _) = self.pdf_stack(panel);
         let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, _, _, _, _)| *p == page)?;
-        let (box_w, box_h) = match self
+        let page_row = self
             .pdf
             .as_ref()
-            .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
-            .and_then(|p| p.raster.as_ref())
-        {
-            Some(raster) => (raster.width, raster.height),
-            None => (612.0, 792.0),
-        };
-        let scale = (cw / box_w).min(ch / box_h);
-        let (w, h) = (box_w * scale, box_h * scale);
-        Some((cx + (cw - w) / 2.0, cy + (ch - h) / 2.0, w, h))
+            .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page));
+        let (box_w, box_h) = page_row.map(page_box_dims).unwrap_or(DEFAULT_PAGE_BOX);
+        Some(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h))
     }
 
     /// The page card a frame point falls on, with its raster box.
@@ -15500,18 +15663,20 @@ impl AppInteractions {
     /// surface never throwing on a valid id; a non-viewable id would
     /// fetch file-info and fail at the viewer lane, so only the mimes
     /// React's own viewer routing matches dispatch: application/pdf the
-    /// PDF lane, CAD mimes (`application/acad`, `image/vnd.dxf` —
-    /// React's mimeInfo isCad) the CAD drawing lane.
+    /// 2D viewer, DXF (`image/vnd.dxf`) the same 2D viewer (Alec's Dec
+    /// 16 direction: one 2D viewer for PDF and DXF, not separate PDF and
+    /// CAD viewers), and the DWG mime (`application/acad`) the CAD
+    /// drawing pane (the embedded-preview lane V1 keeps).
     fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
         let mime = entry
             .mime_type
             .as_deref()
             .map(|mime| mime.trim().to_ascii_lowercase());
         match mime.as_deref() {
-            Some("application/pdf") => {
+            Some("application/pdf") | Some("image/vnd.dxf") => {
                 let _ = self.request_pdf_core(&entry.id);
             }
-            Some("application/acad") | Some("image/vnd.dxf") => {
+            Some("application/acad") => {
                 let _ = self.request_cad_core(&entry.id);
             }
             _ => {}
@@ -18907,6 +19072,16 @@ impl AppInteractions {
                 .clone();
             let panel = layout.panel;
             let (px, py, pw, ph) = layout.panel;
+            // The page rows indexed once per paint, not scanned per card:
+            // a linear `pages.iter().find()` inside the per-page loops is
+            // quadratic in the page count — the same shape the
+            // `pdf_page_box` hoist removed from the stack walk.
+            let page_index: std::collections::HashMap<u64, usize> = pdf
+                .pages
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (row.page, i))
+                .collect();
             // The pane surface: the React split pane's own
             // bg-background — full-bleed, square corners, no floating
             // shadow (the pane docks; it does not float).
@@ -18963,12 +19138,10 @@ impl AppInteractions {
                     PDF_THUMBS_RAIL_Z,
                 ));
                 let current = self.pdf_current_page();
-                let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
-                ordered.sort_by_key(|page| page.page);
                 let rows = self.pdf_thumb_rows(&layout);
                 for (page, mx, my, mw_, mh) in &rows {
                     let is_current = current == Some(*page);
-                    let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                    let page_data = page_index.get(page).map(|i| &pdf.pages[*i]);
                     let stroke = if is_current { COLOR_RING } else { COLOR_BORDER };
                     let stroke_w = if is_current { 2.0 } else { 1.0 };
                     nodes.push(rounded(
@@ -18994,16 +19167,38 @@ impl AppInteractions {
                             });
                         }
                         None => {
-                            nodes.push(centered_text(
-                                &format!("{page}"),
-                                *mx,
-                                *my,
-                                *mw_,
-                                *mh,
-                                11.0,
-                                COLOR_MUTED,
-                                PDF_THUMBS_MINI_Z + 1,
-                            ));
+                            // A drawing sheet's mini carries the
+                            // drawing's own ink at the rail's scale (a
+                            // small segment budget — the mini reads as
+                            // the sheet's shape); a raster-less pdf
+                            // page keeps its page label.
+                            let sheet = pdf.dxf.as_ref().and_then(|sheets| {
+                                sheets.get((*page - 1).min(sheets.len() as u64) as usize)
+                            });
+                            match sheet {
+                                Some(sheet) => {
+                                    let mini = crate::dxf::sheet_nodes(
+                                        sheet,
+                                        (*mx, *my, *mw_, *mh),
+                                        PDF_THUMBS_MINI_Z + 1,
+                                        FONT_FAMILY,
+                                        256,
+                                    );
+                                    nodes.extend(mini);
+                                }
+                                None => {
+                                    nodes.push(centered_text(
+                                        &format!("{page}"),
+                                        *mx,
+                                        *my,
+                                        *mw_,
+                                        *mh,
+                                        11.0,
+                                        COLOR_MUTED,
+                                        PDF_THUMBS_MINI_Z + 1,
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -19377,9 +19572,17 @@ impl AppInteractions {
             // stack position (the WebViewer continuous layout), the
             // canvas clipping what falls outside the frame. A
             // raster-bound page paints its raster aspect-fit into its
-            // card; until then the card carries the page's own status
-            // text.
+            // card; a 2D viewer's drawing sheet paints the drawing's
+            // real geometry (Alec's Dec 16 direction — the DXF side of
+            // the one 2D viewer); until then the card carries the
+            // page's own status text.
             let (cards, _, _) = self.pdf_stack(layout.panel);
+            // The stack is computed ONCE per paint; each page reads its own
+            // card from it. Resolving each sheet's box through
+            // `pdf_page_box` inside this loop rebuilt the whole stack
+            // (clone + sort of every page) per page, so one paint became
+            // quadratic in the page count on the pan/zoom hot path.
+            let dxf_sheets = pdf.dxf.clone();
             for (page, cx, cy, cw, ch) in &cards {
                 nodes.push(rounded(
                     *cx,
@@ -19392,7 +19595,7 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 2,
                 ));
-                let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                let page_data = page_index.get(page).map(|i| &pdf.pages[*i]);
                 match page_data.and_then(|candidate| candidate.raster.as_ref()) {
                     Some(raster) => {
                         let scale = (*cw / raster.width).min(*ch / raster.height);
@@ -19407,22 +19610,58 @@ impl AppInteractions {
                         });
                     }
                     None => {
-                        let label = match page_data.map(|candidate| candidate.status.as_str()) {
-                            Some("error") => page_data
-                                .and_then(|candidate| candidate.desc.clone())
-                                .unwrap_or_else(|| format!("Page {page} failed to render")),
-                            _ => format!("Page {page}"),
-                        };
-                        nodes.push(centered_text(
-                            &label,
-                            *cx,
-                            *cy,
-                            *cw,
-                            *ch,
-                            14.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 5,
-                        ));
+                        // The sheet's geometry: the document's DXF
+                        // content paints the page's own drawing (the
+                        // empty-viewport wound's fix); a sheet-less
+                        // status page keeps its status text. The box comes
+                        // from the card already in hand — the aspect-fit
+                        // rule `pdf_page_box` applies, without re-walking
+                        // the stack.
+                        let sheet = dxf_sheets.as_ref().and_then(|sheets| {
+                            sheets
+                                .get((*page - 1).min(sheets.len() as u64) as usize)
+                                .map(|sheet| {
+                                    (
+                                        fitted_box_in_card(
+                                            (*cx, *cy, *cw, *ch),
+                                            sheet.width,
+                                            sheet.height,
+                                        ),
+                                        sheet,
+                                    )
+                                })
+                        });
+                        match sheet {
+                            Some((box_, sheet)) => {
+                                nodes.extend(crate::dxf::sheet_nodes(
+                                    sheet,
+                                    box_,
+                                    Z_OVERLAY + 4,
+                                    FONT_FAMILY,
+                                    usize::MAX,
+                                ));
+                            }
+                            None => {
+                                let label = match page_data
+                                    .map(|candidate| candidate.status.as_str())
+                                {
+                                    Some("error") => page_data
+                                        .and_then(|candidate| candidate.desc.clone())
+                                        .unwrap_or_else(|| format!("Page {page} failed to render")),
+                                    _ => format!("Page {page}"),
+                                };
+                                nodes.push(centered_text(
+                                    &label,
+                                    *cx,
+                                    *cy,
+                                    *cw,
+                                    *ch,
+                                    14.0,
+                                    COLOR_MUTED,
+                                    Z_OVERLAY + 5,
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -19444,12 +19683,21 @@ impl AppInteractions {
                 let Some((bx, by, bw, bh)) = self.pdf_page_box(layout.panel, markup.page) else {
                     continue;
                 };
-                let page_pt_w = pdf
+                let page_row = pdf
                     .pages
                     .iter()
-                    .find(|candidate| candidate.page == markup.page)
+                    .find(|candidate| candidate.page == markup.page);
+                let page_pt_w = page_row
                     .and_then(|candidate| candidate.raster.as_ref())
                     .map(|raster| raster.width * 72.0 / raster.dpi)
+                    // A drawing sheet's "page width" is its drawing-unit
+                    // extent: the markup's pt width scales against the
+                    // sheet the way it scales against a pdf page.
+                    .or_else(|| {
+                        page_row
+                            .and_then(|candidate| candidate.sheet)
+                            .map(|(w, _)| w)
+                    })
                     .unwrap_or(612.0);
                 let px_per_pt = bw / page_pt_w;
                 let stroke_px = (markup.width * px_per_pt).max(1.0);
@@ -29390,6 +29638,55 @@ fn dev_count_text(number: f64) -> String {
     }
 }
 
+/// The letter page's box, the fallback for a page that publishes neither
+/// a raster nor a sheet extent.
+const DEFAULT_PAGE_BOX: (f64, f64) = (612.0, 792.0);
+
+/// A page's own box dimensions: its raster's, else its sheet's extent,
+/// else the letter default.
+fn page_box_dims(row: &RenderedPage) -> (f64, f64) {
+    match (row.raster.as_ref(), row.sheet) {
+        (Some(raster), _) => (raster.width, raster.height),
+        (None, Some((width, height))) => (width, height),
+        (None, None) => DEFAULT_PAGE_BOX,
+    }
+}
+
+/// The page currently in view (the WebViewer getCurrentPage analog): the
+/// last card whose top sits at or above the viewport's top edge — in the
+/// stack's gaps, the page scrolled just past — except at the stack's END,
+/// where the viewport cannot scroll further and the LAST page is the one
+/// in view. Pure over an already-computed stack, so callers that hold one
+/// do not walk it again.
+fn current_page_in(
+    cards: &[(u64, f64, f64, f64, f64)],
+    panel: (f64, f64, f64, f64),
+    scroll: f64,
+    max_scroll: f64,
+) -> Option<u64> {
+    let at_end = max_scroll > 0.0 && (scroll - max_scroll).abs() <= f64::EPSILON;
+    if at_end {
+        return cards.last().map(|(page, ..)| *page);
+    }
+    let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
+    cards
+        .iter()
+        .rev()
+        .find(|(_, _, y, ..)| *y <= viewport_top)
+        .or_else(|| cards.first())
+        .map(|(page, ..)| *page)
+}
+
+/// The aspect-fit box a box of `(box_w, box_h)` occupies when centered in
+/// a card (the WebViewer's own rule). Shared by the pane's tap source and
+/// its paint so a proof taps exactly where the page was drawn.
+fn fitted_box_in_card(card: (f64, f64, f64, f64), box_w: f64, box_h: f64) -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, ch) = card;
+    let scale = (cw / box_w).min(ch / box_h);
+    let (w, h) = (box_w * scale, box_h * scale);
+    (cx + (cw - w) / 2.0, cy + (ch - h) / 2.0, w, h)
+}
+
 // The node constructors mirror the scene fields one-to-one; packing them
 // into a builder struct adds nothing over the field list.
 #[allow(clippy::too_many_arguments)]
@@ -29955,6 +30252,7 @@ fn parse_render_pages(json: &str) -> Result<Vec<RenderedPage>, String> {
             url,
             desc,
             raster: None,
+            sheet: None,
         });
     }
     Ok(pages)
