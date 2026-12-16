@@ -514,20 +514,6 @@ export function attachAppInteractions(env) {
         }
         return;
       }
-      // Admin data lanes: a scanned admin page taller than the frame
-      // scrolls like React's document (the same lane; the rail stays).
-      if (state?.screen === "admin") {
-        event.preventDefault();
-        const rect = canvas.getBoundingClientRect();
-        const scale = rect.width / state.geometry.frame.width;
-        const deltaY = event.deltaY / scale;
-        const scrolled = interactions.scroll_admin(deltaY);
-        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
-        if (scrolled) {
-          presentComposed();
-        }
-        return;
-      }
       if (!state?.pdf?.open) {
         // Parse parity: the parse surface's scrolled panes (the settings
         // content and the results content — React's overflow-auto
@@ -572,6 +558,29 @@ export function attachAppInteractions(env) {
       globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
       if (outcome.executed() > 0) {
         presentComposed();
+      }
+    },
+    { passive: false },
+  );
+
+  // Admin data lanes: a scanned admin page taller than the frame scrolls
+  // like React's document (the /dev page's wheel lane, routed by the open
+  // screen; the admin rail stays put). Its own listener — the pane's
+  // listener above never handles the admin screen.
+  canvas.addEventListener(
+    "wheel",
+    (event) => {
+      const state = globalThis[STATE_KEY];
+      if (state?.screen === "admin") {
+        event.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const scale = rect.width / state.geometry.frame.width;
+        const deltaY = event.deltaY / scale;
+        const scrolled = interactions.scroll_admin(deltaY);
+        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+        if (scrolled) {
+          presentComposed();
+        }
       }
     },
     { passive: false },
