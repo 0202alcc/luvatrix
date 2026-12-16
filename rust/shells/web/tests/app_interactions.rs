@@ -6920,7 +6920,8 @@ fn the_breadcrumb_trail_paints_above_the_rows_and_its_taps_navigate() {
         "the current folder paints once — the title weave, not a crumb row"
     );
     // The trail consumes the region's first slots; the file rows follow.
-    let (x, y) = row_point(&d, 1); // the trail's second crumb: My Uploads
+    // The compose above captured the donors, so the taps follow the paint.
+    let (x, y) = painted_region_point(1); // the trail's second crumb: My Uploads
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.last_action(),
@@ -6934,7 +6935,7 @@ fn the_breadcrumb_trail_paints_above_the_rows_and_its_taps_navigate() {
     );
     assert_eq!(s["driveNav"]["seq"], 2);
     // And the trail's root crumb navigates to the drive root.
-    let (x, y) = row_point(&d, 0);
+    let (x, y) = painted_region_point(0);
     d.tap(x, y);
     let s = state(&mut d);
     assert_eq!(s["driveNav"]["path"], "/");
@@ -7325,7 +7326,7 @@ fn the_session_uploads_fill_the_picker_with_the_plural_title() {
         .iter()
         .position(|row| row == "Move here")
         .expect("the Move-here affordance is among the painted rows");
-    let (x, y) = row_point(&d, move_slot);
+    let (x, y) = painted_region_point(move_slot);
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.last_action(),
@@ -7780,8 +7781,9 @@ fn the_search_results_adopt_and_their_taps_navigate() {
         texts.iter().any(|t| t == "My Uploads / Sites"),
         "the trail paints in the stamp slot: {texts:?}"
     );
-    // A file hit's tap opens its file page (the row's own open).
-    let (x, y) = row_point(&d, 0);
+    // A file hit's tap opens its file page (the row's own open) where the
+    // hit paints (the compose above captured the donors).
+    let (x, y) = painted_region_point(0);
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.last_action(),
@@ -8424,10 +8426,12 @@ fn the_invite_typeahead_lists_matches_and_a_row_tap_fills_the_draft() {
         texts.iter().any(|t| t == "andriy@nomic.ai"),
         "the match paints in the typeahead: {texts:?}"
     );
-    // The row's tap fills the draft with the email (React's selection).
+    // The row's tap fills the draft with the email (React's selection) —
+    // the first typeahead row paints on the band below the card (the
+    // compose above captured the donors; the taps follow the paint).
     let invite_slot = slots.iter().position(|row| row == "Add people").unwrap();
-    let (ix, iy) = row_point(&d, invite_slot);
-    let _ = d.tap(ix, iy + 29.0); // the first typeahead row below the card
+    let (ix, iy) = painted_region_point(invite_slot + 1);
+    let _ = d.tap(ix, iy);
     assert_eq!(
         state(&mut d)["driveShare"]["invite"],
         "andriy@nomic.ai",
@@ -9238,11 +9242,12 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     let nodes = composed(&mut d, &base);
     // The welcome headline is REPLACED by the hero's headline (the same
     // donor, the same weave the greeting rides): base - welcome + ring +
-    // hero headline + button + icon + button label.
+    // hero headline + button + icon + button label + the StackIcon tile
+    // and its glyph.
     assert_eq!(
         nodes.len(),
-        at_rest.len() - 1 + 5,
-        "the hero (headline + React's button with its glyph) plus the pill's tap ring"
+        at_rest.len() - 1 + 7,
+        "the hero (the stack tile, headline + React's button with its glyph) plus the pill's tap ring"
     );
     let texts = node_texts(&nodes);
     assert!(
@@ -9258,7 +9263,7 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     d.apply_projects_page_data_native("[]", NOW_MS)
         .expect("an empty scan is a valid scan");
     let nodes = composed(&mut d, &base);
-    assert_eq!(nodes.len(), at_rest.len() - 1 + 5);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 7);
     let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
@@ -9787,10 +9792,12 @@ fn the_projects_list_offers_the_new_project_affordance_where_react_puts_it() {
         "the create affordance paints as the trailing row: {texts:?}"
     );
 
-    // Tapping the create row (the slot after the last project) emits the
-    // intent — and opens the name capture.
+    // Tapping the create row (the painted slot after the last project)
+    // emits the intent — and opens the name capture. The compose above
+    // captured the donors, so the tap follows the paint (first title y 372,
+    // pitch 29), not the rows control's grid one label band above it.
     let rect = d.control_rect("past-rows".to_string()).unwrap();
-    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
+    let create_y = 372.0 + 14.0 + 2.0 * 29.0;
     let outcome = d.tap(rect[0] + 40.0, create_y);
     assert_eq!(outcome.last_action(), "project-create-intent");
     let s = state(&mut d);
@@ -9811,7 +9818,7 @@ fn the_projects_list_offers_the_new_project_affordance_where_react_puts_it() {
     // A dead slot beyond the affordance is a no-op for the REGION — and
     // with the capture open, any tap (this one included) cancels the
     // capture first and swallows itself.
-    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
+    let outcome = d.tap(rect[0] + 40.0, 372.0 + 14.0 + 4.0 * 29.0);
     assert_eq!(
         outcome.last_action(),
         "project-create-cancel",
@@ -28323,6 +28330,986 @@ fn dump_admin_proof_scenes() {
     .expect("the gates adopt");
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
+}
+
+// ── Projects capture-spec pass: the projects rows answer the paint ──────────
+// The projects list and the project detail paint their rows through the
+// compiled row donors (first title y 372, pitch 29 on the mapped desktop
+// frame), one label band BELOW the rows control's static grid (y 333). Once
+// compose has captured the donors, a tap targets the row that PAINTED under
+// the pointer — the sessions rows' painted-truth rule — so the "Projects"
+// label band is not a row and the trailing "+ New project" answers where it
+// paints.
+
+/// A tap point on painted band `index` of the projects region (the mapped
+/// desktop frame's own geometry: first title y 372, pitch 29).
+fn painted_projects_point(index: usize) -> (f64, f64) {
+    (120.0, 372.0 + index as f64 * 29.0 + 14.0)
+}
+fn projects_list_composed() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    d
+}
+#[test]
+fn a_painted_project_row_answers_the_tap_that_lands_on_it() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-project-row:0",
+        "the first painted project row selects the first project"
+    );
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+
+    let (x, y) = painted_projects_point(1);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-project-row:1");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}
+#[test]
+fn the_projects_label_band_selects_no_project() {
+    let mut d = projects_list_composed();
+    let before = state(&mut d)["lastAction"].clone();
+    // The woven "Projects" label paints at the compiled label's y (343).
+    d.tap(120.0, 352.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["selectedProjectId"],
+        Value::Null,
+        "the label band is not a row"
+    );
+    assert_eq!(s["lastAction"], before, "the label band dispatches nothing");
+}
+#[test]
+fn the_new_project_affordance_opens_the_capture_where_it_paints() {
+    let mut d = projects_list_composed();
+    // Two rows loaded: "+ New project" paints on the third band.
+    let (x, y) = painted_projects_point(2);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    assert_eq!(state(&mut d)["projectCreate"]["draft"], "");
+
+    // The band after the affordance is dead.
+    let mut d = projects_list_composed();
+    let before = state(&mut d)["lastAction"].clone();
+    let (x, y) = painted_projects_point(3);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before);
+    assert_eq!(s["projectCreate"], Value::Null);
+}
+#[test]
+fn a_painted_project_session_row_opens_the_session_that_painted_there() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert!(d.open_project_detail("p-1".to_string()));
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    let (x, y) = painted_projects_point(0);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-project-session:0");
+    assert_eq!(
+        state(&mut d)["selectedProjectSessionId"],
+        "s-1",
+        "the first painted session opens, not the one below it"
+    );
+}
+#[test]
+fn the_empty_filter_row_is_not_the_create_affordance() {
+    // A query that filters every row out paints React's inert "No projects
+    // found." cell on the first band; no "+ New project" paints, so no band
+    // opens the create capture.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the search control");
+    d.tap(sx, sy);
+    d.insert_text("no such project".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects found."));
+    assert!(!texts.iter().any(|t| t == "+ New project"));
+
+    let (x, y) = painted_projects_point(0);
+    let outcome = d.tap(x, y);
+    assert_ne!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreate"],
+        Value::Null,
+        "the empty-filter cell is inert"
+    );
+    assert_eq!(s["selectedProjectId"], Value::Null);
+}
+#[test]
+fn the_detail_slot_after_its_sessions_never_reaches_the_list_affordance() {
+    // Two sessions on the detail, two projects on the hidden list: the slot
+    // after the sessions is the LIST's create slot index — the detail owns
+    // the region, so that slot is dead on both grids.
+    let (mut d, _base) = open_project_detail();
+    let before = state(&mut d)["lastAction"].clone();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "the control grid's slot is dead");
+    assert_eq!(s["projectCreate"], Value::Null);
+    assert_eq!(s["screen"], "project-detail");
+
+    let (mut d, base) = open_project_detail();
+    d.compose(base).expect("the mapped frame composes");
+    let before = state(&mut d)["lastAction"].clone();
+    let (x, y) = painted_projects_point(2);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "the painted slot is dead");
+    assert_eq!(s["projectCreate"], Value::Null);
+    assert_eq!(s["screen"], "project-detail");
+}
+
+// ── Projects capture-spec pass: the project row's context menu ──────────────
+// React's PinnableProjectRow opens a context menu carrying ONE item, the pin
+// toggle (PinMenuItem: "Pin", or "Unpin" once the project is pinned). The
+// shell's long-press (or right-click) is the context-menu gesture its other
+// rows already ride; the selection names the project and the direction, and
+// the bridge writes React's own pinItem / unpinItem payload.
+
+fn project_row_menu_labels(s: &Value) -> Vec<String> {
+    s["projectRowMenu"]["options"]
+        .as_array()
+        .map(|options| {
+            options
+                .iter()
+                .map(|o| o["label"].as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn project_row_menu_option_center(s: &Value, label: &str) -> (f64, f64) {
+    let option = s["projectRowMenu"]["options"]
+        .as_array()
+        .expect("the open card's options")
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option"))
+        .clone();
+    (
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+}
+fn pin_project_p1(d: &mut AppInteractions) {
+    let pins = r#"[{"itemType": "project", "itemId": "p-1", "name": "Reservoir retrofit", "updatedAt": "2026-12-14T03:14:00.000Z"}]"#;
+    d.apply_pins(pins.to_string());
+}
+#[test]
+fn a_long_press_on_a_project_row_offers_reacts_pin_toggle() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(outcome.last_action(), "project-row-menu-open");
+    let s = state(&mut d);
+    assert_eq!(s["projectRowMenu"]["projectId"], "p-2");
+    assert_eq!(project_row_menu_labels(&s), vec!["Pin"]);
+
+    // A pinned project's card offers Unpin (React's isPinned branch).
+    let mut d = projects_list_composed();
+    pin_project_p1(&mut d);
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["projectRowMenu"]["projectId"], "p-1");
+    assert_eq!(project_row_menu_labels(&s), vec!["Unpin"]);
+}
+#[test]
+fn selecting_the_pin_toggle_names_the_project_and_the_direction() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let (ox, oy) = project_row_menu_option_center(&s, "Pin");
+    let outcome = d.row_menu(ox, oy);
+    assert_eq!(outcome.last_action(), "project-row-menu-select:p-2:Pin");
+    assert_eq!(
+        state(&mut d)["projectRowMenu"],
+        Value::Null,
+        "the card closes on its selection"
+    );
+
+    // The tap path executes the option too (the card idiom's routing).
+    let mut d = projects_list_composed();
+    pin_project_p1(&mut d);
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let (ox, oy) = project_row_menu_option_center(&s, "Unpin");
+    let outcome = d.tap(ox, oy);
+    assert_eq!(outcome.last_action(), "project-row-menu-select:p-1:Unpin");
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+}
+#[test]
+fn a_press_off_the_card_closes_the_project_row_menu() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    let outcome = d.row_menu(1500.0, 900.0);
+    assert_eq!(outcome.last_action(), "project-row-menu-close");
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+
+    let mut d = projects_list_composed();
+    d.row_menu(x, y);
+    d.tap(1500.0, 900.0);
+    assert_eq!(
+        state(&mut d)["projectRowMenu"],
+        Value::Null,
+        "an outside tap dismisses the card"
+    );
+}
+#[test]
+fn only_painted_project_rows_open_the_project_row_menu() {
+    // The woven label band and the "+ New project" band are not project
+    // rows.
+    let mut d = projects_list_composed();
+    assert_eq!(d.row_menu(120.0, 352.0).executed(), 0);
+    let (x, y) = painted_projects_point(2);
+    assert_eq!(d.row_menu(x, y).executed(), 0);
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+
+    // The detail's session rows are not project rows.
+    let (mut d, base) = open_project_detail();
+    d.compose(base).expect("the mapped frame composes");
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+}
+#[test]
+fn the_project_row_menu_paints_the_card_idiom() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let (ox, oy) = project_row_menu_option_center(&s, "Pin");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Pin")
+        .expect("the Pin option paints");
+    let lx = label["x"].as_f64().unwrap();
+    let ly = label["y"].as_f64().unwrap();
+    assert!(
+        (lx - ox).abs() < 80.0 && (ly - oy).abs() < 20.0,
+        "the label paints inside its option band"
+    );
+    assert!(
+        nodes.iter().any(|n| {
+            n["type"] == "rounded_rect"
+                && n["color_rgba"] == serde_json::json!([255, 255, 255, 255])
+                && n["x"].as_f64().is_some_and(|bx| bx <= lx)
+                && n["y"].as_f64().is_some_and(|by| by <= ly)
+        }),
+        "the white card paints under the option"
+    );
+}
+#[test]
+fn leaving_the_projects_list_drops_the_project_row_menu() {
+    let mut d = projects_list_composed();
+    let (x, y) = painted_projects_point(0);
+    d.row_menu(x, y);
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
+}
+
+// ── Lane PG-02: the drive rows answer the paint ─────────────────────────────
+// The drive region — the list's crumbs and files, the search hits, the file
+// page, the share panel, the move picker — paints through the same compiled
+// row donors as the sessions rows (first title y 372, pitch 29 on the mapped
+// desktop frame), one label band BELOW the rows control's static grid
+// (y 333). Once compose has captured the donors, a tap or a long-press
+// targets the row that PAINTED under the pointer.
+
+fn painted_region_point(index: usize) -> (f64, f64) {
+    painted_projects_point(index)
+}
+fn drive_composed(page: &str) -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the directory page adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    d
+}
+/// A nested folder's page: the trail paints "Drive" and "My Uploads" as the
+/// region's first two rows, the folder's files below them.
+fn drive_folder_page() -> String {
+    r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [
+            {"id": "s-a", "name": "Site A.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 100,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/Sites/Site A.pdf", "parentId": "f-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "s-b", "name": "Site B.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 200,
+             "contentUpdatedAt": "2026-12-12T09:30:00.000Z",
+             "path": "/Sites/Site B.pdf", "parentId": "f-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null,
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ],
+        "driveSync": null
+    }"#
+    .to_string()
+}
+fn drive_menu_select(d: &mut AppInteractions, label: &str) {
+    let options = state(d)["driveRowMenu"]["options"]
+        .as_array()
+        .expect("the drive row menu is open")
+        .clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option"))
+        .clone();
+    d.drive_row_menu(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    );
+}
+#[test]
+fn a_painted_drive_row_answers_the_tap_that_lands_on_it() {
+    let mut d = drive_composed(&drive_page());
+    let (x, y) = painted_region_point(1);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:1");
+    assert_eq!(
+        state(&mut d)["driveSelectedIds"],
+        serde_json::json!(["f-2"]),
+        "the second painted row (Spec.pdf) selects, not the one below it"
+    );
+    let (x, y) = painted_region_point(0);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["driveSelectedIds"],
+        serde_json::json!(["f-1"])
+    );
+}
+#[test]
+fn the_drive_label_band_selects_no_row() {
+    let mut d = drive_composed(&drive_page());
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(120.0, 352.0);
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"], serde_json::json!([]));
+    assert_eq!(s["lastAction"], before, "the label band dispatches nothing");
+}
+#[test]
+fn the_drive_crumbs_and_the_files_below_them_answer_where_they_paint() {
+    let mut d = drive_composed(&drive_folder_page());
+    assert_eq!(state(&mut d)["driveAncestors"].as_array().unwrap().len(), 2);
+    // Two crumbs ("Drive", "My Uploads") paint on bands 0..1; the first
+    // file paints on band 2.
+    let (x, y) = painted_region_point(2);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:2");
+    assert_eq!(
+        state(&mut d)["driveSelectedIds"],
+        serde_json::json!(["s-a"])
+    );
+
+    let mut d = drive_composed(&drive_folder_page());
+    let (x, y) = painted_region_point(0);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["selection"]["drive-crumb"],
+        0,
+        "the first painted crumb (Drive) navigates"
+    );
+}
+#[test]
+fn the_drive_row_menu_opens_on_the_row_that_painted_there() {
+    let mut d = drive_composed(&drive_page());
+    let (x, y) = painted_region_point(1);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 1);
+    assert_eq!(state(&mut d)["driveRowMenu"]["fileId"], "f-2");
+
+    // A crumb is not a file row; the first file sits below the trail.
+    let mut d = drive_composed(&drive_folder_page());
+    let (x, y) = painted_region_point(0);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 0);
+    assert!(state(&mut d)["driveRowMenu"].is_null());
+    let (x, y) = painted_region_point(2);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 1);
+    assert_eq!(state(&mut d)["driveRowMenu"]["fileId"], "s-a");
+}
+#[test]
+fn a_painted_drive_search_hit_opens_where_it_paints() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let (x, y) = painted_region_point(0);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-search-open:f-9");
+}
+#[test]
+fn the_drive_file_page_viewer_entry_answers_where_it_paints() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf, before any compose
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let rows = state(&mut d)["driveFilePage"].as_array().unwrap().clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry paints");
+    let (x, y) = painted_region_point(entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-viewer-entry:f-2");
+}
+#[test]
+fn the_drive_share_panel_rows_answer_where_they_paint() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    drive_menu_select(&mut d, "Permissions");
+    assert_eq!(state(&mut d)["screen"], "drive-share");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    // Before the read lands the panel paints "Add people" then the
+    // trailing "Copy link".
+    let (x, y) = painted_region_point(1);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-share-copy-link");
+}
+#[test]
+fn the_drive_move_picker_rows_answer_where_they_paint() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    drive_menu_select(&mut d, "Move");
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    // Band 0 is the picker's root row; band 1 is the Sites folder.
+    let (x, y) = painted_region_point(1);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["driveMove"]["selected"],
+        "d-1",
+        "the painted folder row selects the destination"
+    );
+}
+#[test]
+fn a_long_press_over_the_drive_rows_never_opens_the_sessions_row_menu() {
+    // The sessions rows yield the region to the drive surfaces; a
+    // context-menu press there must never open a hidden session's menu
+    // (Share / Rename / Add to project / Delete on a row nobody sees).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    tap(&mut d, "drive");
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let (x, y) = painted_region_point(1);
+    d.row_menu(x, y);
+    assert!(
+        state(&mut d)["rowMenu"].is_null(),
+        "no sessions row menu opens over the drive rows"
+    );
+}
+#[test]
+fn a_long_press_on_a_drive_search_hit_opens_no_drive_row_menu() {
+    // The search hits replace the list rows while the capture is open
+    // (React's suggestion dropdown carries no row menu); a press on a hit
+    // never opens the menu of the list row hidden beneath it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let (x, y) = painted_region_point(0);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 0);
+    assert!(state(&mut d)["driveRowMenu"].is_null());
+}
+#[test]
+fn a_tap_on_an_open_drive_row_menu_executes_the_option_or_closes_the_card() {
+    // The glue's tap dispatch only dials tap: once the long-press opened
+    // the drive row menu, a tap on an option must execute it (the sessions
+    // row menu's own routing), and a tap off the card closes it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .expect("the drive row menu is open")
+        .clone();
+    let download = options
+        .iter()
+        .find(|o| o["label"] == "Download")
+        .expect("the Download option")
+        .clone();
+    let outcome = d.tap(
+        download["x"].as_f64().unwrap() + download["width"].as_f64().unwrap() / 2.0,
+        download["y"].as_f64().unwrap() + download["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.last_action(), "drive-menu:f-up:Download");
+    assert!(state(&mut d)["driveRowMenu"].is_null());
+
+    d.drive_row_menu(x, y);
+    d.tap(1500.0, 900.0);
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "a tap off the card closes it"
+    );
+}
+
+// ── The Phosphor icon lane: the shell chrome's remaining stand-ins ──────────
+// The icon lane (#447) is the project-wide glyph source: React's own
+// Phosphor sources (@phosphor-icons/core 2.1.1, regular weight unless React
+// passes a weight) captured as vector assets with the ink baked per use.
+// These slices swap the chrome's documented stand-ins — label-only
+// interims, outlined circles, text glyphs — for the real glyph nodes at
+// React's geometry. Every painted icon id must be declared: the boot only
+// registers declared ids, and an undeclared one drops from the wire.
+
+fn icon_nodes<'a>(nodes: &'a [Value], id: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == id)
+        .collect()
+}
+fn icon_node_of<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == id)
+        .unwrap_or_else(|| panic!("the {id} glyph paints"))
+}
+fn text_node_of<'a>(nodes: &'a [Value], text: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == text)
+        .unwrap_or_else(|| panic!("the {text:?} text paints"))
+}
+fn assert_icons_declared(d: &AppInteractions, nodes: &[Value]) {
+    let declared = d.overlay_image_ids();
+    for node in nodes.iter().filter(|n| n["type"] == "image") {
+        let id = node["image_id"].as_str().unwrap_or("");
+        if id.starts_with("icon-") {
+            assert!(
+                declared.contains(&id.to_string()),
+                "{id} paints but the boot never registers it: {declared:?}"
+            );
+        }
+    }
+}
+fn num(node: &Value, key: &str) -> f64 {
+    node[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{key} on {node}"))
+}
+
+#[test]
+fn the_projects_filters_trigger_paints_reacts_funnel_glyph() {
+    // React's toolbar trigger: <Button variant="outline" className="gap-1.5
+    // ..."><FunnelIcon className="w-4 h-4" />Filters{dot}</Button> — px-3,
+    // the 16px funnel, a 6px gap, then the label. The interim painted the
+    // label alone at +16.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let at_rest = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        icon_nodes(&at_rest, "icon-funnel").is_empty(),
+        "no funnel at rest"
+    );
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let trigger = d.control_rect("projects-filters".to_string()).unwrap();
+    let funnel = icon_node_of(&nodes, "icon-funnel");
+    assert_eq!(num(funnel, "x"), trigger[0] + 12.0, "React's px-3");
+    assert_eq!(num(funnel, "y"), trigger[1] + (trigger[3] - 16.0) / 2.0);
+    assert_eq!(num(funnel, "width"), 16.0, "React's w-4 h-4");
+    assert_eq!(num(funnel, "height"), 16.0);
+    let label = text_node_of(&nodes, "Filters");
+    assert_eq!(
+        num(label, "x"),
+        trigger[0] + 34.0,
+        "the label follows the glyph + React's gap-1.5"
+    );
+    assert_icons_declared(&d, &nodes);
+
+    // The active dot trails the label (React's gap-1.5 + ml-1).
+    d.apply_projects_filter_type("nomic".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dot = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "circle"
+                && n["radius"] == 3.0
+                && num(n, "cy") == trigger[1] + trigger[3] / 2.0
+        })
+        .expect("the active dot paints");
+    assert!(
+        num(dot, "cx") > trigger[0] + 34.0 + 13.0,
+        "the dot trails the label, never over the glyph: {dot}"
+    );
+}
+
+#[test]
+fn the_projects_filters_drawer_paints_reacts_field_glyphs() {
+    // React's drawer: the Project type SelectTrigger's CaretDownIcon
+    // (size-4 opacity-50, the trigger's px-3 right edge) and the Created on
+    // input's CalendarIcon (absolute right-3, h-4 w-4 text-muted-foreground)
+    // — the shell kept both fields' right room empty.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let closed = composed(&mut d, &mapped_desktop_base());
+    assert!(icon_nodes(&closed, "icon-calendar-muted").is_empty());
+    let trigger = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(trigger[0] + trigger[2] / 2.0, trigger[1] + trigger[3] / 2.0);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let field_of = |text: &str| {
+        let t = text_node_of(&nodes, text);
+        let (tx, ty) = (num(t, "x"), num(t, "y"));
+        nodes
+            .iter()
+            .find(|n| {
+                n["type"] == "rounded_rect" && num(n, "x") == tx - 12.0 && num(n, "y") == ty - 10.0
+            })
+            .unwrap_or_else(|| panic!("the field behind {text:?}"))
+            .clone()
+    };
+    let date = field_of("Pick a date");
+    let calendar = icon_node_of(&nodes, "icon-calendar-muted");
+    assert_eq!(
+        num(calendar, "x"),
+        num(&date, "x") + num(&date, "width") - 12.0 - 16.0,
+        "React's right-3"
+    );
+    assert_eq!(
+        num(calendar, "y"),
+        num(&date, "y") + (num(&date, "height") - 16.0) / 2.0
+    );
+    assert_eq!(num(calendar, "width"), 16.0);
+    let select = field_of("All project types");
+    let caret = icon_node_of(&nodes, "icon-caret-down-faint");
+    assert_eq!(
+        num(caret, "x"),
+        num(&select, "x") + num(&select, "width") - 12.0 - 16.0,
+        "the SelectTrigger's px-3 right edge"
+    );
+    assert_eq!(
+        num(caret, "y"),
+        num(&select, "y") + (num(&select, "height") - 16.0) / 2.0
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_projects_hero_paints_reacts_stack_tile_above_the_headline() {
+    // React's empty state: <div className="p-3 rounded-md border bg-surface
+    // w-fit"><StackIcon className="w-5 h-5 text-primary" /></div> centered
+    // mb-6 above the "Projects" headline. Desktop only (the compiled mobile
+    // band holds the headline alone, the same rule the CTA rides).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let headline = text_node_of(&nodes, "Projects");
+    let cta = d.control_rect("projects-hero-cta".to_string()).unwrap();
+    let stack = icon_node_of(&nodes, "icon-stack-primary");
+    assert_eq!(num(stack, "width"), 20.0, "React's w-5 h-5");
+    assert_eq!(num(stack, "height"), 20.0);
+    let tile = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && num(n, "x") == num(stack, "x") - 12.0
+                && num(n, "y") == num(stack, "y") - 12.0
+        })
+        .expect("the bordered tile frames the glyph (React's p-3)");
+    assert_eq!(num(tile, "width"), 44.0);
+    assert_eq!(num(tile, "height"), 44.0);
+    assert_eq!(
+        num(tile, "y") + 44.0 + 24.0,
+        num(headline, "y"),
+        "React's mb-6 above the headline"
+    );
+    assert_eq!(
+        num(tile, "x") + 22.0,
+        cta[0] + cta[2] / 2.0,
+        "centered on the hero's column"
+    );
+    assert_icons_declared(&d, &nodes);
+
+    // The list (rows present) never paints the hero tile.
+    let mut listed = desktop();
+    register_test_font(&mut listed);
+    listed
+        .apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut listed, "home-pill", "Projects");
+    let nodes = composed(&mut listed, &mapped_desktop_base());
+    assert!(icon_nodes(&nodes, "icon-stack-primary").is_empty());
+    // Mobile stays headline-only.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let nodes = composed(&mut m, &mapped_mobile_base());
+    assert!(icon_nodes(&nodes, "icon-stack-primary").is_empty());
+}
+
+// ── Projects capture-spec pass: the filters drawer leaves with the list ─────
+// React's ProjectsFilterDrawer lives inside the /projects page: every
+// navigation away unmounts it, and a return mounts the page fresh (the
+// drawer closed). The drawer never paints or answers over another surface.
+
+fn projects_list_with_open_drawer() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    assert_eq!(state(&mut d)["projectsFilterMenuOpen"], true);
+    d
+}
+fn painted_drawer_copy(d: &mut AppInteractions) -> Vec<String> {
+    node_texts(&composed(d, &mapped_desktop_base()))
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.as_str(),
+                "Refine your project list"
+                    | "Project type"
+                    | "Created on"
+                    | "All project types"
+                    | "Pick a date"
+            )
+        })
+        .collect()
+}
+/// A named navigation away from the projects surface.
+type ProjectsExit = (&'static str, fn(&mut AppInteractions));
+#[test]
+fn the_filters_drawer_leaves_with_the_projects_surface() {
+    let exits: [ProjectsExit; 5] = [
+        ("tags", |d| {
+            menu_tap(d, "home-pill", "Tags");
+        }),
+        ("codes", |d| {
+            menu_tap(d, "home-pill", "Codes");
+        }),
+        ("parse", |d| {
+            menu_tap(d, "home-pill", "Parse");
+        }),
+        ("settings", |d| {
+            menu_tap(d, "profile", "Personal Settings");
+        }),
+        ("sidebar workflows", |d| {
+            tap(d, "workflows");
+        }),
+    ];
+    for (exit, leave) in exits {
+        let mut d = projects_list_with_open_drawer();
+        assert!(
+            !painted_drawer_copy(&mut d).is_empty(),
+            "{exit}: the drawer paints first"
+        );
+        leave(&mut d);
+        assert_ne!(
+            state(&mut d)["screen"],
+            "projects",
+            "{exit}: the surface left"
+        );
+        assert_eq!(
+            painted_drawer_copy(&mut d),
+            Vec::<String>::new(),
+            "{exit}: the drawer's nodes leave the compose"
+        );
+        assert_eq!(
+            state(&mut d)["projectsFilterMenuOpen"],
+            false,
+            "{exit}: the drawer state clears"
+        );
+        let select = d.control_rect("projects-type-select".to_string()).unwrap();
+        assert_ne!(
+            d.hit_test(select[0] + select[2] / 2.0, select[1] + select[3] / 2.0)
+                .as_deref(),
+            Some("projects-type-select"),
+            "{exit}: the drawer's inputs answer nothing"
+        );
+    }
+}
+#[test]
+fn returning_to_projects_mounts_the_list_with_the_drawer_closed() {
+    let mut d = projects_list_with_open_drawer();
+    menu_tap(&mut d, "home-pill", "Tags");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(state(&mut d)["projectsFilterMenuOpen"], false);
+    assert_eq!(painted_drawer_copy(&mut d), Vec::<String>::new());
+}
+
+// ── Projects capture-spec pass: projects and workflows are exclusive ────────
+// React's sidebar navigates between /projects and /workflows: whichever
+// destination opens, the other unmounts, and the sidebar's scrollable region
+// returns to the Past sessions rows when the projects surface leaves.
+
+fn projects_open_with_sessions() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d
+}
+#[test]
+fn opening_workflows_leaves_the_projects_surface_and_restores_past_sessions() {
+    let opens: [ProjectsExit; 2] = [
+        ("sidebar Workflows", |d| {
+            tap(d, "workflows");
+        }),
+        ("home-pill Workflows", |d| {
+            menu_tap(d, "home-pill", "Workflows");
+        }),
+    ];
+    for (open, enter) in opens {
+        let mut d = projects_open_with_sessions();
+        let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+        assert!(
+            texts.iter().any(|t| t == "Reservoir retrofit"),
+            "{open}: the projects list paints first"
+        );
+        enter(&mut d);
+        assert_eq!(state(&mut d)["screen"], "workflows", "{open}");
+        let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == "Reservoir retrofit" || t == "Seismic survey 2026"),
+            "{open}: the projects rows leave the sidebar: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Past sessions"),
+            "{open}: the Past sessions label returns: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Draft the quarterly report"),
+            "{open}: the session rows return: {texts:?}"
+        );
+        let (x, y) = painted_region_point(0);
+        let outcome = d.tap(x, y);
+        assert!(
+            !outcome.last_action().starts_with("select-project-row"),
+            "{open}: the sidebar rows no longer answer as projects: {}",
+            outcome.last_action()
+        );
+    }
+}
+#[test]
+fn opening_projects_leaves_the_workflows_surface() {
+    // The direction that already holds — pinned so the union can't regress.
+    let opens: [ProjectsExit; 2] = [
+        ("sidebar Workflows", |d| {
+            tap(d, "workflows");
+        }),
+        ("home-pill Workflows", |d| {
+            menu_tap(d, "home-pill", "Workflows");
+        }),
+    ];
+    for (open, enter) in opens {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("the list adopts");
+        enter(&mut d);
+        assert_eq!(state(&mut d)["screen"], "workflows", "{open}");
+        menu_tap(&mut d, "home-pill", "Projects");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "projects",
+            "{open}: the projects surface owns the frame"
+        );
+        let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+        assert!(
+            texts.iter().any(|t| t == "Reservoir retrofit"),
+            "{open}: the projects list paints: {texts:?}"
+        );
+        // Home lands on the chat surface — no workflows surface resurfaces.
+        menu_tap(&mut d, "home-pill", "Home");
+        assert_eq!(state(&mut d)["screen"], "chat", "{open}");
+    }
 }
 
 // ── 3D viewer parity (PG-05): the model pane's data layer ───────────────────

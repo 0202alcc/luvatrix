@@ -323,6 +323,33 @@ mod native {
         )
         .expect("write");
 
+        // 7. The project row's context menu (React's PinnableProjectRow
+        //    menu: the pin toggle alone), long-pressed on the painted
+        //    second project row (first title y 372, pitch 29).
+        let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
+        register_font(&mut d);
+        d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("adopt");
+        menu_tap(&mut d, "home-pill", "Projects");
+        let _ = d.compose_native(&base).expect("compose");
+        d.row_menu(120.0, 372.0 + 29.0 + 14.0);
+        let composed = d.compose_native(&base).expect("compose");
+        std::fs::write(format!("{out_dir}/projects-row-menu.json"), composed).expect("write");
+
+        // 8. The drive list after a tap on the painted second row
+        //    (Spec.pdf): the selection marker paints on the row that
+        //    painted under the pointer.
+        let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
+        register_font(&mut d);
+        d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+            .expect("the directory page adopts");
+        let drive = d.control_rect("drive".to_string()).expect("drive control");
+        d.tap(drive[0] + drive[2] / 2.0, drive[1] + drive[3] / 2.0);
+        let _ = d.compose_native(&base).expect("compose");
+        d.tap(120.0, 372.0 + 29.0 + 14.0);
+        let composed = d.compose_native(&base).expect("compose");
+        std::fs::write(format!("{out_dir}/drive-painted-row-tap.json"), composed).expect("write");
+
         println!("composed scenes written to {out_dir}");
     }
 }

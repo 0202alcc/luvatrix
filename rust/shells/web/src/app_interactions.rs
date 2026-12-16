@@ -2557,6 +2557,10 @@ pub struct AppInteractions {
     /// kinds). Drives the list's pinned-first sort and the published
     /// flag; a dropped pin unpins on the next adopt.
     pinned_project_ids: Vec<String>,
+    /// The open project row context menu (React's PinnableProjectRow
+    /// menu: the pin toggle alone), opened by a long-press on a painted
+    /// project row.
+    project_row_menu: Option<ProjectRowMenu>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -3290,6 +3294,27 @@ impl AppInteractions {
         is_double: bool,
         modifiers: Option<TapModifiers>,
     ) -> TapOutcome {
+        let outcome = self.tap_dispatch_inner(x, y, is_double, modifiers);
+        // React leaves /projects whenever another destination takes the
+        // frame (the screen chain ranks it above the projects surface).
+        if self.projects_screen && !matches!(self.screen_key(), "projects" | "project-detail") {
+            self.leave_projects_screen();
+        }
+        // React's ProjectsFilterDrawer unmounts with the /projects page:
+        // whichever tap navigated away, the drawer closes with it.
+        if self.projects_filter_menu.is_some() && self.screen_key() != "projects" {
+            self.close_projects_filters();
+        }
+        outcome
+    }
+
+    fn tap_dispatch_inner(
+        &mut self,
+        x: f64,
+        y: f64,
+        is_double: bool,
+        modifiers: Option<TapModifiers>,
+    ) -> TapOutcome {
         // Misc parity: a full-frame page owns the frame — the compiled
         // controls and the other screens' regions yield entirely (React
         // serves these pages outside the dashboard; nothing behind them
@@ -3590,6 +3615,24 @@ impl AppInteractions {
             }
             self.row_menu = None;
             dismissed = true;
+        }
+        // The drive row menu routes the same way.
+        if self.drive_row_menu.is_some() {
+            if let Some(option) = self.drive_menu_option_at(x, y) {
+                self.execute_drive_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_row_menu = None;
+            dismissed = true;
+        }
+        // The project row menu routes the same way.
+        if self.project_row_menu.is_some() {
+            if let Some(option) = self.project_row_menu_option_at(x, y) {
+                self.execute_project_row_menu_option(option);
+                return self.outcome(1);
+            }
+            dismissed |= !self.project_row_menu_options().is_empty();
+            self.project_row_menu = None;
         }
         // Global-search parity: the results page's row menu routes the same
         // way; its filter dropdowns close on an outside tap and keep
@@ -5144,6 +5187,31 @@ impl AppInteractions {
             self.cancel_project_create();
             return self.outcome(1);
         }
+        // React's project rows carry a context menu (the pin toggle): an
+        // open card routes first (an option hit executes, any other press
+        // closes), then a long-press on a painted project row opens its
+        // card. A card whose list left the region is already gone.
+        if self.project_row_menu.is_some() {
+            if self.project_row_menu_options().is_empty() {
+                self.project_row_menu = None;
+            } else {
+                if let Some(option) = self.project_row_menu_option_at(x, y) {
+                    self.execute_project_row_menu_option(option);
+                    return self.outcome(1);
+                }
+                self.project_row_menu = None;
+                self.last_action = "project-row-menu-close".to_string();
+                return self.outcome(1);
+            }
+        }
+        if let Some(project_id) = self.project_row_id_at(x, y) {
+            self.project_row_menu = Some(ProjectRowMenu {
+                project_id,
+                anchor: (x, y),
+            });
+            self.last_action = "project-row-menu-open".to_string();
+            return self.outcome(1);
+        }
         if self.row_menu.is_some() {
             if let Some(option) = self.row_menu_option_at(x, y) {
                 self.execute_row_menu_option(&option);
@@ -6226,46 +6294,7 @@ impl AppInteractions {
         let pdf_scroll_x_value = self.pdf_scroll_x;
         let pdf_zoom_value = self.pdf_zoom;
         let pdf_current_page_value = self.pdf_current_page();
-        // Misc parity: the full-frame family ranks ABOVE the dashboard's
-        // screens — React serves those routes outside the dashboard
-        // layout, so while one owns the frame the chain reports it first.
-        let misc_screen_key: &str = if let Some(misc) = &self.misc_screen {
-            misc.key()
-        } else if self.admin_screen {
-            "admin"
-        } else if self.dev_screen {
-            "dev"
-        } else if self.workflows_screen {
-            "workflows"
-        } else if self.share_panel.is_some() {
-            "drive-share"
-        } else if self.move_picker.is_some() {
-            "drive-move"
-        } else if self.drive_file.is_some() {
-            "drive-file"
-        } else if self.drive_screen {
-            "drive"
-        } else if self.project_detail.is_some() {
-            "project-detail"
-        } else if self.projects_screen {
-            "projects"
-        } else if self.tag_detail.is_some() {
-            "tag-detail"
-        } else if self.tags_screen {
-            "tags"
-        } else if self.codes_screen {
-            "codes"
-        } else if self.search_screen {
-            "search"
-        } else if self.settings_screen {
-            "settings"
-        } else if self.parse_screen {
-            "parse"
-        } else if self.onboarding_screen {
-            "onboarding"
-        } else {
-            "chat"
-        };
+        let misc_screen_key: &str = self.screen_key();
         let misc_page_state = self.misc_state_json();
         let welcome_step_state_json = self.welcome_step_state_json();
         let mut selection = Map::new();
@@ -6382,6 +6411,19 @@ impl AppInteractions {
                 card
             }
             None => Value::Null,
+        };
+        let project_row_menu_rects = self.project_row_menu_option_rects();
+        let project_row_menu_json = match &self.project_row_menu {
+            Some(menu) if !project_row_menu_rects.is_empty() => {
+                let options = project_row_menu_rects
+                    .into_iter()
+                    .map(|(label, x, y, width, height)| {
+                        json!({"label": label, "x": x, "y": y, "width": width, "height": height})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"projectId": menu.project_id, "options": options})
+            }
+            _ => Value::Null,
         };
         let workflows_row_menu_json = match &self.workflows_row_menu {
             Some(menu) => {
@@ -7746,6 +7788,9 @@ impl AppInteractions {
                 Some(draft) => json!({ "draft": draft }),
                 None => Value::Null,
             },
+            // The open project row context menu (the pin toggle) and its
+            // option rects.
+            "projectRowMenu": project_row_menu_json,
             // Projects second pass: the pinned project ids (the sort's
             // source, published for the harnesses).
             "pinnedProjectIds": self
@@ -10415,6 +10460,7 @@ impl AppInteractions {
             projects_type_menu_open: false,
             projects_date_capture: None,
             pinned_project_ids: Vec::new(),
+            project_row_menu: None,
             region_label_donor: None,
             drive_target: None,
             drive_rows: Vec::new(),
@@ -11393,6 +11439,203 @@ impl AppInteractions {
         Some((donors.first_title_y, donors.pitch))
     }
 
+    /// The surface that owns the frame (the published `screen`). Misc
+    /// parity: the full-frame family ranks ABOVE the dashboard's screens —
+    /// React serves those routes outside the dashboard layout, so while
+    /// one owns the frame the chain reports it first.
+    fn screen_key(&self) -> &'static str {
+        if let Some(misc) = &self.misc_screen {
+            misc.key()
+        } else if self.admin_screen {
+            "admin"
+        } else if self.dev_screen {
+            "dev"
+        } else if self.workflows_screen {
+            "workflows"
+        } else if self.share_panel.is_some() {
+            "drive-share"
+        } else if self.move_picker.is_some() {
+            "drive-move"
+        } else if self.drive_file.is_some() {
+            "drive-file"
+        } else if self.drive_screen {
+            "drive"
+        } else if self.project_detail.is_some() {
+            "project-detail"
+        } else if self.projects_screen {
+            "projects"
+        } else if self.tag_detail.is_some() {
+            "tag-detail"
+        } else if self.tags_screen {
+            "tags"
+        } else if self.codes_screen {
+            "codes"
+        } else if self.search_screen {
+            "search"
+        } else if self.settings_screen {
+            "settings"
+        } else if self.parse_screen {
+            "parse"
+        } else if self.onboarding_screen {
+            "onboarding"
+        } else {
+            "chat"
+        }
+    }
+
+    /// Close React's ProjectsFilterDrawer — its open card, the type
+    /// options menu, and the date capture (the drawer's own transient
+    /// state; the chosen filter values stay with the list).
+    fn close_projects_filters(&mut self) {
+        self.projects_filter_menu = None;
+        self.projects_type_menu_open = false;
+        self.projects_date_capture = None;
+    }
+
+    /// Leave the projects surface the way the Home destination does
+    /// (React unmounts the /projects page): the screen, the detail, the
+    /// create capture, the list's search and filters, the drawer, and the
+    /// row menu.
+    fn leave_projects_screen(&mut self) {
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.project_create_files = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.projects_filter_type = None;
+        self.projects_filter_created_on = None;
+        self.close_projects_filters();
+        self.project_row_menu = None;
+    }
+
+    /// The compiled region's painted slot under `y` for the surfaces that
+    /// own it (the projects list and detail, the drive list, its search
+    /// hits, file page, share panel, and move picker), on the same painted
+    /// grid the session rows answer. Negative above the first painted row
+    /// (the woven label band); None before any compose.
+    fn region_painted_slot(&self, y: f64) -> Option<i64> {
+        let (origin, pitch) = self.painted_rows_grid()?;
+        Some(((y - origin) / pitch).floor() as i64)
+    }
+
+    /// Whether a painted slot lies past the compiled capacity (nothing
+    /// paints there). Always false before any compose.
+    fn beyond_painted_capacity(&self, slot: i64) -> bool {
+        self.session_donors
+            .as_ref()
+            .is_some_and(|donors| slot >= donors.capacity as i64)
+    }
+
+    /// The painted project row's id under a point — the list owns the
+    /// region, its rows painted through the compiled donors, and the
+    /// point's painted slot holds a visible row within the compiled
+    /// capacity. The woven label band and the trailing affordance are not
+    /// rows, and the filters drawer (React's modal Sheet) blocks the rows.
+    fn project_row_id_at(&self, x: f64, y: f64) -> Option<String> {
+        if !self.projects_screen
+            || self.project_detail.is_some()
+            || self.projects_filter_menu.is_some()
+        {
+            return None;
+        }
+        let capacity = self.session_donors.as_ref()?.capacity;
+        let (index, control) = self
+            .spec
+            .controls
+            .iter()
+            .enumerate()
+            .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
+        if !self.control_active(index) || !self.contains(control, x, y) {
+            return None;
+        }
+        let slot = usize::try_from(self.region_painted_slot(y)?).ok()?;
+        if slot >= capacity {
+            return None;
+        }
+        self.visible_projects().get(slot).map(|p| p.id.clone())
+    }
+
+    /// The open project row menu's options — React's PinMenuItem: Unpin
+    /// once the project is pinned, else Pin. Empty while the list does
+    /// not own the region or the project left the scan (the card is gone).
+    fn project_row_menu_options(&self) -> Vec<&'static str> {
+        let Some(menu) = &self.project_row_menu else {
+            return Vec::new();
+        };
+        if !self.projects_screen
+            || self.project_detail.is_some()
+            || !self.projects.iter().any(|p| p.id == menu.project_id)
+        {
+            return Vec::new();
+        }
+        if self.pinned_project_ids.contains(&menu.project_id) {
+            vec!["Unpin"]
+        } else {
+            vec!["Pin"]
+        }
+    }
+
+    /// The project row menu's card rect — the session row menu's card
+    /// idiom, anchored at the press point and clamped inside the frame
+    /// and the sidebar's width band.
+    fn project_row_menu_box(&self) -> Rect {
+        let width = 140.0;
+        let height = self.project_row_menu_options().len().max(1) as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some(menu) = &self.project_row_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The project row menu's option rects (frame coordinates).
+    fn project_row_menu_option_rects(&self) -> Vec<(&'static str, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.project_row_menu_box();
+        self.project_row_menu_options()
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    /// The project row menu option under a point.
+    fn project_row_menu_option_at(&self, x: f64, y: f64) -> Option<&'static str> {
+        self.project_row_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, ..)| label)
+    }
+
+    /// The pin toggle: the card closes and the selection names the
+    /// project and the direction. The bridge writes React's pinItem /
+    /// unpinItem and re-reads the pins; the pinned-first sort follows the
+    /// re-read.
+    fn execute_project_row_menu_option(&mut self, option: &str) {
+        let Some(menu) = self.project_row_menu.take() else {
+            return;
+        };
+        self.last_action = format!("project-row-menu-select:{}:{option}", menu.project_id);
+    }
+
     /// How many past rows the compose paints with the current pins
     /// (the pinned section takes a header, its shown pin rows, and any
     /// pagination footer bands from the compiled region's capacity).
@@ -11493,9 +11736,13 @@ impl AppInteractions {
     /// behavior.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
         // Projects slice 1: the region's truth follows its owner — while
-        // the projects screen is open the compiled region answers project
-        // taps, never session ones.
-        if self.projects_screen {
+        // the projects screen or a drive surface is open the compiled
+        // region answers its own rows, never session ones.
+        if self.projects_screen
+            || self.drive_screen
+            || self.share_panel.is_some()
+            || self.move_picker.is_some()
+        {
             return None;
         }
         let control = self.rows_control()?;
@@ -15443,12 +15690,15 @@ impl AppInteractions {
                 && self.spec.name == "desktop";
         }
         if control.id == "projects-type-select" || control.id == "projects-date-input" {
-            // The drawer's inputs live only while the drawer is open.
-            return self.projects_filter_menu.is_some();
+            // The drawer's inputs live only while the drawer is open over
+            // the projects list.
+            return self.projects_filter_menu.is_some() && self.screen_key() == "projects";
         }
         if control.id == "projects-clear-filters" {
             // React renders the Clear button only while a filter is active.
-            return self.projects_filter_menu.is_some() && self.projects_has_active_filters();
+            return self.projects_filter_menu.is_some()
+                && self.screen_key() == "projects"
+                && self.projects_has_active_filters();
         }
         if control.id == "projects-hero-cta" {
             // Projects slice 3: the hero's CTA is live only while the
@@ -15583,6 +15833,8 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // React mounts the page fresh: the filters drawer starts closed.
+            self.close_projects_filters();
             // The destinations are exclusive (React navigates away):
             // opening Projects leaves the onboarding hub.
             self.leave_onboarding_screen();
@@ -16820,6 +17072,21 @@ impl AppInteractions {
                         // Drive slice 4: the search results' taps navigate to
                         // the hits while the capture is open (React's
                         // suggestion selection).
+                        // Every drive surface paints its rows one label band
+                        // below the rows control's grid; their taps follow
+                        // the paint.
+                        let drive_owns_region = self.drive_screen
+                            || self.drive_search.is_some()
+                            || self.share_panel.is_some()
+                            || self.move_picker.is_some();
+                        let row = if drive_owns_region {
+                            self.region_painted_slot(y).unwrap_or(row)
+                        } else {
+                            row
+                        };
+                        if drive_owns_region && (row < 0 || self.beyond_painted_capacity(row)) {
+                            return;
+                        }
                         if self.drive_search.is_some() {
                             let hit = self
                                 .drive_search
@@ -16938,32 +17205,41 @@ impl AppInteractions {
                             }
                             return;
                         }
+                        // The projects rows paint one label band below the
+                        // rows control's grid; their taps follow the paint.
+                        let row = if self.projects_screen {
+                            self.region_painted_slot(y).unwrap_or(row)
+                        } else {
+                            row
+                        };
+                        if self.projects_screen && (row < 0 || self.beyond_painted_capacity(row)) {
+                            return;
+                        }
                         if self.projects_screen && self.project_detail.is_some() {
                             // Projects slice 2: the detail's rows open their
                             // session the way React's project page does — the
                             // selection carries the session's id (the bridge's
                             // open-session affordance) and the shell returns
                             // to the chat surface (the session view). Slots
-                            // beyond the loaded sessions are dead.
-                            if let Some(session) = self
+                            // beyond the loaded sessions are dead: the detail
+                            // owns the region, so they never reach the list.
+                            let Some(session) = self
                                 .project_detail
                                 .as_ref()
                                 .and_then(|d| d.sessions.get(row as usize))
-                            {
-                                let id = session.id.clone();
-                                self.set_selection(
-                                    "project-session-row".to_string(),
-                                    Value::from(row),
-                                );
-                                self.selected_project_session = Some(id);
-                                // The shell returns to the chat surface (the
-                                // session view) — React leaves the project
-                                // page for the project's session page.
-                                self.projects_screen = false;
-                                self.project_detail = None;
-                                self.last_action = format!("select-project-session:{row}");
+                            else {
                                 return;
-                            }
+                            };
+                            let id = session.id.clone();
+                            self.set_selection("project-session-row".to_string(), Value::from(row));
+                            self.selected_project_session = Some(id);
+                            // The shell returns to the chat surface (the
+                            // session view) — React leaves the project page
+                            // for the project's session page.
+                            self.projects_screen = false;
+                            self.project_detail = None;
+                            self.last_action = format!("select-project-session:{row}");
+                            return;
                         }
                         if self.projects_screen {
                             // Projects slice 1: the projects LIST's rows select
@@ -16971,7 +17247,15 @@ impl AppInteractions {
                             // project's id (the detail surface's affordance).
                             // Slots beyond the loaded rows are dead.
                             let visible = self.visible_projects();
-                            if row == visible.len() as i64 {
+                            // The create slot answers only where "+ New
+                            // project" paints: never over the empty-filter
+                            // cell, never past the compiled capacity.
+                            let create_paints = !visible.is_empty()
+                                && self
+                                    .session_donors
+                                    .as_ref()
+                                    .is_none_or(|donors| visible.len() < donors.capacity);
+                            if create_paints && row == visible.len() as i64 {
                                 // The create affordance opens the name capture
                                 // — the composer owns the keystrokes from here.
                                 if self.project_create.is_none() {
@@ -18072,7 +18356,8 @@ impl AppInteractions {
     /// The drive row index under a point, when the drive screen owns the
     /// region and a row is there.
     fn drive_row_index_at(&self, x: f64, y: f64) -> Option<usize> {
-        if !self.drive_screen || self.drive_file.is_some() {
+        // The search hits replace the list rows while the capture is open.
+        if !self.drive_screen || self.drive_file.is_some() || self.drive_search.is_some() {
             return None;
         }
         let control = self.rows_control()?;
@@ -18083,6 +18368,16 @@ impl AppInteractions {
             Kind::Rows(pitch) => pitch,
             _ => return None,
         };
+        // The list paints the trail's crumbs first, then the files, on the
+        // painted grid once compose captured the donors; a crumb is not a
+        // file row.
+        if let Some(slot) = self.region_painted_slot(y) {
+            if slot < 0 || self.beyond_painted_capacity(slot) {
+                return None;
+            }
+            let file = (slot as usize).checked_sub(self.drive_crumb_rows().len())?;
+            return (file < self.drive_rows.len()).then_some(file);
+        }
         let index = ((y - control.y) / pitch).floor() as usize;
         if index < self.drive_rows.len() {
             Some(index)
@@ -22908,9 +23203,8 @@ impl AppInteractions {
         // rides React's muted-foreground ink otherwise.
         // Projects second pass: the filters trigger beside the search
         // input (React's toolbar row) — an outline button with the
-        // "Filters" label and the active dot when a filter is set. The
-        // funnel glyph is NOT in the icon register (reported): the label
-        // is the documented interim.
+        // funnel glyph (px-3), the "Filters" label after React's gap-1.5,
+        // and the active dot (gap-1.5 + ml-1) when a filter is set.
         if projects_list_owns {
             let (tx, ty, tw, th) = PROJECTS_FILTER_TRIGGER;
             nodes.push(rounded(
@@ -22924,18 +23218,26 @@ impl AppInteractions {
                 1.0,
                 Z_OVERLAY + 44,
             ));
+            nodes.push(SceneNode::Image {
+                image_id: "icon-funnel".to_string(),
+                x: tx + 12.0,
+                y: ty + (th - 16.0) / 2.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 45,
+            });
             nodes.push(text_node(
                 "Filters",
-                tx + 16.0,
+                tx + 34.0,
                 ty + 10.0,
                 14.0,
                 COLOR_TEXT,
                 Z_OVERLAY + 45,
-                Some(tw - 24.0),
+                Some(tw - 46.0),
             ));
             if self.projects_has_active_filters() {
                 nodes.push(SceneNode::Circle {
-                    cx: tx + 16.0 + self.measure_width("Filters") + 8.0,
+                    cx: tx + 34.0 + self.measure_width("Filters") + 13.0,
                     cy: ty + th / 2.0,
                     radius: 3.0,
                     fill_rgba: COLOR_PRIMARY,
@@ -22947,8 +23249,9 @@ impl AppInteractions {
             }
         }
         // The drawer: React's ProjectsFilterDrawer as a card anchored
-        // under the trigger (align end), React's copy verbatim.
-        if self.projects_filter_menu.is_some() {
+        // under the trigger (align end), React's copy verbatim — only
+        // while the projects list owns the frame.
+        if self.projects_filter_menu.is_some() && self.screen_key() == "projects" {
             let (dx, dy, dw, dh) = PROJECTS_FILTER_DRAWER;
             nodes.push(SceneNode::Shadow {
                 x: dx,
@@ -23034,6 +23337,16 @@ impl AppInteractions {
                 Z_OVERLAY + 53,
                 Some(sw2 - 40.0),
             ));
+            // The SelectTrigger's CaretDownIcon (size-4 opacity-50) at the
+            // trigger's px-3 right edge.
+            nodes.push(SceneNode::Image {
+                image_id: "icon-caret-down-faint".to_string(),
+                x: sx2 + sw2 - 28.0,
+                y: sy2 + (sh2 - 16.0) / 2.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 53,
+            });
             nodes.push(text_node(
                 "Created on",
                 dx + 16.0,
@@ -23081,6 +23394,15 @@ impl AppInteractions {
                     Some(diw - 48.0),
                 ));
             }
+            // The input's CalendarIcon (absolute right-3, muted).
+            nodes.push(SceneNode::Image {
+                image_id: "icon-calendar-muted".to_string(),
+                x: dix + diw - 28.0,
+                y: diy + (dih - 16.0) / 2.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 53,
+            });
             if self.projects_has_active_filters() {
                 let (cx, cy, cw, ch) = PROJECTS_CLEAR_BUTTON;
                 nodes.push(rounded(
@@ -23434,6 +23756,32 @@ impl AppInteractions {
                     Z_OVERLAY + 43,
                     Some(bw - 48.0),
                 ));
+                // React's StackIcon tile (p-3 rounded-md border bg-surface,
+                // the w-5 h-5 text-primary glyph) centered mb-6 above the
+                // woven headline.
+                if let SceneNode::Text { y: headline_y, .. } = donor {
+                    let tile_x = bx + bw / 2.0 - 22.0;
+                    let tile_y = headline_y - 24.0 - 44.0;
+                    nodes.push(rounded(
+                        tile_x,
+                        tile_y,
+                        44.0,
+                        44.0,
+                        8.0,
+                        COLOR_WHITE,
+                        Rgba(225, 225, 225, 255),
+                        1.0,
+                        Z_OVERLAY + 41,
+                    ));
+                    nodes.push(SceneNode::Image {
+                        image_id: "icon-stack-primary".to_string(),
+                        x: tile_x + 12.0,
+                        y: tile_y + 12.0,
+                        width: 20.0,
+                        height: 20.0,
+                        z_index: Z_OVERLAY + 42,
+                    });
+                }
             }
         }
 
@@ -24342,6 +24690,48 @@ impl AppInteractions {
             for (label, ox, oy, ow, _) in self.row_menu_option_rects() {
                 nodes.push(text_node(
                     &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // The project row context menu — the same card idiom, anchored at
+        // the long-press point above the projects row band.
+        let project_row_menu_rects = self.project_row_menu_option_rects();
+        if !project_row_menu_rects.is_empty() {
+            let (bx, by, bw, bh) = self.project_row_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in project_row_menu_rects {
+                nodes.push(text_node(
+                    label,
                     ox + 16.0,
                     oy + 7.0,
                     BUBBLE_FONT,
@@ -41322,6 +41712,16 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-headset",
     "icon-question",
     "icon-user-minus",
+    // The chrome's remaining stand-ins (@phosphor-icons/core 2.1.1; a
+    // color suffix names the baked ink when it is not the foreground:
+    // -muted #a3a39a, -faint #c0c2c1 (the select caret's 50%-opacity
+    // muted), -primary #699a89, -white, -success #48816d, -warning
+    // #a16207). Projects: the filters trigger, the drawer's fields, the
+    // empty hero's tile.
+    "icon-funnel",
+    "icon-calendar-muted",
+    "icon-caret-down-faint",
+    "icon-stack-primary",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
@@ -41403,6 +41803,14 @@ fn workflows_section_copy(visibility: Option<WorkflowsVisibility>) -> (&'static 
 #[derive(Clone)]
 struct WorkflowsRowMenu {
     workflow_id: String,
+    anchor: (f64, f64),
+}
+/// The open project row context menu — the project's id (never the
+/// index: the scan can refetch underneath an open menu) and the press
+/// point it anchors at.
+#[derive(Clone)]
+struct ProjectRowMenu {
+    project_id: String,
     anchor: (f64, f64),
 }
 /// One adopted workflows-page row — the bridge's workflows-list shape

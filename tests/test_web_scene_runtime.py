@@ -2387,6 +2387,33 @@ def test_data_bridge_redirects_the_created_project_to_its_detail():
     ), "the opened detail fetches its sessions"
 
 
+def test_data_bridge_writes_the_project_pin_toggle():
+    """Projects capture-spec pass: the project row menu's Pin / Unpin
+    selection writes React's own pin payload — pinItem / unpinItem with
+    {itemType: 'project', itemId, projectId: null} (a project pin lives in
+    the Home scope) through the invoker's generic invoke — then re-reads
+    the pins so the pinned-first sort repaints (grep gate over the shipped
+    source; the menu's contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "project-row-menu-select:" in bridge
+    ), "the project row menu's selection is observed"
+    lane = re.search(
+        r"project-row-menu-select:[\s\S]{0,1600}?refreshPins\(", bridge
+    )
+    assert lane, "the write re-reads the pins"
+    body = lane.group(0)
+    assert re.search(
+        r"invoke\(\s*pin\s*\?\s*\"pinItem\"\s*:\s*\"unpinItem\"", body
+    ), "the direction picks React's pinItem or unpinItem action"
+    assert re.search(
+        r"itemType:\s*\"project\"[\s\S]{0,120}?itemId[\s\S]{0,120}?projectId:\s*null",
+        body,
+    ), "the payload is React's Home-scope project pin ref"
+
+
 def test_data_bridge_carries_the_viewer_id_adoption():
     """Projects second pass: the attach lane adopts the viewer's user id
     through the invoker's getViewerId (React's auth context's userId —
@@ -4909,6 +4936,131 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl_misc_lane():
     )
 
 
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_glue_routes_a_drive_long_press_to_the_drive_row_menu():
+    """Lane PG-02: the glue's long-press (held >= 450ms, < 8px drift) and
+    right-click dispatch EXECUTE against a recording AppInteractions — on
+    the drive list (screen "drive") they reach the drive surface's own row
+    menu (drive_row_menu, React's FileListRowActionMenu), never the
+    sessions row menu; every other surface keeps row_menu."""
+    glue = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    script = f"""
+const calls = [];
+const element = () => ({{
+  style: {{}}, value: "", setAttribute() {{}}, addEventListener() {{}},
+  focus() {{}}, blur() {{}}, select() {{}},
+}});
+globalThis.window = {{ addEventListener() {{}} }};
+globalThis.document = {{
+  getElementById: () => null, createElement: element,
+  body: {{ appendChild() {{}} }}, addEventListener() {{}},
+  activeElement: null, fullscreenElement: null,
+}};
+let screen = "drive";
+const uiState = () => JSON.stringify({{ screen, geometry: {{ frame: {{ width: 1920 }} }} }});
+let now = 0;
+Date.now = () => now;
+const outcome = {{ executed: () => 1, last_action: () => "" }};
+class RecordingInteractions {{
+  constructor() {{
+    return new Proxy(this, {{
+      get(_target, prop) {{
+        if (prop === "ui_state_json") return uiState;
+        if (prop === "drag_begin") return () => 0;
+        if (prop === "then") return undefined;
+        return (...args) => {{
+          calls.push(String(prop));
+          return outcome;
+        }};
+      }},
+    }});
+  }}
+}}
+const listeners = {{}};
+const canvas = {{
+  addEventListener(type, handler) {{ listeners[type] = handler; }},
+  getBoundingClientRect: () => ({{ left: 0, top: 0, width: 1920, height: 1080 }}),
+}};
+const {{ attachAppInteractions }} = await import({json.dumps(glue.as_uri())});
+attachAppInteractions({{
+  wasm: {{ AppInteractions: RecordingInteractions }}, frame: "desktop", canvas,
+  getBaseJson: () => "{{}}", repaint: async () => {{}},
+}});
+const setScreen = (next) => {{
+  screen = next;
+  globalThis.__luvatrixAppUIState = JSON.parse(uiState());
+}};
+const menuCalls = () => {{
+  const seen = calls.filter((name) => name === "row_menu" || name === "drive_row_menu");
+  calls.length = 0;
+  return seen;
+}};
+const longPress = (x, y) => {{
+  now = 1000;
+  listeners.pointerdown({{ button: 0, clientX: x, clientY: y }});
+  now = 1600;
+  listeners.pointerup({{ button: 0, clientX: x, clientY: y, preventDefault() {{}} }});
+  return menuCalls();
+}};
+const rightClick = (x, y) => {{
+  listeners.contextmenu({{ clientX: x, clientY: y, preventDefault() {{}} }});
+  return menuCalls();
+}};
+const result = {{}};
+setScreen("drive");
+result.driveLongPress = longPress(120, 415);
+result.driveRightClick = rightClick(120, 415);
+setScreen("chat");
+result.chatLongPress = longPress(120, 415);
+result.chatRightClick = rightClick(120, 415);
+setScreen("projects");
+result.projectsLongPress = longPress(120, 415);
+console.log(JSON.stringify(result));
+"""
+    result = _run_node_module_script(script)
+    assert result["driveLongPress"] == ["drive_row_menu"], result
+    assert result["driveRightClick"] == ["drive_row_menu"], result
+    assert result["chatLongPress"] == ["row_menu"], result
+    assert result["chatRightClick"] == ["row_menu"], result
+    assert result["projectsLongPress"] == ["row_menu"], result
+
+
+_ICON_ASSET_FORM = re.compile(
+    r'<svg width="(\d+)" height="(\d+)" xmlns="http://www\.w3\.org/2000/svg" '
+    r'viewBox="0 0 256 256" fill="#[0-9a-f]{6}">(?:<path d="[^"<>]+"/>)+</svg>'
+)
+
+
+def test_every_declared_overlay_icon_ships_a_phosphor_asset():
+    """The icon lane's asset contract: every glyph id the interactions
+    layer declares (OVERLAY_IMAGE_IDS — the ids the boot pre-registers)
+    ships ``runtime_assets/icons/<id>.svg``, and every shipped asset is
+    declared. Each asset keeps the lane's capture form — React's Phosphor
+    path data (256 viewBox, plain paths) with one baked fill, square
+    raster, never font bytes — so a declared-but-missing glyph cannot
+    silently drop from the wire."""
+    src = (ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs").read_text(
+        encoding="utf-8"
+    )
+    block = re.search(r"const OVERLAY_IMAGE_IDS: &\[&str\] = &\[(.*?)\];", src, re.S)
+    assert block, "the register is declared"
+    declared = re.findall(r'"([^"]+)"', block.group(1))
+    assert len(declared) == len(set(declared)), "no id is declared twice"
+    icons_dir = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    shipped = {path.stem for path in icons_dir.glob("*.svg")}
+    missing = sorted(set(declared) - shipped)
+    assert not missing, f"declared glyphs without an asset: {missing}"
+    orphans = sorted(shipped - set(declared))
+    assert not orphans, f"shipped assets nothing declares: {orphans}"
+    malformed = []
+    for icon_id in declared:
+        text = (icons_dir / f"{icon_id}.svg").read_text(encoding="utf-8")
+        form = _ICON_ASSET_FORM.fullmatch(text)
+        if not form or form.group(1) != form.group(2):
+            malformed.append(icon_id)
+    assert not malformed, f"assets outside the lane's capture form: {malformed}"
 
 
 # ── 3D viewer parity (PG-05): the STL/node-mesh lane ────────────────────────
