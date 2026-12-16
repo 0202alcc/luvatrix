@@ -27483,7 +27483,11 @@ fn the_progress_legend_carries_reacts_state_icons() {
         &[
             ("icon-check-emerald", "Processed:", [16, 185, 129, 255]),
             ("icon-clock-amber", "Unprocessed:", [245, 158, 11, 255]),
-            ("icon-folder-open-slate", "Empty folder:", [148, 163, 184, 255]),
+            (
+                "icon-folder-open-slate",
+                "Empty folder:",
+                [148, 163, 184, 255],
+            ),
             ("icon-warning-circle-rose", "Missing:", [244, 63, 94, 255]),
         ],
     );
@@ -27517,7 +27521,11 @@ fn the_agent_views_hit_badges_carry_reacts_state_icons() {
             .clone();
         let (tx, ty) = (text["x"].as_f64().unwrap(), text["y"].as_f64().unwrap());
         assert!(
-            image_at(nodes, icon, (tx - CODES_BADGE_ICON_SLOT, ty + 3.0, 12.0, 12.0)),
+            image_at(
+                nodes,
+                icon,
+                (tx - CODES_BADGE_ICON_SLOT, ty + 3.0, 12.0, 12.0)
+            ),
             "the {label} hit leads with {icon}"
         );
     };

@@ -47517,6 +47517,15 @@ impl CodesEntryState {
             _ => None,
         }
     }
+    /// codes-query-explorer.tsx's getStateIcon: the state's glyph in its
+    /// color (emerald Check, amber Clock, rose WarningCircle).
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Included => "icon-check-emerald",
+            Self::Unprocessed => "icon-clock-amber",
+            Self::Missing => "icon-warning-circle-rose",
+        }
+    }
 }
 
 /// React's badge-variant maps, verbatim from the two components
@@ -48360,14 +48369,6 @@ const CODES_BADGE_GAP: f64 = 4.0;
 /// the badge's gap-1 and the icon's own 4px margin (mr-1 / ml-1).
 const CODES_BADGE_ICON: f64 = 12.0;
 const CODES_BADGE_ICON_SLOT: f64 = 20.0;
-
-/// A badge's leading icon: a registered glyph, or the outlined-circle
-/// interim (in the given ink) for a glyph the register does not carry.
-#[derive(Clone, Copy)]
-enum CodesBadgeIcon {
-    Glyph(&'static str),
-    Interim(Rgba),
-}
 
 impl AppInteractions {
     /// The codes destination's published state block: the open page,
@@ -49624,19 +49625,21 @@ struct CodesYearBadge {
 impl CodesYearBadge {
     /// React's leading state icon: Check processed, FolderOpen for an
     /// empty folder, X missing, Clock unprocessed (that precedence).
+    /// The inks follow the pill: white on the colored pills
+    /// (text-primary-foreground), muted on the missing year's outline.
     fn lead_icon(&self) -> &'static str {
         match &self.info {
             Some(info) if info.processed => "icon-check",
             Some(info) if !info.has_pdfs => "icon-folder-open",
             Some(_) => "icon-clock",
-            None => "icon-x",
+            None => "icon-x-muted",
         }
     }
 
     /// React's trailing ArrowSquareOut rides every year whose folder
-    /// status exists (`!isMissing`).
+    /// status exists (`!isMissing`) — always a colored pill, so white.
     fn trail_icon(&self) -> Option<&'static str> {
-        self.info.as_ref().map(|_| "icon-arrow-square-out")
+        self.info.as_ref().map(|_| "icon-arrow-square-out-white")
     }
 }
 
@@ -49876,7 +49879,7 @@ impl AppInteractions {
         text: &str,
         at: (f64, f64, f64),
         colors: (Rgba, Rgba, Rgba),
-        icons: (Option<CodesBadgeIcon>, Option<&'static str>),
+        icons: (Option<&'static str>, Option<&'static str>),
         z: i64,
     ) -> f64 {
         let (x, y, height) = at;
@@ -49900,26 +49903,15 @@ impl AppInteractions {
             z,
         ));
         let icon_y = y + (height - CODES_BADGE_ICON) / 2.0;
-        match lead {
-            Some(CodesBadgeIcon::Glyph(id)) => nodes.push(SceneNode::Image {
+        if let Some(id) = lead {
+            nodes.push(SceneNode::Image {
                 image_id: id.to_string(),
                 x: x + 8.0,
                 y: icon_y,
                 width: CODES_BADGE_ICON,
                 height: CODES_BADGE_ICON,
                 z_index: z + 1,
-            }),
-            Some(CodesBadgeIcon::Interim(stroke)) => nodes.push(SceneNode::Circle {
-                cx: x + 8.0 + CODES_BADGE_ICON / 2.0,
-                cy: icon_y + CODES_BADGE_ICON / 2.0,
-                radius: 5.0,
-                fill_rgba: Rgba::TRANSPARENT,
-                stroke_rgba: stroke,
-                stroke_width: 1.5,
-                stroke_align: StrokeAlign::Inside,
-                z_index: z + 1,
-            }),
-            None => {}
+            });
         }
         nodes.push(text_node_weighted(
             text,
@@ -49942,6 +49934,51 @@ impl AppInteractions {
             });
         }
         width
+    }
+
+    /// Paint one legend item and return the next item's x. React's
+    /// `flex items-center gap-2`: the w-3 h-3 dot, the h-4 w-4 state icon
+    /// in its color, the label; items sit at the row's gap-4. `at` is
+    /// (x, the dot's y).
+    fn paint_codes_legend_item(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        at: (f64, f64),
+        text: &str,
+        color: Rgba,
+        icon: &'static str,
+        z: i64,
+    ) -> f64 {
+        let (x, dot_y) = at;
+        nodes.push(rounded(
+            x,
+            dot_y,
+            12.0,
+            12.0,
+            6.0,
+            color,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(SceneNode::Image {
+            image_id: icon.to_string(),
+            x: x + 20.0,
+            y: dot_y - 2.0,
+            width: 16.0,
+            height: 16.0,
+            z_index: z,
+        });
+        nodes.push(text_node(
+            text,
+            x + 44.0,
+            dot_y - 2.0,
+            13.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+        x + 44.0 + self.measure_width(text) + 16.0
     }
 
     /// Paint one segmented progress bar (React's rounded-full flex bar:
@@ -50453,16 +50490,14 @@ impl AppInteractions {
                 z + 1,
                 None,
             ));
-            for (text, x, y) in badges {
-                self.paint_codes_badge(
+            for (text, icon, x, y) in badges {
+                // getStateIcon: the hit's colored state glyph leads.
+                self.paint_codes_icon_badge(
                     nodes,
                     &text,
-                    x,
-                    y,
-                    22.0,
-                    COLOR_WHITE,
-                    COLOR_TEXT,
-                    CODES_COLOR_BADGE_OUTLINE,
+                    (x, y, 22.0),
+                    (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+                    (Some(icon), None),
                     z + 1,
                 );
             }
@@ -50519,11 +50554,12 @@ impl AppInteractions {
         let mut y = CODES_AGENT_VIEW_Y + 156.0;
         let model_codes_y = y;
         y += 24.0;
-        let direct_hits: Vec<String> = Self::codes_sorted_hits(&result.relevant_model_codes)
-            .into_iter()
-            .filter(|hit| hit.inclusion_reason == "code")
-            .map(Self::codes_hit_badge_text)
-            .collect();
+        let direct_hits: Vec<(String, &'static str)> =
+            Self::codes_sorted_hits(&result.relevant_model_codes)
+                .into_iter()
+                .filter(|hit| hit.inclusion_reason == "code")
+                .map(|hit| (Self::codes_hit_badge_text(hit), hit.state.icon()))
+                .collect();
         let direct_label_y = if direct_hits.is_empty() {
             None
         } else {
@@ -50545,11 +50581,14 @@ impl AppInteractions {
         for source in sources {
             let label_y = y;
             y += 20.0;
-            let hits: Vec<String> = Self::codes_sorted_hits(&result.relevant_model_codes)
-                .into_iter()
-                .filter(|mc| mc.inclusion_reason == "parent" && mc.source_jurisdiction == source)
-                .map(Self::codes_hit_badge_text)
-                .collect();
+            let hits: Vec<(String, &'static str)> =
+                Self::codes_sorted_hits(&result.relevant_model_codes)
+                    .into_iter()
+                    .filter(|mc| {
+                        mc.inclusion_reason == "parent" && mc.source_jurisdiction == source
+                    })
+                    .map(|hit| (Self::codes_hit_badge_text(hit), hit.state.icon()))
+                    .collect();
             let badges = self.codes_agent_badge_row(hits, &mut y);
             y += 30.0;
             inherited.push((source.to_string(), label_y, badges));
@@ -50573,19 +50612,23 @@ impl AppInteractions {
         }
     }
 
-    /// One badge group's wrapped row: each badge's (text, x, y), wrapping
-    /// to a new 26px line when the next badge would cross the card's
-    /// inner edge (`y` advances with the wraps).
-    fn codes_agent_badge_row(&mut self, texts: Vec<String>, y: &mut f64) -> Vec<CodesFlowBadge> {
+    /// One badge group's wrapped row: each badge's (text, state icon, x,
+    /// y), wrapping to a new 26px line when the next badge would cross
+    /// the card's inner edge (`y` advances with the wraps).
+    fn codes_agent_badge_row(
+        &mut self,
+        hits: Vec<(String, &'static str)>,
+        y: &mut f64,
+    ) -> Vec<CodesFlowBadge> {
         let mut x = CODES_PAGE_X + 24.0;
         let mut badges = Vec::new();
-        for text in texts {
+        for (text, icon) in hits {
             if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
                 x = CODES_PAGE_X + 24.0;
                 *y += 26.0;
             }
-            let width = 16.0 + self.measure_width(&text).max(8.0);
-            badges.push((text, x, *y));
+            let width = self.codes_badge_width(&text, true, false);
+            badges.push((text, icon, x, *y));
             x += width + 8.0;
         }
         badges
@@ -50651,8 +50694,8 @@ impl AppInteractions {
     }
 }
 
-/// One agent-view model-code badge in the flow: (text, x, y).
-type CodesFlowBadge = (String, f64, f64);
+/// One agent-view model-code badge in the flow: (text, state icon, x, y).
+type CodesFlowBadge = (String, &'static str, f64, f64);
 
 /// The agent view's laid-out sections (the paint and the tap dispatch
 /// read this one flow).
@@ -51017,35 +51060,31 @@ impl AppInteractions {
                 z + 1,
             );
             let mut legend_x = CODES_PAGE_X + 24.0;
-            for (text, color) in [
-                (format!("Processed: {processed}"), CODES_COLOR_EMERALD),
-                (format!("Unprocessed: {unprocessed}"), CODES_COLOR_AMBER),
-                (format!("Missing: {missing}"), CODES_COLOR_ROSE),
+            for (text, color, icon) in [
+                (
+                    format!("Processed: {processed}"),
+                    CODES_COLOR_EMERALD,
+                    "icon-check-emerald",
+                ),
+                (
+                    format!("Unprocessed: {unprocessed}"),
+                    CODES_COLOR_AMBER,
+                    "icon-clock-amber",
+                ),
+                (
+                    format!("Missing: {missing}"),
+                    CODES_COLOR_ROSE,
+                    "icon-warning-circle-rose",
+                ),
             ] {
-                nodes.push(rounded(
-                    legend_x,
-                    380.0,
-                    12.0,
-                    12.0,
-                    6.0,
-                    color,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    z + 1,
-                ));
-                let w = self.measure_width(&text);
-                nodes.push(text_node(
+                legend_x = self.paint_codes_legend_item(
+                    nodes,
+                    (legend_x, 380.0),
                     &text,
-                    legend_x + 18.0,
-                    378.0,
-                    13.0,
-                    COLOR_TEXT,
+                    color,
+                    icon,
                     z + 1,
-                    None,
-                ));
-                let _ = w;
-                let next = legend_x + 18.0 + self.measure_width(&text) + 24.0;
-                legend_x = next;
+                );
             }
         }
         // The per-type count cards (React's grid-cols-3).
@@ -51160,23 +51199,21 @@ impl AppInteractions {
             let doc = &page.documents[*doc_index];
             let ry = Self::codes_document_row_y(row_index);
             // The status badge: processed emerald with Check, unprocessed
-            // amber with Clock, missing outline with WarningCircle (React's
-            // own mapping). Phosphor's WarningCircle is not in the icon
-            // register yet (the icon lane's), so that slot paints the
-            // outlined-circle interim.
+            // amber with Clock, missing outline with WarningCircle in the
+            // outline badge's muted ink (React's own mapping).
             let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
             let (colors, icon) = match entry {
                 Some(entry) if entry.processed => (
                     (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT),
-                    CodesBadgeIcon::Glyph("icon-check"),
+                    "icon-check",
                 ),
                 Some(entry) if entry.has_files => (
                     (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
-                    CodesBadgeIcon::Glyph("icon-clock"),
+                    "icon-clock",
                 ),
                 _ => (
                     (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
-                    CodesBadgeIcon::Interim(COLOR_MUTED),
+                    "icon-warning-circle",
                 ),
             };
             self.paint_codes_icon_badge(
@@ -51564,74 +51601,38 @@ impl AppInteractions {
             ],
             z + 1,
         );
+        let percent = |count: usize| {
+            if total > 0 {
+                count as f64 * 100.0 / total as f64
+            } else {
+                0.0
+            }
+        };
         let mut legend_x = CODES_PAGE_X + 24.0;
-        for (text, color) in [
+        for (text, color, icon) in [
             (
-                format!(
-                    "Processed: {processed} ({:.1}%)",
-                    if total > 0 {
-                        processed as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Processed: {processed} ({:.1}%)", percent(processed)),
                 CODES_COLOR_EMERALD,
+                "icon-check-emerald",
             ),
             (
-                format!(
-                    "Unprocessed: {unprocessed} ({:.1}%)",
-                    if total > 0 {
-                        unprocessed as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Unprocessed: {unprocessed} ({:.1}%)", percent(unprocessed)),
                 CODES_COLOR_AMBER,
+                "icon-clock-amber",
             ),
             (
-                format!(
-                    "Empty folder: {empty} ({:.1}%)",
-                    if total > 0 {
-                        empty as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Empty folder: {empty} ({:.1}%)", percent(empty)),
                 CODES_COLOR_SLATE,
+                "icon-folder-open-slate",
             ),
             (
-                format!(
-                    "Missing: {missing} ({:.1}%)",
-                    if total > 0 {
-                        missing as f64 * 100.0 / total as f64
-                    } else {
-                        0.0
-                    }
-                ),
+                format!("Missing: {missing} ({:.1}%)", percent(missing)),
                 CODES_COLOR_ROSE,
+                "icon-warning-circle-rose",
             ),
         ] {
-            nodes.push(rounded(
-                legend_x,
-                680.0,
-                12.0,
-                12.0,
-                6.0,
-                color,
-                Rgba::TRANSPARENT,
-                0.0,
-                z + 1,
-            ));
-            nodes.push(text_node(
-                &text,
-                legend_x + 18.0,
-                678.0,
-                13.0,
-                COLOR_TEXT,
-                z + 1,
-                None,
-            ));
-            legend_x += 18.0 + self.measure_width(&text) + 28.0;
+            legend_x =
+                self.paint_codes_legend_item(nodes, (legend_x, 680.0), &text, color, icon, z + 1);
         }
         // The family filter bar (React's sticky row).
         nodes.push(text_node_weighted(
@@ -51854,10 +51855,7 @@ impl AppInteractions {
                             &badge.year.to_string(),
                             (bx, by, bh),
                             (fill, ink, border),
-                            (
-                                Some(CodesBadgeIcon::Glyph(badge.lead_icon())),
-                                badge.trail_icon(),
-                            ),
+                            (Some(badge.lead_icon()), badge.trail_icon()),
                             z + 1,
                         );
                     }
