@@ -28487,3 +28487,115 @@ fn the_admin_parsing_page_paints_all_time_and_empty_and_rejects_malformed() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "All time"), "the last landing stays");
 }
+
+const ADMIN_ROW_FORECAST: f64 = 462.0;
+
+/// The /admin/forecast page's scanned props: ForecastUsageDistribution's
+/// `distribution` + `fitted` (the simulator is statsig-gated off here).
+fn admin_forecast_envelope() -> String {
+    r#"{
+      "distribution": {
+        "cadences": [
+          {"cadence": "daily", "low": {"totalUsd": 0.3, "components": {"assistantUsd": 0.2, "workflowUsd": 0.1, "parseUsd": 0}}, "typical": {"totalUsd": 1.2, "components": {"assistantUsd": 1, "workflowUsd": 0.2, "parseUsd": 0}}, "high": {"totalUsd": 6.4, "components": {"assistantUsd": 4, "workflowUsd": 2, "parseUsd": 0.4}}, "mean": {"totalUsd": 2, "components": {"assistantUsd": 1.5, "workflowUsd": 0.5, "parseUsd": 0}}, "sampleCount": 52},
+          {"cadence": "weekly", "low": {"totalUsd": 1.1, "components": {"assistantUsd": 1, "workflowUsd": 0.1, "parseUsd": 0}}, "typical": {"totalUsd": 4.6, "components": {"assistantUsd": 3, "workflowUsd": 1.6, "parseUsd": 0}}, "high": {"totalUsd": 25, "components": {"assistantUsd": 15, "workflowUsd": 8, "parseUsd": 2}}, "mean": {"totalUsd": 8, "components": {"assistantUsd": 5, "workflowUsd": 3, "parseUsd": 0}}, "sampleCount": 52},
+          {"cadence": "monthly", "low": {"totalUsd": 4.2, "components": {"assistantUsd": 3, "workflowUsd": 1, "parseUsd": 0.2}}, "typical": {"totalUsd": 18.5, "components": {"assistantUsd": 12, "workflowUsd": 5, "parseUsd": 1.5}}, "high": {"totalUsd": 96, "components": {"assistantUsd": 60, "workflowUsd": 30, "parseUsd": 6}}, "mean": {"totalUsd": 30, "components": {"assistantUsd": 20, "workflowUsd": 8, "parseUsd": 2}}, "sampleCount": 6}
+        ],
+        "monthlySamples": [
+          {"totalUsd": 4.2, "components": {"assistantUsd": 3, "workflowUsd": 1, "parseUsd": 0.2}},
+          {"totalUsd": 10, "components": {"assistantUsd": 8, "workflowUsd": 2, "parseUsd": 0}},
+          {"totalUsd": 18.5, "components": {"assistantUsd": 12, "workflowUsd": 5, "parseUsd": 1.5}},
+          {"totalUsd": 30, "components": {"assistantUsd": 5, "workflowUsd": 25, "parseUsd": 0}},
+          {"totalUsd": 60, "components": {"assistantUsd": 40, "workflowUsd": 10, "parseUsd": 10}},
+          {"totalUsd": 96, "components": {"assistantUsd": 60, "workflowUsd": 30, "parseUsd": 6}}
+        ],
+        "activeUsers": 18,
+        "windowLabel": "last 90 days"
+      },
+      "fitted": {"intensity": {"lowUsd": 2, "highUsd": 9, "source": "history"}}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_forecast_page_paints_the_scanned_distribution() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_FORECAST);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_forecast_data_native(&admin_forecast_envelope())
+        .expect("the forecast page adopts");
+    assert_eq!(adopted, 6, "the adopt reports the monthly samples");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_USAGE_CHART), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Forecast",
+        "See how AI spend is distributed across users, measured per active user-week and user-month.",
+        "Historical usage across users",
+        "Based on 18 active users in the last 90 days. Low / typical / high are the 10th / median / 90th percentile active user-periods.",
+        // The three profile cards.
+        "Low-usage user",
+        "10th percentile",
+        "$4.20",
+        "per active user-month",
+        "Weekly $1.10",
+        "Daily $0.30",
+        "Typical user",
+        "median",
+        "$18.50",
+        "Weekly $4.60",
+        "High-usage user",
+        "90th percentile",
+        "$96.00",
+        "Daily $6.40",
+        // The histogram's header, toggles, legend, and markers.
+        "Monthly spend distribution across users",
+        "By users",
+        "By spend",
+        "Log",
+        "Linear",
+        "Assistant",
+        "Workflows",
+        "Indexing",
+        "P10 $4.20",
+        "Median $18.50",
+        "P90 $96.00",
+        // The fitted intensity footer.
+        "Forecast intensity assumption:",
+        "$2–$9",
+        "per active user-week",
+        "Learned from your usage",
+        "— fitted from this distribution (52 active user-weeks).",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the forecast page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_forecast_page_paints_the_empty_copy_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_FORECAST);
+    let empty = r#"{"distribution": {"cadences": [], "monthlySamples": [], "activeUsers": 1, "windowLabel": "last 30 days"}, "fitted": {"intensity": {"lowUsd": 0, "highUsd": 0, "source": "assumption"}}}"#;
+    d.apply_admin_forecast_data_native(empty).expect("the empty distribution adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| {
+        t == "Based on 1 active user in the last 30 days. Low / typical / high are the 10th / median / 90th percentile active user-periods."
+    }), "{texts:?}");
+    assert!(texts.iter().any(|t| {
+        t == "No per-user usage recorded yet in the last 30 days. The distribution will populate as users start spending."
+    }));
+    assert!(!texts.iter().any(|t| t == "Typical user"));
+    for malformed in ["{}", r#"{"distribution": {"cadences": {}}}"#, r#"{"distribution": []}"#] {
+        assert!(d.apply_admin_forecast_data_native(malformed).is_err(), "{malformed}");
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t.starts_with("No per-user usage recorded yet")), "the last landing stays");
+}
