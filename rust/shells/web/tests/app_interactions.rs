@@ -28030,3 +28030,63 @@ fn the_admin_projects_page_paints_the_empty_copy_and_rejects_malformed() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No projects found."), "the last landing stays");
 }
+
+#[test]
+fn the_admin_data_pages_scroll_like_reacts_document() {
+    // React's admin pages are documents that scroll; a scanned page taller
+    // than the frame scrolls with the wheel (the /dev page's lane), clamped
+    // at the content's bottom and the top, and a navigation remounts the
+    // page at the top. Pages without a landed scan do not scroll.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert!(!d.scroll_admin_native(200.0), "the overview's fixed cards do not scroll");
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    assert!(!d.scroll_admin_native(200.0), "the skeleton does not scroll");
+    let users: Vec<String> = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"id": "u{i}", "kind": "member", "email": "user{i}@acme.co", "name": "User Number {i}", "roleSlug": "member", "disabled": false, "seat": "seated", "directoryManaged": false, "createdAt": "2026-03-04T10:00:00.000Z", "lastActiveAt": null}}"#
+            )
+        })
+        .collect();
+    let envelope = format!(
+        r#"{{"seats": {{"usedSeats": 20, "seatLimit": 50, "unlimitedSeats": false, "isOverLimit": false, "spendLimitsEnabled": false, "seatControl": {{"kind": "none"}}}},
+            "list": {{"kind": "members", "total": 20, "users": [{}]}},
+            "membershipsSynced": true,
+            "spendLimitsConfig": {{"enabled": false, "users": []}}}}"#,
+        users.join(",")
+    );
+    d.apply_admin_members_data_native(&envelope).expect("the long page adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "User Number 0"));
+    assert!(
+        !texts.iter().any(|t| t == "User Number 19"),
+        "the last row sits below the fold at rest"
+    );
+    assert!(d.scroll_admin_native(5000.0), "the wheel scrolls the page");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "User Number 19"), "the bottom row scrolls in");
+    assert!(texts.iter().any(|t| t.starts_with("Showing 1–20 of 20")));
+    let footer = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Showing 1–20 of 20")
+        .expect("the footer paints");
+    assert!(
+        footer["y"].as_f64().unwrap() < 1080.0,
+        "the clamp stops with the footer inside the frame"
+    );
+    assert!(!d.scroll_admin_native(400.0), "the bottom clamps");
+    // The sidebar rail never scrolls with the page.
+    assert!(nodes
+        .iter()
+        .any(|n| n["type"] == "text" && n["text"] == "Admin settings" && n["y"].as_f64() == Some(24.0)));
+    assert!(d.scroll_admin_native(-100_000.0), "the wheel scrolls back up");
+    assert!(!d.scroll_admin_native(-10.0), "the top clamps");
+    d.scroll_admin_native(300.0);
+    open_admin_page(&mut d, ADMIN_ROW_MEMBERS);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Used Seats"), "a navigation remounts at the top");
+    assert!(!texts.iter().any(|t| t == "User Number 19"));
+}

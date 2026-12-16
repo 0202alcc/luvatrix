@@ -2334,6 +2334,27 @@ def test_data_bridge_carries_the_admin_page_data_lanes():
         ), f"the {slug} nav slug maps to {fetcher}"
 
 
+def test_admin_pages_wheel_scrolls_through_the_admin_dial():
+    """Admin data lanes: a scanned admin page taller than the frame
+    scrolls with the wheel like React's document (the /dev page's wheel
+    lane, routed by the open screen) — the glue converts the CSS-pixel
+    delta to frame space and re-presents only on a real move."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'state\?\.screen === "admin"[\s\S]{0,400}?interactions\.scroll_admin\(deltaY\)'
+        r"[\s\S]{0,200}?if \(scrolled\)",
+        glue,
+    ), "the admin screen routes the wheel to scroll_admin"
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    assert "pub fn scroll_admin(" in _wasm_bindgen_impl_span(source), (
+        "the scroll dial is a wasm export"
+    )
+
+
 def test_admin_dials_live_in_the_wasm_bindgen_impl():
     """Admin parity (LPM-15): the admin lanes' bridge dials live inside
     the single `#[wasm_bindgen] impl AppInteractions` block — the
