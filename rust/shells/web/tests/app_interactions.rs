@@ -28168,3 +28168,96 @@ fn returning_to_projects_mounts_the_list_with_the_drawer_closed() {
     assert_eq!(state(&mut d)["projectsFilterMenuOpen"], false);
     assert_eq!(painted_drawer_copy(&mut d), Vec::<String>::new());
 }
+
+// ── Projects capture-spec pass: projects and workflows are exclusive ────────
+// React's sidebar navigates between /projects and /workflows: whichever
+// destination opens, the other unmounts, and the sidebar's scrollable region
+// returns to the Past sessions rows when the projects surface leaves.
+
+fn projects_open_with_sessions() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d
+}
+#[test]
+fn opening_workflows_leaves_the_projects_surface_and_restores_past_sessions() {
+    let opens: [ProjectsExit; 2] = [
+        ("sidebar Workflows", |d| {
+            tap(d, "workflows");
+        }),
+        ("home-pill Workflows", |d| {
+            menu_tap(d, "home-pill", "Workflows");
+        }),
+    ];
+    for (open, enter) in opens {
+        let mut d = projects_open_with_sessions();
+        let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+        assert!(
+            texts.iter().any(|t| t == "Reservoir retrofit"),
+            "{open}: the projects list paints first"
+        );
+        enter(&mut d);
+        assert_eq!(state(&mut d)["screen"], "workflows", "{open}");
+        let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == "Reservoir retrofit" || t == "Seismic survey 2026"),
+            "{open}: the projects rows leave the sidebar: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Past sessions"),
+            "{open}: the Past sessions label returns: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Draft the quarterly report"),
+            "{open}: the session rows return: {texts:?}"
+        );
+        let (x, y) = painted_region_point(0);
+        let outcome = d.tap(x, y);
+        assert!(
+            !outcome.last_action().starts_with("select-project-row"),
+            "{open}: the sidebar rows no longer answer as projects: {}",
+            outcome.last_action()
+        );
+    }
+}
+#[test]
+fn opening_projects_leaves_the_workflows_surface() {
+    // The direction that already holds — pinned so the union can't regress.
+    let opens: [ProjectsExit; 2] = [
+        ("sidebar Workflows", |d| {
+            tap(d, "workflows");
+        }),
+        ("home-pill Workflows", |d| {
+            menu_tap(d, "home-pill", "Workflows");
+        }),
+    ];
+    for (open, enter) in opens {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("the list adopts");
+        enter(&mut d);
+        assert_eq!(state(&mut d)["screen"], "workflows", "{open}");
+        menu_tap(&mut d, "home-pill", "Projects");
+        assert_eq!(
+            state(&mut d)["screen"],
+            "projects",
+            "{open}: the projects surface owns the frame"
+        );
+        let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+        assert!(
+            texts.iter().any(|t| t == "Reservoir retrofit"),
+            "{open}: the projects list paints: {texts:?}"
+        );
+        // Home lands on the chat surface — no workflows surface resurfaces.
+        menu_tap(&mut d, "home-pill", "Home");
+        assert_eq!(state(&mut d)["screen"], "chat", "{open}");
+    }
+}
