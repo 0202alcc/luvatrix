@@ -6920,7 +6920,8 @@ fn the_breadcrumb_trail_paints_above_the_rows_and_its_taps_navigate() {
         "the current folder paints once — the title weave, not a crumb row"
     );
     // The trail consumes the region's first slots; the file rows follow.
-    let (x, y) = row_point(&d, 1); // the trail's second crumb: My Uploads
+    // The compose above captured the donors, so the taps follow the paint.
+    let (x, y) = painted_region_point(1); // the trail's second crumb: My Uploads
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.last_action(),
@@ -6934,7 +6935,7 @@ fn the_breadcrumb_trail_paints_above_the_rows_and_its_taps_navigate() {
     );
     assert_eq!(s["driveNav"]["seq"], 2);
     // And the trail's root crumb navigates to the drive root.
-    let (x, y) = row_point(&d, 0);
+    let (x, y) = painted_region_point(0);
     d.tap(x, y);
     let s = state(&mut d);
     assert_eq!(s["driveNav"]["path"], "/");
@@ -7325,7 +7326,7 @@ fn the_session_uploads_fill_the_picker_with_the_plural_title() {
         .iter()
         .position(|row| row == "Move here")
         .expect("the Move-here affordance is among the painted rows");
-    let (x, y) = row_point(&d, move_slot);
+    let (x, y) = painted_region_point(move_slot);
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.last_action(),
@@ -7780,8 +7781,9 @@ fn the_search_results_adopt_and_their_taps_navigate() {
         texts.iter().any(|t| t == "My Uploads / Sites"),
         "the trail paints in the stamp slot: {texts:?}"
     );
-    // A file hit's tap opens its file page (the row's own open).
-    let (x, y) = row_point(&d, 0);
+    // A file hit's tap opens its file page (the row's own open) where the
+    // hit paints (the compose above captured the donors).
+    let (x, y) = painted_region_point(0);
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.last_action(),
@@ -8424,10 +8426,12 @@ fn the_invite_typeahead_lists_matches_and_a_row_tap_fills_the_draft() {
         texts.iter().any(|t| t == "andriy@nomic.ai"),
         "the match paints in the typeahead: {texts:?}"
     );
-    // The row's tap fills the draft with the email (React's selection).
+    // The row's tap fills the draft with the email (React's selection) —
+    // the first typeahead row paints on the band below the card (the
+    // compose above captured the donors; the taps follow the paint).
     let invite_slot = slots.iter().position(|row| row == "Add people").unwrap();
-    let (ix, iy) = row_point(&d, invite_slot);
-    let _ = d.tap(ix, iy + 29.0); // the first typeahead row below the card
+    let (ix, iy) = painted_region_point(invite_slot + 1);
+    let _ = d.tap(ix, iy);
     assert_eq!(
         state(&mut d)["driveShare"]["invite"],
         "andriy@nomic.ai",
@@ -27656,7 +27660,10 @@ fn a_painted_drive_row_answers_the_tap_that_lands_on_it() {
     );
     let (x, y) = painted_region_point(0);
     d.tap(x, y);
-    assert_eq!(state(&mut d)["driveSelectedIds"], serde_json::json!(["f-1"]));
+    assert_eq!(
+        state(&mut d)["driveSelectedIds"],
+        serde_json::json!(["f-1"])
+    );
 }
 #[test]
 fn the_drive_label_band_selects_no_row() {
@@ -27676,7 +27683,10 @@ fn the_drive_crumbs_and_the_files_below_them_answer_where_they_paint() {
     let (x, y) = painted_region_point(2);
     let outcome = d.tap(x, y);
     assert_eq!(outcome.last_action(), "select-drive-row:2");
-    assert_eq!(state(&mut d)["driveSelectedIds"], serde_json::json!(["s-a"]));
+    assert_eq!(
+        state(&mut d)["driveSelectedIds"],
+        serde_json::json!(["s-a"])
+    );
 
     let mut d = drive_composed(&drive_folder_page());
     let (x, y) = painted_region_point(0);
