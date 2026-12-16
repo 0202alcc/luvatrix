@@ -624,6 +624,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     rename: null,
     tagRow: null,
     tagCreateCommit: null,
+    tagIndexCommit: null,
     // Onboarding parity's keys (the one-shot writes; the hub's entry
     // rides the shared screen key above).
     onboardingTaskCommitted: null,
@@ -1537,6 +1538,14 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
           void fetchTags(interactions, presentComposed);
         }
       })();
+    }
+    // Tags detail: the indexed-status switch's one-shot commit (seq-keyed)
+    // drives the write lane — toggleTagIndexed, the settle, the refetch.
+    const tagIndexCommitted = state.tagIndexCommitted;
+    if (tagIndexCommitted && tagIndexCommitted.seq !== seen.tagIndexCommit) {
+      seen.tagIndexCommit = tagIndexCommitted.seq;
+      stats().tagIndexWrites = (stats().tagIndexWrites ?? 0) + 1;
+      void commitTagIndexed(tagIndexCommitted, interactions, presentComposed);
     }
     // Onboarding parity: the two write one-shots carry the real action
     // calls (the shell's optimistic apply mirrors the server's semantics;
@@ -5212,15 +5221,50 @@ export async function fetchTagDetail(tagId, interactions, presentComposed) {
     }
     const detail = await actions.getTagDetail(tagId);
     stats().tagDetailFetches = (stats().tagDetailFetches ?? 0) + 1;
-    const adopted = interactions.apply_tag_detail(JSON.stringify(detail));
-    if (adopted > 0) {
-      await presentComposed();
-    } else {
-      publish(interactions);
-    }
+    // Every adopted detail paints (an empty tag still paints its status
+    // row and React's "No files in this tag yet").
+    interactions.apply_tag_detail(JSON.stringify(detail));
+    await presentComposed();
   } catch (error) {
     console.warn(`tag detail failed: ${error}`);
     stats().errors += 1;
+  }
+}
+
+// ── Tags detail: the indexed-status write lane ──────────────────────────────
+// React's IndexedToggle calls toggleTagIndexed({tagId, indexed}) — the server
+// upserts (true) or deletes (false) the viewer's learnFileRequest, the row the
+// Index File Requests card lists — then router.refresh(). The shell already
+// flipped the switch optimistically and disabled it; this lane invokes the
+// already-bridged action, settles the flip with the outcome (kept on success;
+// restored on a failed write or an unserved invoker), then refetches the
+// detail so getTag's shape re-adopts as the truth — while that detail is
+// still the one on screen (a refetch never resurrects a detail the viewer
+// left).
+export async function commitTagIndexed(commit, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  let ok = false;
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.toggleTagIndexed) {
+      stats().tagIndexSkipped = (stats().tagIndexSkipped ?? 0) + 1;
+    } else {
+      await actions.toggleTagIndexed(commit.tagId, commit.indexed);
+      ok = true;
+      stats().tagIndexOk = (stats().tagIndexOk ?? 0) + 1;
+    }
+  } catch (error) {
+    console.warn(`toggle tag indexed via server action failed: ${error}`);
+    stats().errors += 1;
+  }
+  try {
+    interactions.settle_tag_indexed(commit.tagId, ok);
+    await presentComposed();
+  } catch {
+    stats().errors += 1;
+  }
+  if (readState()?.tagDetail?.id === commit.tagId) {
+    void fetchTagDetail(commit.tagId, interactions, presentComposed);
   }
 }
 
