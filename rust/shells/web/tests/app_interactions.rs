@@ -27987,9 +27987,7 @@ fn the_projects_filters_drawer_paints_reacts_field_glyphs() {
         nodes
             .iter()
             .find(|n| {
-                n["type"] == "rounded_rect"
-                    && num(n, "x") == tx - 12.0
-                    && num(n, "y") == ty - 10.0
+                n["type"] == "rounded_rect" && num(n, "x") == tx - 12.0 && num(n, "y") == ty - 10.0
             })
             .unwrap_or_else(|| panic!("the field behind {text:?}"))
             .clone()
@@ -28109,9 +28107,11 @@ fn painted_drawer_copy(d: &mut AppInteractions) -> Vec<String> {
         })
         .collect()
 }
+/// A named navigation away from the projects surface.
+type ProjectsExit = (&'static str, fn(&mut AppInteractions));
 #[test]
 fn the_filters_drawer_leaves_with_the_projects_surface() {
-    let exits: [(&str, fn(&mut AppInteractions)); 5] = [
+    let exits: [ProjectsExit; 5] = [
         ("tags", |d| {
             menu_tap(d, "home-pill", "Tags");
         }),
@@ -28130,9 +28130,16 @@ fn the_filters_drawer_leaves_with_the_projects_surface() {
     ];
     for (exit, leave) in exits {
         let mut d = projects_list_with_open_drawer();
-        assert!(!painted_drawer_copy(&mut d).is_empty(), "{exit}: the drawer paints first");
+        assert!(
+            !painted_drawer_copy(&mut d).is_empty(),
+            "{exit}: the drawer paints first"
+        );
         leave(&mut d);
-        assert_ne!(state(&mut d)["screen"], "projects", "{exit}: the surface left");
+        assert_ne!(
+            state(&mut d)["screen"],
+            "projects",
+            "{exit}: the surface left"
+        );
         assert_eq!(
             painted_drawer_copy(&mut d),
             Vec::<String>::new(),
@@ -28143,9 +28150,7 @@ fn the_filters_drawer_leaves_with_the_projects_surface() {
             false,
             "{exit}: the drawer state clears"
         );
-        let select = d
-            .control_rect("projects-type-select".to_string())
-            .unwrap();
+        let select = d.control_rect("projects-type-select".to_string()).unwrap();
         assert_ne!(
             d.hit_test(select[0] + select[2] / 2.0, select[1] + select[3] / 2.0)
                 .as_deref(),
