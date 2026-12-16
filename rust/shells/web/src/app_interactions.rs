@@ -1352,7 +1352,9 @@ const CAPS_MENU_VIEWPORT_MARGIN: f64 = 16.0;
 const CAPS_MENU_MIN_HEIGHT_BELOW: f64 = 240.0;
 const CAPS_ROW_HEIGHT: f64 = 36.0;
 const CAPS_HEADING_HEIGHT: f64 = 30.0;
-const CAPS_FOOTER_HEIGHT: f64 = 45.0;
+const CAPS_FOOTER_HEIGHT: f64 = 44.5;
+/// drive-next's --default-border-width (the `border` utilities' width).
+const CAPS_BORDER_WIDTH: f64 = 0.5;
 const CAPS_MAX_VISIBLE_ICONS: usize = 2;
 /// The z band the popover paints in (above the composer's menus, below
 /// the modal dialogs).
@@ -52238,9 +52240,9 @@ impl AppInteractions {
     }
 
     /// The Retry button's width (React's outline Button: h-7, px-3,
-    /// text-sm font-medium, a 1px border).
+    /// text-sm font-medium, the default border).
     fn caps_retry_width(&mut self) -> f64 {
-        self.measure_width_at("Retry", 14.0) + 26.0
+        self.measure_width_at("Retry", 14.0) + 24.0 + 2.0 * CAPS_BORDER_WIDTH
     }
 
     /// The auth button on a row needing sign-in (React's px-1 text-sm
@@ -52435,23 +52437,27 @@ impl AppInteractions {
         let bottom = room_below >= CAPS_MENU_MIN_HEIGHT_BELOW || room_below >= room_above;
         let room = if bottom { room_below } else { room_above };
         let max_h = CAPS_MENU_MAX_HEIGHT.min(room.max(0.0));
-        let box_h = (search_h + content_h + footer_h + 2.0).min(max_h);
+        let box_h = (search_h + content_h + footer_h + 2.0 * CAPS_BORDER_WIDTH).min(max_h);
         let box_y = if bottom {
             trigger_bottom + CAPS_MENU_SIDE_OFFSET
         } else {
             ty - CAPS_MENU_SIDE_OFFSET - box_h
         };
         let box_rect = (tx, box_y, CAPS_MENU_WIDTH, box_h);
-        let (ix, iy, iw) = (tx + 1.0, box_y + 1.0, CAPS_MENU_WIDTH - 2.0);
+        let (ix, iy, iw) = (
+            tx + CAPS_BORDER_WIDTH,
+            box_y + CAPS_BORDER_WIDTH,
+            CAPS_MENU_WIDTH - 2.0 * CAPS_BORDER_WIDTH,
+        );
         let search = show_mcps.then_some((ix, iy, iw, CAPS_ROW_HEIGHT));
         let list_top = iy + search_h;
-        let list_bottom = box_y + box_h - 1.0 - footer_h;
+        let list_bottom = box_y + box_h - CAPS_BORDER_WIDTH - footer_h;
         let list = (ix, list_top, iw, (list_bottom - list_top).max(0.0));
         let max_scroll = (content_h - list.3).max(0.0);
         let scroll = picker.scroll.clamp(0.0, max_scroll);
         let footer = (footer_h > 0.0).then_some((
             ix + 4.0,
-            list_bottom + 1.0 + 4.0,
+            list_bottom + CAPS_BORDER_WIDTH + 4.0,
             iw - 8.0,
             CAPS_ROW_HEIGHT,
         ));
@@ -52752,7 +52758,7 @@ impl AppInteractions {
                             radius: 6.0,
                             fill_rgba: COLOR_WHITE,
                             stroke_rgba: CAPS_BORDER,
-                            stroke_width: 1.0,
+                            stroke_width: CAPS_BORDER_WIDTH,
                             stroke_align: StrokeAlign::Inside,
                             z_index: Z_OVERLAY + 6 + index as i64,
                         });
@@ -52869,15 +52875,15 @@ impl AppInteractions {
             12.0,
             COLOR_WHITE,
             CAPS_BORDER,
-            1.0,
+            CAPS_BORDER_WIDTH,
             z + 1,
         ));
         if let Some((sx, sy, sw, sh)) = layout.search {
             nodes.push(SceneNode::Rect {
                 x: sx,
-                y: sy + sh - 1.0,
+                y: sy + sh - CAPS_BORDER_WIDTH,
                 width: sw,
-                height: 1.0,
+                height: CAPS_BORDER_WIDTH,
                 color_rgba: CAPS_BORDER,
                 z_index: z + 2,
             });
@@ -52987,7 +52993,7 @@ impl AppInteractions {
                         radius: 8.0,
                         fill_rgba: COLOR_WHITE,
                         stroke_rgba: CAPS_BORDER,
-                        stroke_width: 1.0,
+                        stroke_width: CAPS_BORDER_WIDTH,
                         stroke_align: StrokeAlign::Inside,
                         z_index: z + 3,
                     });
@@ -53111,7 +53117,7 @@ impl AppInteractions {
                             8.0,
                             COLOR_WHITE,
                             CAPS_BORDER,
-                            1.0,
+                            CAPS_BORDER_WIDTH,
                             z + 3,
                         ));
                         let mut label =
@@ -53129,10 +53135,10 @@ impl AppInteractions {
         }
         if let Some((fx, fy, fw, fh)) = layout.footer {
             nodes.push(SceneNode::Rect {
-                x: bx + 1.0,
-                y: fy - 5.0,
-                width: bw - 2.0,
-                height: 1.0,
+                x: bx + CAPS_BORDER_WIDTH,
+                y: fy - 4.0 - CAPS_BORDER_WIDTH,
+                width: bw - 2.0 * CAPS_BORDER_WIDTH,
+                height: CAPS_BORDER_WIDTH,
                 color_rgba: CAPS_BORDER,
                 z_index: z + 2,
             });
