@@ -4493,3 +4493,231 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl_misc_lane():
     )
 
 
+
+
+# ── 3D viewer parity (PG-05): the STL/node-mesh lane ────────────────────────
+# React mounts a 3D viewer for model files (kind file + mimeInfo.isModel + a
+# latestFileVersionId). The shell's Rust scene v0 vocabulary has no 3D tier
+# (node.rs: "3D nodes ... stay out of scene v0 by design"), so the lane
+# rasterizes the parsed mesh in the BRIDGE and binds the result as an image
+# asset — the same seam the CAD lane's embedded preview rides. Rasterizing on
+# the CPU also makes the frame identical across every D6 lane (the composed
+# document carries an image node, never a GPU-dependent mesh draw), which is
+# what the lane's bit-for-bit cross-lane agreement asserts.
+
+
+def test_data_bridge_carries_the_model_viewer_lane():
+    """The bridge drives the 3D viewer: a modelRequest observer (the cad
+    lane's seq dedup) resolves the file-info document, fetches the RAW model
+    bytes through the invoker's model source action, parses the mesh, and
+    binds the rasterized result — soft-degrading when the invoker is absent
+    (grep gate over the shipped source; behavior lives in the executed
+    parser/rasterizer gates below and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"const modelRequest = state\.modelRequest;[\s\S]{0,900}?fetchModelDrawing\(",
+        bridge,
+    ), "the modelRequest observer drives the model fetch"
+    assert re.search(
+        r"`\$\{modelRequest\.fileId\}:\$\{modelRequest\.seq\}`", bridge
+    ), "the dedup keys on fileId:seq (a re-tap after a close retriggers)"
+    assert "export async function fetchModelDrawing" in bridge, (
+        "the model lane is exported"
+    )
+    assert re.search(
+        r"fetchModelDrawing[\s\S]{0,3000}?/api/file-info\?fileId=", bridge
+    ), "the lane resolves the document through the same file-info lane"
+    assert "getModelSourceUrl" in bridge, "the source dials the invoker"
+    assert "apply_model_info" in bridge, "the document feeds the wasm state"
+    assert "apply_model_source" in bridge, "the load states feed the wasm state"
+    assert "bind_model_preview" in bridge, "the raster binds into the pane"
+    assert re.search(r'credentials:\s*"omit"', bridge), (
+        "the presigned url's fetch omits credentials (the url's own signature "
+        "authenticates)"
+    )
+    assert re.search(r"if\s*\(!actions\?\.getModelSourceUrl\b", bridge), (
+        "the optional-chain skip keeps the surface alive without the invoker"
+    )
+
+
+_STL_ASCII = """solid bracket
+facet normal 0 0 1
+  outer loop
+    vertex 0 0 0
+    vertex 2 0 0
+    vertex 0 2 0
+  endloop
+endfacet
+facet normal 0 0 1
+  outer loop
+    vertex 2 0 0
+    vertex 2 2 0
+    vertex 0 2 0
+  endloop
+endfacet
+endsolid bracket
+"""
+
+
+def _binary_stl(triangles, header=b"binary bracket"):
+    import struct
+
+    out = bytearray(header.ljust(80, b"\x00")[:80])
+    out += struct.pack("<I", len(triangles))
+    for a, b, c in triangles:
+        out += struct.pack("<3f", 0.0, 0.0, 1.0)
+        for vertex in (a, b, c):
+            out += struct.pack("<3f", *vertex)
+        out += struct.pack("<H", 0)
+    return bytes(out)
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_stl_mesh_parser_reads_ascii_and_binary():
+    """The bridge's STL parser EXECUTES against both encodings built in this
+    test. The sniff is byte-based (a binary STL's header may begin with
+    "solid", so the size arithmetic decides), negative/degenerate faces are
+    dropped rather than emitted as garbage, and a truncated or empty stream
+    yields null instead of a half-built mesh."""
+    binary = _binary_stl(
+        [
+            ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)),
+            ((2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0)),
+        ]
+    )
+    # A binary STL whose 80-byte header starts with "solid" — the classic
+    # sniffing trap.
+    solid_header = _binary_stl(
+        [((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))],
+        header=b"solid trap",
+    )
+    # A degenerate triangle (zero area) must not reach the triangle list.
+    degenerate = _binary_stl(
+        [
+            ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)),
+        ]
+    )
+    truncated = binary[: 84 + 20]
+    ascii_stl = _STL_ASCII.encode("ascii")
+
+    script = f"""
+import {{ parseStlMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const bytes = (arr) => Uint8Array.from(arr);
+const results = {{}};
+const ascii = parseStlMesh(bytes([{", ".join(str(b) for b in ascii_stl)}]));
+const bin = parseStlMesh(bytes([{", ".join(str(b) for b in binary)}]));
+const trap = parseStlMesh(bytes([{", ".join(str(b) for b in solid_header)}]));
+const degen = parseStlMesh(bytes([{", ".join(str(b) for b in degenerate)}]));
+const trunc = parseStlMesh(bytes([{", ".join(str(b) for b in truncated)}]));
+const empty = parseStlMesh(new Uint8Array(0));
+const summary = (m) => m === null ? null : {{
+  triangles: m.triangleCount,
+  positions: Array.from(m.positions),
+  bounds: m.bounds,
+}};
+results.ascii = summary(ascii);
+results.binary = summary(bin);
+results.solidHeaderTrap = summary(trap);
+results.degenerate = summary(degen);
+results.truncated = trunc === null;
+results.empty = empty === null;
+// The parser is pure: the same bytes twice give the same result.
+results.stable = JSON.stringify(parseStlMesh(bytes([{", ".join(str(b) for b in binary)}]))) === JSON.stringify(bin);
+console.log(JSON.stringify(results));
+"""
+    result = _run_node_module_script(script)
+    assert result["ascii"]["triangles"] == 2, "the ASCII STL carries 2 facets"
+    assert result["binary"]["triangles"] == 2, "the binary STL carries 2 triangles"
+    assert result["binary"]["bounds"] == {
+        "min": [0.0, 0.0, 0.0],
+        "max": [2.0, 2.0, 0.0],
+    }, "the bounds cover the mesh"
+    assert len(result["binary"]["positions"]) == 2 * 9, (
+        "two triangles emit 18 floats (3 vertices x 3 axes)"
+    )
+    assert result["solidHeaderTrap"]["triangles"] == 1, (
+        "a binary STL whose header begins with 'solid' reads as binary "
+        "(size arithmetic decides, not the magic prefix)"
+    )
+    assert result["degenerate"]["triangles"] == 1, (
+        "a zero-area facet is dropped, not emitted"
+    )
+    assert result["truncated"], "a truncated stream yields null"
+    assert result["empty"], "an empty stream yields null"
+    assert result["stable"], "the parser is deterministic"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_model_mesh_rasterizer_produces_a_deterministic_framed_bitmap():
+    """The mesh rasterizer EXECUTES: it frames the mesh's bounds with the
+    viewer's camera, shades it, and returns raw RGBA at the requested size.
+    Determinism is the load-bearing property — the composed frame must agree
+    bit-for-bit on every D6 lane, and the raster is the only lane-dependent
+    input, so identical input bytes MUST give identical pixels."""
+    script = f"""
+import {{ parseStlMesh, rasterizeMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const ascii = new TextEncoder().encode({json.dumps(_STL_ASCII)});
+const mesh = parseStlMesh(ascii);
+const a = rasterizeMesh(mesh, {{ width: 240, height: 180 }});
+const b = rasterizeMesh(mesh, {{ width: 240, height: 180 }});
+let nonBlack = 0;
+for (let i = 0; i < a.rgba.length; i += 4) {{
+  if (a.rgba[i] || a.rgba[i + 1] || a.rgba[i + 2] || a.rgba[i + 3]) nonBlack += 1;
+}}
+let opaque = 0;
+for (let i = 3; i < a.rgba.length; i += 4) if (a.rgba[i] > 0) opaque += 1;
+const degenerate = rasterizeMesh({{ positions: new Float32Array(0), triangleCount: 0 }}, {{ width: 240, height: 180 }});
+const tiny = rasterizeMesh(mesh, {{ width: 1, height: 1 }});
+const zero = rasterizeMesh(mesh, {{ width: 0, height: 0 }});
+console.log(JSON.stringify({{
+  width: a.width,
+  height: a.height,
+  length: a.rgba.length,
+  deterministic: a.rgba.every((v, i) => v === b.rgba[i]),
+  nonBlack,
+  opaque,
+  total: 240 * 180,
+  degenerateNull: degenerate === null,
+  tinyOk: tiny !== null && tiny.width === 1 && tiny.rgba.length === 4,
+  zeroNull: zero === null,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["width"] == 240 and result["height"] == 180
+    assert result["length"] == 240 * 180 * 4, "raw RGBA at the asked size"
+    assert result["deterministic"], (
+        "the raster is bit-for-bit deterministic (the D6 agreement's premise)"
+    )
+    assert result["nonBlack"] > 0, "the mesh actually paints pixels"
+    assert (
+        result["nonBlack"] < result["total"]
+    ), "the raster keeps the pane's background visible around the mesh"
+    assert result["opaque"] > 0, "the covered pixels are opaque"
+    assert result["degenerateNull"], "an empty mesh yields null, never a blank frame"
+    assert result["tinyOk"], "a 1x1 request is valid"
+    assert result["zeroNull"], "a zero-size request is rejected"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_model_lane_feeds_the_raster_through_the_asset_seam():
+    """The lane's bind contract: the raster arrives as raw RGBA (the runtime's
+    insert_asset seam takes RGBA bytes, not an encoded image), so the bridge
+    must hand the boot the plain pixel buffer — the boot decodes nothing and
+    binds the id the pane's image node names."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    lane = bridge[bridge.index("export async function fetchModelDrawing") :]
+    lane = lane[: lane.index("\nexport async function", 10)]
+    assert re.search(r"rasterizeMesh\(", lane), "the lane rasterizes the mesh"
+    assert re.search(r"insertRawRgbaAsset|insertRgbaAsset", lane), (
+        "the raster reaches the runtime through the RAW-RGBA asset seam"
+    )
+    assert re.search(r"bind_model_preview\(", lane), "the bound id reaches the pane"
+    # No encoded-image round trip: the raster is already pixels.
+    assert "decodeImageBytesRgba" not in lane, (
+        "the lane must not re-decode its own RGBA through the image decoder"
+    )
