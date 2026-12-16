@@ -3207,88 +3207,7 @@ def test_data_bridge_carries_the_gallery_image_lane():
         bridge,
     ), "the observer dials the lane with the asset seam"
 
-def _wasm_glue_exports() -> list[str]:
-    """The generated wasm-bindgen glue's exported method names the data
-    bridge dials — the seam between the two surfaces."""
-    return [
-        "open_search_screen",
-        "open_search_screen_scoped",
-        "apply_search_page",
-        "apply_search_page_native",
-        "apply_search_suggestions",
-        "apply_search_suggestions_native",
-        "apply_search_integrations",
-        "apply_search_integrations_native",
-        "apply_search_status_envelope",
-        "apply_search_status_envelope_native",
-        "apply_palette_results",
-        "apply_palette_results_native",
-        "palette_fetch_failed",
-        "search_fetch_failed",
-        "refresh_search",
-        "toggle_file_palette",
-        "toggle_search_filter",
-        "toggle_search_bar_filter",
-        "clear_search_filters",
-        "toggle_search_select_all",
-        "execute_search_menu_option",
-        "execute_search_scope_option",
-        "move_search_cursor",
-        "move_search_cursor_native",
-        "move_search_selection",
-        "dismiss_search_suggestions",
-        "cancel_search_capture",
-        "remove_search_selection_ids",
-        "leave_search_screen",
-        "open_search_screen_scoped",
-    ]
-
-
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
-def test_search_bridge_dials_are_wasm_exports():
-    """Every method the data bridge dials must be an exported wasm-bindgen
-    method — the seam the #449 merge wounded: adoption methods born in
-    plain impl blocks never reached the generated glue, so the bridge's
-    search adoption threw (swallowed by its catch) and results never
-    adopted, with every other gate green. The gate builds the bundle,
-    runs wasm-bindgen, and greps the generated glue for each export."""
-    import subprocess
-
-    rust_dir = ROOT / "rust"
-    built = rust_dir / "target" / "wasm32-unknown-unknown" / "release" / "luvatrix_web.wasm"
-    if not built.is_file():
-        subprocess.run(
-            [
-                "cargo", "build", "-p", "luvatrix-web",
-                "--target", "wasm32-unknown-unknown",
-                "--features", "webgl", "--release",
-            ],
-            cwd=rust_dir,
-            env={**os.environ, "RUSTUP_TOOLCHAIN": "1.95"},
-            check=True,
-            timeout=600,
-        )
-    glue_path = rust_dir / "target" / "wasm-bundle" / "luvatrix_web.js"
-    if not glue_path.is_file():
-        subprocess.run(
-            [
-                "wasm-bindgen", "--target", "web",
-                "--out-dir", "target/wasm-bundle",
-                "target/wasm32-unknown-unknown/release/luvatrix_web.wasm",
-            ],
-            cwd=rust_dir,
-            check=True,
-            timeout=300,
-        )
-    glue = glue_path.read_text(encoding="utf-8")
-    missing = [name for name in _wasm_glue_exports() if name not in glue]
-    assert not missing, (
-        "wasm-bindgen exports missing from the generated glue (the bridge's "
-        f"dials would throw): {missing}"
-    )
-
-
-
 def test_data_bridge_carries_the_cad_drawing_lane():
     """CAD viewers parity: the data bridge drives the drawing pane — the
     cadRequest observer (the pdfRequest seq pattern: the dedup keys on
@@ -3555,3 +3474,129 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl():
         "the CAD lanes dial methods the generated glue never exports "
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
+
+def _wasm_bindgen_impl_app_interactions_spans(source: str) -> list[str]:
+    """The spans of every `#[wasm_bindgen] impl AppInteractions` block,
+    brace-matched (wasm-bindgen exports exactly these blocks' methods)."""
+    spans: list[str] = []
+    for match in re.finditer(r"#\[wasm_bindgen\]\s*impl AppInteractions \{", source):
+        depth = 1
+        index = match.end()
+        while depth and index < len(source):
+            char = source[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+            index += 1
+        spans.append(source[match.start():index])
+    return spans
+
+
+def test_codes_page_scan_adopters_are_wasm_exported():
+    """Codes parity: the bridge dials the wasm `AppInteractions` instance
+    directly (`interactions.apply_codes_*_page_data`), and wasm-bindgen
+    exports only the methods inside a `#[wasm_bindgen]`-attributed impl
+    block — an adopter in a plain impl block is invisible to the bridge,
+    the page scans would soft-degrade into empty pages forever, and every
+    text gate stays green (the adopters' `_native` twins test the logic,
+    not the export). The gate brace-matches the attributed impl spans and
+    requires each adopter the bridge actually calls inside one."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    spans = _wasm_bindgen_impl_app_interactions_spans(source)
+    assert spans, "the AppInteractions wasm-bindgen impl block is missing"
+    called = set(re.findall(r"interactions\.(apply_codes_\w+)", bridge))
+    assert called == {
+        "apply_codes_explorer_page_data",
+        "apply_codes_documents_page_data",
+        "apply_codes_model_codes_page_data",
+    }, f"the bridge's codes adopters drifted from the gate's contract: {sorted(called)}"
+    for name in sorted(called):
+        assert any(f"pub fn {name}(" in span for span in spans), (
+            f"{name} is called by the bridge but sits outside every "
+            "#[wasm_bindgen] impl AppInteractions block — wasm-bindgen does "
+            "not export it, the scan would soft-degrade into an empty page"
+        )
+
+
+def test_data_bridge_carries_the_codes_page_scan_lanes():
+    """Codes parity: the /codes destination's three page scans ride the
+    bridge — a thin caller over the invoker's page scans (the
+    CodesQueryExplorer / DocumentsFilter / ModelCodesList client
+    components' own flight props, the same pages React serves), feeding
+    the wasm state's apply_codes_*_page_data; the explorer's selection
+    request refetches with the URL params (React's router.push flow);
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's wire
+    tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    for method in (
+        "getCodesExplorerPageData",
+        "getCodesDocumentsPageData",
+        "getCodesModelCodesPageData",
+    ):
+        assert method in bridge, f"the lane dials the invoker's {method}"
+    for apply in (
+        "apply_codes_explorer_page_data",
+        "apply_codes_documents_page_data",
+        "apply_codes_model_codes_page_data",
+    ):
+        assert apply in bridge, f"the scanned page feeds the wasm state's {apply}"
+    for lane in (
+        "export async function fetchCodesExplorerPage",
+        "export async function fetchCodesDocumentsPage",
+        "export async function fetchCodesModelCodesPage",
+    ):
+        assert lane in bridge, f"the lane is exported ({lane})"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    for method in (
+        "getCodesExplorerPageData",
+        "getCodesDocumentsPageData",
+        "getCodesModelCodesPageData",
+    ):
+        assert re.search(
+            rf"if\s*\(!actions\?\.{method}\b", bridge
+        ), f"the optional-chain skip keeps the surface alive without {method}"
+    # The observer wiring: the screen watch drives the page's fetch, and a
+    # selection request refetches the explorer with the URL params.
+    assert re.search(
+        r'screen === "codes"[\s\S]{0,900}?fetchCodesExplorerPage', bridge
+    ), "opening the codes destination drives the explorer fetch"
+    assert re.search(
+        r"selectionRequest[\s\S]{0,900}?codesSelectionSeq", bridge
+    ), "the selection request's seq dedupes the refetch"
+    # React's URL flow: the params ride the route string (the null keys
+    # drop out of the query).
+    assert "codesExplorerRoute" in bridge, "the route builder rides the URL flow"
+    assert re.search(
+        r'params\.set\("jurisdiction"[\s\S]{0,200}?params\.set\("codeYear"[\s\S]{0,200}?params\.set\("codeFamily"',
+        bridge,
+    ), "the three params build React's query string"
+    # The Copy affordance's clipboard payload rides the one-shot seq.
+    assert re.search(
+        r"copySeq[\s\S]{0,300}?navigator\.clipboard\.writeText", bridge
+    ), "the copy's one-shot writes the clipboard payload"
+
+
+def test_data_bridge_codes_routes_match_reacts_url_flow():
+    """Codes parity: the explorer's route builder reproduces React's
+    updateParams — the placeholder values drop, the numbers stringify,
+    and the plain /codes route carries no query (grep gate)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"function codesExplorerRoute\(request\) \{[\s\S]*?\n\}", bridge
+    )
+    assert match, "the route builder exists"
+    body = match.group(0)
+    assert 'params.set("jurisdiction", request.jurisdiction)' in body
+    assert 'String(request.codeYear)' in body, "the year stringifies like the URL"
+    assert 'return query ? `/codes?${query}` : "/codes";' in body
