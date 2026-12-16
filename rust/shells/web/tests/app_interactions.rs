@@ -27534,3 +27534,132 @@ fn the_admin_page_lanes_leave_the_at_rest_frame_untouched() {
         assert_eq!(&canonical_node(composed), &canonical_node(base));
     }
 }
+
+const ADMIN_ROW_REQUESTS: f64 = 238.0;
+
+/// The /admin/action-requests page's scanned props (the
+/// ActionRequestsManagementCard's `requests` + `isAtOrOverLimit`).
+fn admin_requests_envelope() -> String {
+    r#"{
+      "requests": [
+        {"id": "r1", "kind": "SPEND_LIMIT", "status": "PENDING", "requesterEmail": "ada@acme.co", "requesterName": "Ada Lovelace", "deciderEmail": null, "canReview": true, "reviewerLabel": "Organization admins", "amountBeforeCents": 5000, "amountAfterCents": 10000, "poolName": null, "reason": "Big bid due Friday", "createdAt": "2026-12-10T09:00:00.000Z", "decidedAt": null},
+        {"id": "r2", "kind": "ORG_ACCESS", "status": "PENDING", "requesterEmail": "bob@acme.co", "requesterName": null, "deciderEmail": null, "canReview": false, "reviewerLabel": "Owner", "amountBeforeCents": null, "amountAfterCents": null, "poolName": null, "reason": null, "createdAt": "2026-12-11T09:00:00.000Z", "decidedAt": null},
+        {"id": "r3", "kind": "POOL_TOP_UP", "status": "APPROVED", "requesterEmail": "cy@acme.co", "requesterName": "Cy Young", "deciderEmail": "admin@acme.co", "canReview": false, "reviewerLabel": "Organization admins", "amountBeforeCents": null, "amountAfterCents": 25000, "poolName": "Bridge Project", "reason": "Out of credit", "createdAt": "2026-12-01T09:00:00.000Z", "decidedAt": "2026-12-02T09:00:00.000Z"}
+      ],
+      "isAtOrOverLimit": true
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_requests_page_paints_the_scanned_queue() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_REQUESTS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_TABLE_CARD), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_action_requests_data_native(&admin_requests_envelope())
+        .expect("the requests page adopts");
+    assert_eq!(adopted, 3);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_TABLE_CARD), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Requests",
+        // The seat banner (at the limit with a pending access request).
+        "Your organization has reached its member limit",
+        // The tabs and the approve-all action (one reviewable request).
+        "Pending (2)",
+        "History",
+        "Approve all (1)",
+        // The pending table.
+        "Requester",
+        "Type",
+        "Details",
+        "Reason",
+        "Requested",
+        "Actions",
+        "Ada Lovelace",
+        "ada@acme.co",
+        "Spend increase",
+        "$50.00 → $100.00",
+        "Big bid due Friday",
+        "Dec 10, 2026",
+        "Approve",
+        "Deny",
+        "bob@acme.co",
+        "Access request",
+        "Owner",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the requests page carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Cy Young"),
+        "decided requests stay on the History tab"
+    );
+    // The History tab (React's local tab state): the decided rows with the
+    // reviewer column and the status badge.
+    let history = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "History")
+        .expect("the History trigger paints")
+        .clone();
+    let action = d
+        .tap(
+            history["x"].as_f64().unwrap() + 8.0,
+            history["y"].as_f64().unwrap() + 8.0,
+        )
+        .last_action();
+    assert_eq!(action, "admin-requests-tab:history");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Reviewed by",
+        "Status",
+        "Cy Young",
+        "Pool top-up",
+        "$250.00",
+        "Bridge Project",
+        "Out of credit",
+        "admin@acme.co",
+        "Approved",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the history tab carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Approve all (1)"),
+        "the approve-all action rides the pending tab only"
+    );
+}
+
+#[test]
+fn the_admin_requests_page_paints_the_empty_states_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_REQUESTS);
+    d.apply_admin_action_requests_data_native(r#"{"requests": [], "isAtOrOverLimit": false}"#)
+        .expect("an empty queue adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Pending (0)"));
+    assert!(texts.iter().any(|t| t == "No pending requests"), "{texts:?}");
+    assert!(texts.iter().any(|t| {
+        t == "Requests from members of your organization that require administrator approval appear here, such as a request to raise a spend limit or to regain access."
+    }));
+    assert!(!texts.iter().any(|t| t == "Your organization has reached its member limit"));
+    for malformed in ["{}", r#"{"requests": {}}"#, "null", r#"{"requests": [1, 2"#] {
+        assert!(
+            d.apply_admin_action_requests_data_native(malformed).is_err(),
+            "{malformed} is rejected"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No pending requests"), "the empty queue stays");
+}
