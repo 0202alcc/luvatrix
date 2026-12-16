@@ -27663,3 +27663,144 @@ fn the_admin_requests_page_paints_the_empty_states_and_rejects_malformed() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No pending requests"), "the empty queue stays");
 }
+
+const ADMIN_ROW_BUDGETS: f64 = 716.0;
+
+/// The /admin/budgets page's scanned props (BudgetPoolsPanel's `overview`,
+/// BudgetTopUpRequestsPanel's `requests`, ProjectBudgetsPanel's
+/// `activityByPool`), project budget management on.
+fn admin_budgets_envelope() -> String {
+    r#"{
+      "overview": {
+        "enabled": true,
+        "globalAllocationExhausted": false,
+        "orgPool": {"id": "pool-org", "name": "Acme", "projectId": null, "projectNumber": null, "parentId": null, "overagePolicy": "HARD_STOP", "grantedCents": 450000, "spentCents": 200000, "remainingCents": 450000, "subAllocatedCents": 300000},
+        "projectPools": [
+          {"id": "pool-1", "name": "Bridge Project", "projectId": "proj-1", "projectNumber": "BP-001", "parentId": "pool-org", "overagePolicy": "FALLBACK_TO_PARENT", "grantedCents": 200000, "spentCents": 50000, "remainingCents": 150000, "subAllocatedCents": 0}
+        ],
+        "pools": [{"id": "pool-org"}, {"id": "pool-1"}],
+        "unpooledProjects": [{"id": "proj-2", "name": "Tower Retrofit", "projectNumber": null}],
+        "totalGrantedCents": 1000000,
+        "totalSpentCents": 250000,
+        "totalRemainingCents": 750000
+      },
+      "topUpRequests": [
+        {"id": "t1", "poolName": "Bridge Project", "requestedByEmail": "ada@acme.co", "amountCents": 50000, "note": null}
+      ],
+      "activityByPool": {}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_budgets_page_paints_the_scanned_pools() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_BUDGETS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_BAND), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_budgets_data_native(&admin_budgets_envelope())
+        .expect("the budgets page adopts");
+    assert_eq!(adopted, 2, "the adopt reports the project rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_MEMBERS_BAND), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "AI usage budgets",
+        // The company pool header + the two metric cards (enabled).
+        "Company pool",
+        "Your organization-wide AI allocation, synchronized from billing. Funding a project moves credit into that project's pool.",
+        "View map",
+        "Organization-wide budget",
+        "$2,500.00",
+        "/ $10,000.00",
+        "$7,500.00 remaining",
+        "Allocated to projects",
+        "$3,000.00",
+        "$4,500.00 left in the company pool to fund projects",
+        // The pending top-ups panel.
+        "Pending pool top-up requests",
+        "Members asked to move more company budget into an empty project pool. Transferring funds lets them keep working.",
+        "Pool",
+        "Requested by",
+        "Amount",
+        "Note",
+        "ada@acme.co",
+        "$500.00",
+        "Transfer",
+        "Deny",
+        // The project pools table.
+        "Project pools",
+        "Turn off",
+        "Export CSV",
+        "Search projects",
+        "Project",
+        "Granted",
+        "Spent",
+        "Remaining",
+        "Overage",
+        "Bridge Project",
+        "BP-001",
+        "$2,000.00",
+        "$1,500.00",
+        "Company leftover",
+        "Tower Retrofit",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the budgets page carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_budgets_page_paints_the_disabled_and_empty_variants() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_BUDGETS);
+    // Project budget management off: the summary tiles, no top-up panel
+    // (React gates it on enabled), and the enable card.
+    let disabled = admin_budgets_envelope().replace(r#""enabled": true"#, r#""enabled": false"#);
+    d.apply_admin_budgets_data_native(&disabled)
+        .expect("the disabled overview adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Your organization-wide AI allocation, synchronized from billing.",
+        "Granted",
+        "$10,000.00",
+        "Spent",
+        "$2,500.00",
+        "Remaining",
+        "$7,500.00",
+        "Project Pools",
+        "Fund each project from the company pool and choose whether leftover company budget can cover overage. Member spend limits live on the project members page.",
+        "Until this is on, all AI spend draws from the company pool.",
+        "Enable project budget management",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the disabled variant carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(!texts.iter().any(|t| t == "Pending pool top-up requests"));
+    assert!(!texts.iter().any(|t| t == "Organization-wide budget"));
+    // Enabled with no projects: React's centered empty copy.
+    let empty = r#"{"overview": {"enabled": true, "orgPool": null, "projectPools": [], "pools": [], "unpooledProjects": [], "totalGrantedCents": 0, "totalSpentCents": 0, "totalRemainingCents": 0}, "topUpRequests": [], "activityByPool": {}}"#;
+    d.apply_admin_budgets_data_native(empty)
+        .expect("the empty overview adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects yet"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Create a project to allocate budget from the company pool."));
+    assert!(!texts.iter().any(|t| t == "View map"), "no pools, no map");
+    for malformed in ["{}", r#"{"overview": []}"#, r#"{"overview": {"projectPools": []}}"#] {
+        assert!(
+            d.apply_admin_budgets_data_native(malformed).is_err(),
+            "{malformed} is rejected"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects yet"), "the empty overview stays");
+}

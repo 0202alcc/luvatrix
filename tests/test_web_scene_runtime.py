@@ -2285,6 +2285,7 @@ ADMIN_DATA_LANES = [
         "getAdminActionRequestsPageData",
         "apply_admin_action_requests_data",
     ),
+    ("budgets", "fetchAdminBudgetsData", "getAdminBudgetsPageData", "apply_admin_budgets_data"),
 ]
 
 
