@@ -18322,6 +18322,783 @@ fn the_projects_open_leaves_the_other_destinations() {
     );
 }
 
+// ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────────
+// React is the spec (dev-alec): the sidebar callout, the /onboarding hub
+// (AppProjectHeader + the LearnBasics card / the UpNext card + the task
+// list / the done card), and the server actions' semantics. The hub's
+// content column is the Figma frame's verified geometry (frame 1801:23501,
+// worker-carried measurement): x 413..1763 — 1350 wide centered in the
+// 1664 main column; task rows 1350x70, pitch 78; the callout instance
+// 240x110. React's shipped structure wins where the June frame predates
+// it (the task list is hidden on step 1; the UpNext/LearnBasics split).
+
+fn getting_started_envelope(completed: &[&str], current: Option<&str>) -> String {
+    let tasks: Vec<String> = completed.iter().map(|id| format!("\"{id}\"")).collect();
+    let current_json = match current {
+        Some(id) => format!("\"{id}\""),
+        None => "null".to_string(),
+    };
+    format!(
+        r#"{{"enabled": true,
+         "progress": {{"completedTasks": [{}], "currentTaskId": {},
+                      "startedAt": "2026-12-01T10:00:00.000Z", "resetCount": 0}},
+         "completedCount": {}, "totalTasks": 7, "isComplete": {}}}"#,
+        tasks.join(", "),
+        current_json,
+        completed.len(),
+        completed.len() == 7,
+    )
+}
+
+fn adopt_settings(ix: &mut AppInteractions, json: &str) {
+    ix.apply_getting_started_settings_native(json)
+        .expect("the settings envelope adopts");
+}
+
+fn onboarding(ix: &mut AppInteractions) -> Value {
+    state(ix)["onboarding"].clone()
+}
+
+fn open_hub(ix: &mut AppInteractions) {
+    assert!(ix.open_onboarding_screen(), "the onboarding hub opens");
+}
+
+fn hub_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    // The progress rows' pitch (the Figma-measured 78) from the list's
+    // top; the row's own 70 height leaves the 8 gap the pitch carries.
+    (900.0, 394.0 + index as f64 * 78.0 + 35.0)
+}
+
+#[test]
+fn getting_started_settings_adopt_and_derive_reacts_progress() {
+    // React's buildGettingStartedSettings: completedCount from the
+    // progress, isComplete from completedAt, nextTask = the first
+    // registry task the completed list does not include.
+    let mut d = desktop();
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    let s = onboarding(&mut d);
+    assert_eq!(s["settings"]["completedCount"], 0);
+    assert_eq!(s["settings"]["totalTasks"], 7);
+    assert_eq!(s["settings"]["isComplete"], Value::Bool(false));
+    assert_eq!(s["nextTask"]["id"], "learn-basics");
+    assert_eq!(s["percent"], 0);
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    let s = onboarding(&mut d);
+    assert_eq!(s["settings"]["completedCount"], 3);
+    assert_eq!(s["nextTask"]["id"], "try-assistant");
+    assert_eq!(
+        s["percent"], 43,
+        "the percent is React's rounded completedCount/7"
+    );
+}
+
+#[test]
+fn the_sidebar_callout_paints_reacts_get_started_card() {
+    // React's OnboardingSidebarCallout: the separator, then the card —
+    // "Get started" + n/7, the progress bar, "Next: {title}" and the
+    // task's description.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Get started"),
+        "the callout's header label paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "0/7"),
+        "the completed count paints React's n/7 form: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Next: Learn the basics"),
+        "the next task's title paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("What Nomic does that a generic AI tool")),
+        "the next task's description paints: {texts:?}"
+    );
+    // The painted card is the Figma instance's 240x110 at the sidebar's
+    // footer, above the profile row.
+    let callout = onboarding(&mut d)["callout"].clone();
+    assert_eq!(callout["x"], 8.0);
+    assert_eq!(callout["y"], 910.0);
+    assert_eq!(callout["w"], 240.0);
+    assert_eq!(callout["h"], 110.0);
+    let progress_bars = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"].as_f64() == Some(24.0)
+                && n["y"].as_f64() == Some(950.0)
+                && n["width"].as_f64() == Some(208.0)
+        })
+        .count();
+    assert!(
+        progress_bars >= 1,
+        "the progress bar's track paints: {nodes:?}"
+    );
+}
+
+#[test]
+fn the_callout_follows_the_adopted_progress() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "3/7"),
+        "the adopted count paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Next: Try Assistant"),
+        "the next task's title follows the adoption: {texts:?}"
+    );
+    // The bar's fill paints at the adopted percent (the 0% fill paints
+    // nothing — React's Progress renders an empty track).
+    let fills = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"].as_f64() == Some(24.0)
+                && n["y"].as_f64() == Some(950.0)
+                && n["width"]
+                    .as_f64()
+                    .is_some_and(|width| width > 0.0 && width < 208.0)
+        })
+        .count();
+    assert_eq!(
+        fills, 1,
+        "the 3/7 fill paints at its percent width: {nodes:?}"
+    );
+}
+
+#[test]
+fn the_callout_yields_when_disabled_complete_or_pref_off() {
+    // React's render conditions: the callout mounts only while the guide
+    // is enabled AND incomplete AND the sidebar pref shows it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        r#"{"enabled": false, "progress": null, "completedCount": 0,
+            "totalTasks": 7, "isComplete": false}"#,
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Get started"),
+        "a disabled guide paints no callout"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    d.set_onboarding_sidebar_pref(false);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Get started"),
+        "the pref's off state paints no callout (React's localStorage lane)"
+    );
+    assert_eq!(
+        onboarding(&mut d)["callout"],
+        Value::Null,
+        "the unpainted callout publishes no rect"
+    );
+    d.set_onboarding_sidebar_pref(true);
+    assert!(
+        onboarding(&mut d)["callout"] != Value::Null,
+        "the pref's on state brings the callout back"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+                "drawing-review",
+                "edit-workflow",
+                "get-help",
+            ],
+            None,
+        ),
+    );
+    assert_eq!(
+        onboarding(&mut d)["settings"]["isComplete"],
+        Value::Bool(true)
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Get started"),
+        "a complete guide paints no callout (React's !isComplete gate)"
+    );
+}
+
+#[test]
+fn the_callout_tap_opens_the_onboarding_hub() {
+    // React's callout is a Link to /onboarding.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    d.tap(128.0, 965.0);
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+}
+
+#[test]
+fn the_hub_paints_reacts_learn_basics_page() {
+    // React's step-1 view: the AppProjectHeader band, the h1 "Start
+    // here" and its sub, then the LearnBasics card — the sticky header
+    // (badge, title, description, the Continue/Docs row), the intro, the
+    // "What you can do" gallery (the five titled cards), and the "How it
+    // fits your team" pair. The welcome headline and the composer card
+    // yield (React's page has neither).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Onboarding",
+        "Start here",
+        "Read a quick overview, then press Continue to begin the guided setup.",
+        "Step 1 of 7",
+        "Learn the basics",
+        "Skim the examples below, then press Continue to start the guided setup.",
+        "Next up: Explore your files",
+        "Continue",
+        "Docs",
+        "What you can do",
+        "Drawing reviews",
+        "Specs and drawings together",
+        "Code compliance",
+        "Proposals, tenders, and contracts",
+        "Submittals, RFIs, and project coordination",
+        "How it fits your team",
+        "Connected to where your files live",
+        "Get work done, then automate it",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the hub's step-1 view paints {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Your progress"),
+        "the task list stays hidden on step 1 (React's step-1 rule)"
+    );
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline yields to the hub"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card yields to the hub"
+    );
+    // The gallery's five image slots paint under the stable asset ids
+    // (the bridge registers the /onboarding PNGs; unloaded drops, never
+    // fatal — the loaded-asset rule).
+    let images = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "image"
+                && n["image_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("onboarding-"))
+        })
+        .count();
+    assert_eq!(
+        images, 5,
+        "the five gallery cards' image slots paint: {nodes:?}"
+    );
+}
+
+#[test]
+fn the_hub_continues_past_learn_basics_with_the_server_semantics() {
+    // React's Continue: completeOnboardingTask({taskId}) — the local
+    // apply mirrors the server's own semantics (the dedupe, the current
+    // task, completedAt at 7/7) and the one-shot observable carries the
+    // taskId for the bridge's real action call; the refetch adopts the
+    // server truth and the hub re-renders into the progress view.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    assert!(
+        d.complete_onboarding_task("learn-basics"),
+        "the learn-basics Continue commits"
+    );
+    let s = onboarding(&mut d);
+    assert_eq!(s["settings"]["completedCount"], 1);
+    assert_eq!(s["settings"]["currentTaskId"], "learn-basics");
+    assert_eq!(s["taskCommitted"], "learn-basics");
+    assert_eq!(s["nextTask"]["id"], "explore-files");
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("learn-basics")),
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for expected in [
+        "What should you do next",
+        "Follow these steps to get the most out of Nomic. Press Continue on the step below when you're ready.",
+        "Step 2 of 7",
+        "Explore your files",
+        "Your progress",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the hub's progress view paints {expected:?}: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Start here"),
+        "the step-1 headline yields once the step completes"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drawing reviews"),
+        "the learn-basics gallery yields once the step completes"
+    );
+    // The learn-basics Continue is idempotent (the server dedupes): a
+    // second commit leaves the count at 1.
+    assert!(d.complete_onboarding_task("learn-basics"));
+    assert_eq!(onboarding(&mut d)["settings"]["completedCount"], 1);
+}
+
+#[test]
+fn the_progress_rows_start_tasks_and_land_their_destinations() {
+    // React's row click: setCurrentOnboardingTask then the task route's
+    // navigation — the shell lands the destination screen (the tour
+    // machinery itself is the documented scope line).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("explore-files")),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 1);
+    d.tap(x, y);
+    let s = onboarding(&mut d);
+    assert_eq!(s["taskStarted"], "explore-files");
+    assert_eq!(s["settings"]["currentTaskId"], "explore-files");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the files task lands the drive area"
+    );
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("try-assistant")),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 3);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the assistant tasks land the chat surface"
+    );
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+            ],
+            Some("drawing-review"),
+        ),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 4);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "workflows",
+        "the workflow tasks land the workflows surface"
+    );
+
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics"], Some("get-help")),
+    );
+    open_hub(&mut d);
+    let (x, y) = hub_row_point(&d, 6);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the get-help task lives on the hub itself"
+    );
+}
+
+#[test]
+fn a_completed_row_is_marked_and_inert() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    open_hub(&mut d);
+    let rows = onboarding(&mut d)["rows"].as_array().cloned().unwrap();
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows[0]["complete"], Value::Bool(true));
+    assert_eq!(rows[1]["complete"], Value::Bool(true));
+    assert_eq!(rows[2]["complete"], Value::Bool(true));
+    assert_eq!(rows[2]["current"], Value::Bool(false));
+    assert_eq!(rows[3]["current"], Value::Bool(true));
+    assert_eq!(rows[6]["complete"], Value::Bool(false));
+
+    let (x, y) = hub_row_point(&d, 0);
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        before,
+        "a completed row's tap is inert (React's disabled button)"
+    );
+}
+
+#[test]
+fn the_done_card_replaces_the_page_when_everything_completes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+                "drawing-review",
+                "edit-workflow",
+                "get-help",
+            ],
+            None,
+        ),
+    );
+    open_hub(&mut d);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for expected in ["All done", "You're all set", "Go to Assistant"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the done card paints {expected:?}: {texts:?}"
+        );
+    }
+    let rows = onboarding(&mut d)["rows"].as_array().cloned().unwrap();
+    assert!(
+        rows.iter().all(|row| row["complete"] == Value::Bool(true)),
+        "the full list paints inert in the done view"
+    );
+}
+
+#[test]
+fn the_disabled_adopt_closes_the_hub_like_reacts_redirect() {
+    // React's /onboarding redirects to /settings/onboarding when the
+    // guide is disabled; the shell's mirror is closing the screen on the
+    // disabled adopt.
+    let mut d = desktop();
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    adopt_settings(
+        &mut d,
+        r#"{"enabled": false, "progress": null, "completedCount": 0,
+            "totalTasks": 7, "isComplete": false}"#,
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the disabled adopt closes the hub (React's redirect)"
+    );
+}
+
+#[test]
+fn the_hub_is_destinations_exclusive_with_the_other_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    d.open_search_screen("deck".to_string());
+    assert_eq!(
+        state(&mut d)["screen"],
+        "search",
+        "entering the results page leaves the hub"
+    );
+
+    open_hub(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "tags",
+        "entering the tags area leaves the hub"
+    );
+
+    open_hub(&mut d);
+    tap(&mut d, "new-session");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "a new session returns to the chat surface"
+    );
+
+    // And the hub's open leaves the older screens the same way.
+    d.open_search_screen("deck".to_string());
+    open_hub(&mut d);
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+    assert_eq!(
+        onboarding(&mut d)["settings"]["enabled"],
+        Value::Bool(true),
+        "the adopted settings survive the exclusive swap"
+    );
+}
+
+#[test]
+fn the_hub_is_destinations_exclusive_against_the_ladder_surfaces() {
+    // The merge round's union put the hub beside the ladder's later
+    // destinations (Admin, Settings, Developer, Codes, Parse, Workflows).
+    // The destinations-exclusive rule is both ways across every one of
+    // those seams: the hub's open navigates away from them, and entering
+    // each of them navigates away from the hub. The `screen` chain
+    // resolves the hub slot last, so a hub left open under an earlier
+    // surface is invisible until that surface leaves — and then it
+    // resurfaces as a phantom /onboarding. The published
+    // `onboarding.screen` boolean, not the chain alone, is the proof.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+
+    // Admin -> hub: the hub's open navigates away from /admin.
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], "admin");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the admin surface"
+    );
+    assert_eq!(
+        state(&mut d)["admin"]["nav"],
+        Value::Null,
+        "the admin surface's own state clears with the navigation"
+    );
+
+    // hub -> Admin: entering admin leaves the hub.
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], "admin");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering admin leaves the hub"
+    );
+
+    // Settings -> hub, and hub -> Settings (the profile strip's entry).
+    open_settings(&mut d);
+    assert_eq!(state(&mut d)["screen"], "settings");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the settings area"
+    );
+    open_settings(&mut d);
+    assert_eq!(state(&mut d)["screen"], "settings");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering settings leaves the hub"
+    );
+
+    // Developer -> hub, and hub -> Developer.
+    tap_menu_option(&mut d, "home-pill", "Developer");
+    assert_eq!(state(&mut d)["screen"], "dev");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the developer surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Developer");
+    assert_eq!(state(&mut d)["screen"], "dev");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering dev leaves the hub"
+    );
+
+    // Codes -> hub, and hub -> Codes.
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the codes destination"
+    );
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering codes leaves the hub"
+    );
+
+    // Parse -> hub, and hub -> Parse.
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(state(&mut d)["screen"], "parse");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the parse playground"
+    );
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(state(&mut d)["screen"], "parse");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering parse leaves the hub"
+    );
+
+    // Workflows -> hub, and hub -> Workflows.
+    tap_menu_option(&mut d, "home-pill", "Workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    open_hub(&mut d);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "onboarding",
+        "the hub's open leaves the workflows surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    assert_eq!(
+        onboarding(&mut d)["screen"],
+        Value::Bool(false),
+        "entering workflows leaves the hub"
+    );
+}
+
+#[test]
+fn the_hub_is_state_only_on_mobile() {
+    let mut d = mobile();
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    assert!(d.open_onboarding_screen());
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+    let nodes = composed(&mut d, &representative_mobile_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Start here"),
+        "the hub paints no chrome on the mobile band (every area's precedent)"
+    );
+}
+
+#[test]
+fn the_hub_survives_a_callout_reentry_with_a_fresh_view() {
+    // React's navigation remounts the page fresh; the shell's re-open
+    // keeps the adopted settings but resets the transient paint state.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    assert!(!d.open_onboarding_screen(), "the open hub stays open");
+    assert_eq!(state(&mut d)["screen"], "onboarding");
+}
+
+/// The proof driver (the settings/admin lanes' recipe, env-gated so CI
+/// stays a no-op): the onboarding surfaces' own data-bearing states
+/// compose into their scene JSON under ONBOARDING_PROOF_DIR — the PR's
+/// side-by-sides' render half. Four scenes: the sidebar callout at rest
+/// (mid-progress, the hub closed — every dashboard page's sidebar), the
+/// hub's step-1 LearnBasics card, the mid-progress UpNext card + the
+/// task list, and the all-complete done card. The base is the mapped
+/// desktop golden (the compiled frame's own sidebar chrome — the
+/// Pinned/Past-sessions rows and the profile strip the callout sits
+/// above), the same base the onboarding paint tests compose against.
+#[test]
+fn dump_onboarding_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("ONBOARDING_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let write_scene = |ix: &mut AppInteractions, name: &str| {
+        let composed = ix.compose(mapped_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The callout at rest: three of seven done, the guide enabled, the
+    // hub closed — the state every dashboard page's sidebar carries.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-callout");
+    // The hub step 1: nothing completed — the LearnBasics card owns the
+    // column and React hides the task list.
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    write_scene(&mut d, "onboarding-hub-step1");
+    // The mid-progress hub: the UpNext card ("Step 4 of 7") + the list.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-hub-progress");
+    // The done hub: all seven complete — the done card + the full list.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+                "drawing-review",
+                "edit-workflow",
+                "get-help",
+            ],
+            Some("get-help"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-hub-done");
+}
+
 // ── PDF viewer second pass: the thumbnails rail ─────────────────────────────
 // React's viewer: a header-start ThumbnailsToggle shows/hides WebViewer's
 // thumbnails sidebar (ApryseThumbnailsResizer drags its width); a
