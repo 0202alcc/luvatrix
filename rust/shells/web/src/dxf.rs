@@ -38,6 +38,14 @@ const DXF_MAX_INSERT_DEPTH: usize = 4;
 /// A flattened arc's segment budget (per arc, angular step ~11.25°).
 const DXF_MAX_ARC_SEGMENTS: usize = 32;
 const DXF_MIN_ARC_SEGMENTS: usize = 2;
+/// One stroke's segment budget. The element budget bounds how many
+/// ELEMENTS a sheet carries, but a single polyline is ONE element however
+/// many vertices it holds — and the paint emits one chained rect per
+/// segment. A crafted 20k-vertex polyline would otherwise buy ~20k scene
+/// nodes for the price of one budget unit, on both the renderer's and the
+/// markup layer's every-frame walk. Capped at 4096 segments (4097
+/// points), the same order as the element budget.
+const DXF_MAX_SEGMENTS_PER_STROKE: usize = 4096;
 /// An empty or degenerate sheet's fallback extent (drawing units) — the
 /// empty drawing still paints as a real, empty sheet.
 const DXF_EMPTY_EXTENT: f64 = 100.0;
@@ -152,6 +160,10 @@ struct SheetBuilder {
     circles: Vec<DxfCircle>,
     texts: Vec<DxfText>,
     budget: usize,
+    /// Whether anything was dropped (a spent element budget or a capped
+    /// stroke). The sheet reports it so the paint's reader knows the
+    /// drawing landed partially rather than in full.
+    truncated: bool,
 }
 
 impl SheetBuilder {
@@ -162,14 +174,41 @@ impl SheetBuilder {
             circles: Vec::new(),
             texts: Vec::new(),
             budget: DXF_MAX_ELEMENTS_PER_SHEET,
+            truncated: false,
         }
     }
 
-    fn push_stroke(&mut self, mut points: Vec<(f64, f64)>, closed: bool, color: (u8, u8, u8)) {
+    /// Whether the element budget is spent — the expansion's early exit
+    /// (there is nothing left to paint, so there is nothing left to
+    /// parse).
+    fn spent(&self) -> bool {
+        self.budget == 0
+    }
+
+    fn push_stroke(
+        &mut self,
+        mut points: Vec<(f64, f64)>,
+        mut closed: bool,
+        color: (u8, u8, u8),
+    ) {
         // A stroke needs at least two distinct points to draw.
         points.retain(|point| point.0.is_finite() && point.1.is_finite());
         if points.len() < 2 || self.budget == 0 {
+            if self.budget == 0 && points.len() >= 2 {
+                self.truncated = true;
+            }
             return;
+        }
+        // One entity's emission is bounded (the per-stroke segment cap):
+        // a 20k-vertex polyline must not buy 20k scene nodes for the
+        // price of one budget unit.
+        if points.len() > DXF_MAX_SEGMENTS_PER_STROKE + 1 {
+            points.truncate(DXF_MAX_SEGMENTS_PER_STROKE + 1);
+            // A capped path is an open path: closing it would draw a
+            // chord back to the origin from where the cap landed — an
+            // edge the drawing does not have.
+            closed = false;
+            self.truncated = true;
         }
         self.budget -= 1;
         self.strokes.push(DxfStroke {
@@ -180,7 +219,11 @@ impl SheetBuilder {
     }
 
     fn push_circle(&mut self, cx: f64, cy: f64, r: f64, color: (u8, u8, u8)) {
-        if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || r <= 0.0 || self.budget == 0 {
+        if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || r <= 0.0 {
+            return;
+        }
+        if self.budget == 0 {
+            self.truncated = true;
             return;
         }
         self.budget -= 1;
@@ -194,6 +237,7 @@ impl SheetBuilder {
             && text.y.is_finite()
         {
             if self.budget == 0 {
+                self.truncated = true;
                 return;
             }
             self.budget -= 1;
@@ -202,40 +246,20 @@ impl SheetBuilder {
     }
 
     fn finish(self) -> DxfSheet {
-        let mut min = (f64::INFINITY, f64::INFINITY);
-        let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let mut span = |x: f64, y: f64| {
-            if x.is_finite() && y.is_finite() {
-                min.0 = min.0.min(x);
-                min.1 = min.1.min(y);
-                max.0 = max.0.max(x);
-                max.1 = max.1.max(y);
-            }
-        };
-        for stroke in &self.strokes {
-            for (x, y) in &stroke.points {
-                span(*x, *y);
-            }
-        }
-        for circle in &self.circles {
-            span(circle.cx - circle.r, circle.cy - circle.r);
-            span(circle.cx + circle.r, circle.cy + circle.r);
-        }
-        for text in &self.texts {
-            span(text.x, text.y);
-        }
-        let empty = min.0 > max.0 || min.1 > max.1;
-        let (width, height) = if empty {
-            (DXF_EMPTY_EXTENT, DXF_EMPTY_EXTENT)
-        } else {
+        let bounds = self.bounds();
+        let (width, height) = match bounds {
             // A degenerate axis (a flat drawing) still gets a drawable
             // extent so the card's aspect never divides by zero.
-            ((max.0 - min.0).max(1.0), (max.1 - min.1).max(1.0))
+            Some((min, max)) => ((max.0 - min.0).max(1.0), (max.1 - min.1).max(1.0)),
+            None => (DXF_EMPTY_EXTENT, DXF_EMPTY_EXTENT),
         };
         // The geometry normalizes to the sheet's own origin (the bounds'
         // minimum): the paint maps unit-space coordinates straight into
         // the card's box, whatever drawing space the file lived in.
-        let (dx, dy) = if empty { (0.0, 0.0) } else { (min.0, min.1) };
+        let (dx, dy) = match bounds {
+            Some((min, _)) => (min.0, min.1),
+            None => (0.0, 0.0),
+        };
         let mut strokes = self.strokes;
         for stroke in &mut strokes {
             for point in &mut stroke.points {
@@ -260,7 +284,39 @@ impl SheetBuilder {
             strokes,
             circles,
             texts,
-            truncated: self.budget == 0,
+            truncated: self.truncated || self.budget == 0,
+        }
+    }
+
+    /// The sheet's geometry bounds `(min, max)` in drawing units, or
+    /// `None` when nothing finite spans it (an empty sheet).
+    fn bounds(&self) -> Option<((f64, f64), (f64, f64))> {
+        let mut min = (f64::INFINITY, f64::INFINITY);
+        let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut span = |x: f64, y: f64| {
+            if x.is_finite() && y.is_finite() {
+                min.0 = min.0.min(x);
+                min.1 = min.1.min(y);
+                max.0 = max.0.max(x);
+                max.1 = max.1.max(y);
+            }
+        };
+        for stroke in &self.strokes {
+            for (x, y) in &stroke.points {
+                span(*x, *y);
+            }
+        }
+        for circle in &self.circles {
+            span(circle.cx - circle.r, circle.cy - circle.r);
+            span(circle.cx + circle.r, circle.cy + circle.r);
+        }
+        for text in &self.texts {
+            span(text.x, text.y);
+        }
+        if min.0 > max.0 || min.1 > max.1 {
+            None
+        } else {
+            Some((min, max))
         }
     }
 }
@@ -417,57 +473,64 @@ fn strip_mtext_codes(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\\' => match chars.next() {
-                Some('P') => out.push(' '),
-                Some('~') => out.push(' '),
-                Some(escaped) if escaped != '\\' && escaped != '{' && escaped != '}' => {
-                    // The inline codes (\f, \H, \A, \C, …) drop with their
-                    // trailing `;` when one rides.
-                    let mut trailer = String::new();
-                    for follow in chars.by_ref() {
-                        trailer.push(follow);
-                        if follow == ';' {
-                            break;
-                        }
-                        if trailer.len() > 32 {
-                            break;
-                        }
-                    }
-                    if !trailer.ends_with(';') {
-                        out.push('\\');
-                        out.push(escaped);
-                        out.push_str(&trailer);
-                    }
-                }
-                Some(escaped) => {
-                    out.push('\\');
-                    out.push(escaped);
-                }
-                None => out.push('\\'),
-            },
+            '\\' => strip_mtext_escape(&mut chars, &mut out),
             '{' | '}' => {}
-            '%' => {
-                // The %%d/%%p/%%c legacy specials read as their glyphs.
-                if chars.peek() == Some(&'%') {
-                    chars.next();
-                    match chars.next() {
-                        Some('d') => out.push('°'),
-                        Some('p') => out.push('±'),
-                        Some('c') => out.push('⌀'),
-                        Some(other) => {
-                            out.push_str("%%");
-                            out.push(other);
-                        }
-                        None => out.push_str("%%"),
-                    }
-                } else {
-                    out.push('%');
-                }
-            }
+            '%' => strip_mtext_percent(&mut chars, &mut out),
             other => out.push(other),
         }
     }
     out
+}
+
+/// One backslash escape: a paragraph/space break becomes a space, the
+/// inline style codes (`\f`, `\H`, `\A`, `\C`, …) drop with their
+/// trailing `;`, and anything else keeps its backslash.
+fn strip_mtext_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    let Some(escaped) = chars.next() else {
+        out.push('\\');
+        return;
+    };
+    match escaped {
+        'P' | '~' => out.push(' '),
+        '\\' | '{' | '}' => {
+            out.push('\\');
+            out.push(escaped);
+        }
+        _ => {
+            let mut trailer = String::new();
+            for follow in chars.by_ref() {
+                trailer.push(follow);
+                if follow == ';' || trailer.len() > 32 {
+                    break;
+                }
+            }
+            if !trailer.ends_with(';') {
+                out.push('\\');
+                out.push(escaped);
+                out.push_str(&trailer);
+            }
+        }
+    }
+}
+
+/// The `%%d`/`%%p`/`%%c` legacy specials read as their glyphs; any other
+/// `%%` pair and a lone `%` stay literal.
+fn strip_mtext_percent(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
+    if chars.peek() != Some(&'%') {
+        out.push('%');
+        return;
+    }
+    chars.next();
+    match chars.next() {
+        Some('d') => out.push('°'),
+        Some('p') => out.push('±'),
+        Some('c') => out.push('⌀'),
+        Some(other) => {
+            out.push_str("%%");
+            out.push(other);
+        }
+        None => out.push_str("%%"),
+    }
 }
 
 /// The block lookup's name key (the crate's anonymous blocks aside, the
@@ -487,6 +550,15 @@ impl GeometryPass<'_> {
         block_color: Option<(u8, u8, u8)>,
     ) -> (u8, u8, u8) {
         entity_color(color, layer, &self.layers, block_color)
+    }
+
+    /// Whether the sheet the entity would land on has spent its element
+    /// budget (the insert expansion's early exit).
+    fn sheet_spent(&self, paper_space: bool) -> bool {
+        match (paper_space, self.layout.as_deref()) {
+            (true, Some(layout)) => layout.spent(),
+            _ => self.model.spent(),
+        }
     }
 
     fn push_entity(
@@ -631,39 +703,59 @@ impl GeometryPass<'_> {
                 );
             }
             EntityType::Insert(insert) => {
-                if depth >= DXF_MAX_INSERT_DEPTH {
-                    return;
-                }
-                let block_entities: Vec<Entity> = match self.blocks.get(&insert.name) {
-                    Some(entities) => entities.clone(),
-                    None => return,
-                };
-                let scale_x = if insert.x_scale_factor.is_finite() && insert.x_scale_factor != 0.0 {
-                    insert.x_scale_factor
-                } else {
-                    1.0
-                };
-                let scale_y = if insert.y_scale_factor.is_finite() && insert.y_scale_factor != 0.0 {
-                    insert.y_scale_factor
-                } else {
-                    1.0
-                };
-                // The insert transform: p' = location + R(θ)·S(scale)·p.
-                // The V1 expansion treats the block's own base point as
-                // the common (0, 0).
-                for mut block_entity in block_entities {
-                    transform_entity(
-                        &mut block_entity,
-                        scale_x,
-                        scale_y,
-                        insert.rotation,
-                        insert.location.x,
-                        insert.location.y,
-                    );
-                    self.push_entity(&block_entity, paper_space, Some(color), depth + 1);
-                }
+                self.expand_insert(insert, paper_space, color, depth);
             }
             _ => {}
+        }
+    }
+
+    /// Expand one block reference: the insert transform applied per block
+    /// entity, with the sheet's element budget as an EARLY exit — once the
+    /// budget is spent there is nothing left to paint, so the expansion
+    /// stops before it clones the remainder of the block.
+    fn expand_insert(
+        &mut self,
+        insert: &dxf::entities::Insert,
+        paper_space: bool,
+        color: (u8, u8, u8),
+        depth: usize,
+    ) {
+        if depth >= DXF_MAX_INSERT_DEPTH {
+            return;
+        }
+        if self.sheet_spent(paper_space) {
+            return;
+        }
+        let Some(block_len) = self.blocks.get(&insert.name).map(Vec::len) else {
+            return;
+        };
+        let scale = |factor: f64| {
+            if factor.is_finite() && factor != 0.0 {
+                factor
+            } else {
+                1.0
+            }
+        };
+        let (scale_x, scale_y) = (scale(insert.x_scale_factor), scale(insert.y_scale_factor));
+        // p' = location + R(θ)·S(scale)·p. The V1 expansion treats the
+        // block's own base point as the common (0, 0).
+        for index in 0..block_len {
+            if self.sheet_spent(paper_space) {
+                return;
+            }
+            let mut transformed = match self.blocks.get(&insert.name) {
+                Some(block) => block[index].clone(),
+                None => return,
+            };
+            transform_entity(
+                &mut transformed,
+                scale_x,
+                scale_y,
+                insert.rotation,
+                insert.location.x,
+                insert.location.y,
+            );
+            self.push_entity(&transformed, paper_space, Some(color), depth + 1);
         }
     }
 

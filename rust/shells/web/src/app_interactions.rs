@@ -6671,6 +6671,7 @@ impl AppInteractions {
             "taskCommitted": self.onboarding_task_committed,
         });
         let workflows_gallery_json = self.workflows_gallery_json_value();
+        let pdf_layout_json = self.pdf_layout_json();
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -7386,6 +7387,9 @@ impl AppInteractions {
                         }),
                     "scroll": pdf_scroll_value,
                     "scrollX": pdf_scroll_x_value,
+                    // The pane's published geometry (the proofs' tap
+                    // source — see pdf_layout_json).
+                    "layout": pdf_layout_json,
                     "zoom": pdf_zoom_value,
                     "currentPage": pdf_current_page_value,
                     "loaderPhase": self.pdf_loader_phase,
@@ -13550,6 +13554,40 @@ impl AppInteractions {
         })
     }
 
+    /// The open pane's published geometry — the rendered-pixels proofs'
+    /// tap source: the panel rect, the thumbnails toggle, and the
+    /// current page's sheet box. Null while the pane is closed: a closed
+    /// pane has no geometry to tap, and a stale rect is worse than none.
+    fn pdf_layout_json(&mut self) -> Value {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return Value::Null;
+        };
+        let Some(layout) = self.pdf_layout() else {
+            return Value::Null;
+        };
+        let rect =
+            |r: (f64, f64, f64, f64)| json!({"x": r.0, "y": r.1, "width": r.2, "height": r.3});
+        // One stack walk for both answers (the same source the paint
+        // uses), rather than the two that `pdf_current_page` and
+        // `pdf_page_box` would each take on their own.
+        let (cards, _, max_scroll) = self.pdf_stack(panel);
+        let sheet_box = current_page_in(&cards, panel, self.pdf_scroll, max_scroll).and_then(|page| {
+            let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, ..)| *p == page)?;
+            let (box_w, box_h) = self
+                .pdf
+                .as_ref()
+                .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
+                .map(page_box_dims)
+                .unwrap_or(DEFAULT_PAGE_BOX);
+            Some(rect(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h)))
+        });
+        json!({
+            "panel": rect(layout.panel),
+            "thumbsToggle": rect(layout.thumbs_toggle),
+            "sheetBox": sheet_box,
+        })
+    }
+
     /// The open stack's page cards in frame coordinates
     /// `(page, x, y, w, h)`, scroll-applied and in page order, plus
     /// `(stack_height, max_scroll)`. The card width is the viewport's
@@ -13615,17 +13653,7 @@ impl AppInteractions {
     fn pdf_current_page(&mut self) -> Option<u64> {
         let panel = self.pdf_panel_rect()?;
         let (cards, _, max_scroll) = self.pdf_stack(panel);
-        let at_end = max_scroll > 0.0 && (self.pdf_scroll - max_scroll).abs() <= f64::EPSILON;
-        if at_end {
-            return cards.last().map(|(page, ..)| *page);
-        }
-        let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
-        cards
-            .iter()
-            .rev()
-            .find(|(_, _, y, ..)| *y <= viewport_top)
-            .or_else(|| cards.first())
-            .map(|(page, ..)| *page)
+        current_page_in(&cards, panel, self.pdf_scroll, max_scroll)
     }
 
     /// The portable core behind `scroll_pdf` (a plain boolean): the
@@ -14223,17 +14251,8 @@ impl AppInteractions {
             .pdf
             .as_ref()
             .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page));
-        let (box_w, box_h) = match page_row {
-            Some(row) => match (row.raster.as_ref(), row.sheet) {
-                (Some(raster), _) => (raster.width, raster.height),
-                (None, Some((width, height))) => (width, height),
-                (None, None) => (612.0, 792.0),
-            },
-            None => (612.0, 792.0),
-        };
-        let scale = (cw / box_w).min(ch / box_h);
-        let (w, h) = (box_w * scale, box_h * scale);
-        Some((cx + (cw - w) / 2.0, cy + (ch - h) / 2.0, w, h))
+        let (box_w, box_h) = page_row.map(page_box_dims).unwrap_or(DEFAULT_PAGE_BOX);
+        Some(fitted_box_in_card((cx, cy, cw, ch), box_w, box_h))
     }
 
     /// The page card a frame point falls on, with its raster box.
@@ -19500,6 +19519,12 @@ impl AppInteractions {
             // the one 2D viewer); until then the card carries the
             // page's own status text.
             let (cards, _, _) = self.pdf_stack(layout.panel);
+            // The stack is computed ONCE per paint; each page reads its own
+            // card from it. Resolving each sheet's box through
+            // `pdf_page_box` inside this loop rebuilt the whole stack
+            // (clone + sort of every page) per page, so one paint became
+            // quadratic in the page count on the pan/zoom hot path.
+            let dxf_sheets = pdf.dxf.clone();
             for (page, cx, cy, cw, ch) in &cards {
                 nodes.push(rounded(
                     *cx,
@@ -19530,14 +19555,19 @@ impl AppInteractions {
                         // The sheet's geometry: the document's DXF
                         // content paints the page's own drawing (the
                         // empty-viewport wound's fix); a sheet-less
-                        // status page keeps its status text.
-                        let sheet_box = self.pdf_page_box(layout.panel, *page);
-                        let sheet = sheet_box.and_then(|box_| {
-                            pdf.dxf.as_ref().and_then(|sheets| {
-                                sheets
-                                    .get((*page - 1).min(sheets.len() as u64) as usize)
-                                    .map(|sheet| (box_, sheet))
-                            })
+                        // status page keeps its status text. The box comes
+                        // from the card already in hand — the aspect-fit
+                        // rule `pdf_page_box` applies, without re-walking
+                        // the stack.
+                        let sheet = dxf_sheets.as_ref().and_then(|sheets| {
+                            sheets
+                                .get((*page - 1).min(sheets.len() as u64) as usize)
+                                .map(|sheet| {
+                                    (
+                                        fitted_box_in_card((*cx, *cy, *cw, *ch), sheet.width, sheet.height),
+                                        sheet,
+                                    )
+                                })
                         });
                         match sheet {
                             Some((box_, sheet)) => {
@@ -28075,6 +28105,59 @@ fn dev_count_text(number: f64) -> String {
     } else {
         format!("{number}")
     }
+}
+
+/// The letter page's box, the fallback for a page that publishes neither
+/// a raster nor a sheet extent.
+const DEFAULT_PAGE_BOX: (f64, f64) = (612.0, 792.0);
+
+/// A page's own box dimensions: its raster's, else its sheet's extent,
+/// else the letter default.
+fn page_box_dims(row: &RenderedPage) -> (f64, f64) {
+    match (row.raster.as_ref(), row.sheet) {
+        (Some(raster), _) => (raster.width, raster.height),
+        (None, Some((width, height))) => (width, height),
+        (None, None) => DEFAULT_PAGE_BOX,
+    }
+}
+
+/// The page currently in view (the WebViewer getCurrentPage analog): the
+/// last card whose top sits at or above the viewport's top edge — in the
+/// stack's gaps, the page scrolled just past — except at the stack's END,
+/// where the viewport cannot scroll further and the LAST page is the one
+/// in view. Pure over an already-computed stack, so callers that hold one
+/// do not walk it again.
+fn current_page_in(
+    cards: &[(u64, f64, f64, f64, f64)],
+    panel: (f64, f64, f64, f64),
+    scroll: f64,
+    max_scroll: f64,
+) -> Option<u64> {
+    let at_end = max_scroll > 0.0 && (scroll - max_scroll).abs() <= f64::EPSILON;
+    if at_end {
+        return cards.last().map(|(page, ..)| *page);
+    }
+    let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
+    cards
+        .iter()
+        .rev()
+        .find(|(_, _, y, ..)| *y <= viewport_top)
+        .or_else(|| cards.first())
+        .map(|(page, ..)| *page)
+}
+
+/// The aspect-fit box a box of `(box_w, box_h)` occupies when centered in
+/// a card (the WebViewer's own rule). Shared by the pane's tap source and
+/// its paint so a proof taps exactly where the page was drawn.
+fn fitted_box_in_card(
+    card: (f64, f64, f64, f64),
+    box_w: f64,
+    box_h: f64,
+) -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, ch) = card;
+    let scale = (cw / box_w).min(ch / box_h);
+    let (w, h) = (box_w * scale, box_h * scale);
+    (cx + (cw - w) / 2.0, cy + (ch - h) / 2.0, w, h)
 }
 
 // The node constructors mirror the scene fields one-to-one; packing them

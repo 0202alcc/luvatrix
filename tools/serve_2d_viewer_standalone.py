@@ -45,6 +45,12 @@ ERROR_MARKER = "luvatrix-viewer-proof-error"
 # draws a markup over the sheet the Notability way, and captures the
 # canvas. The shipped viewer.html itself stays proof-free; the driver is
 # the proof's own page over the same code.
+#
+# Every tap comes from the pane's PUBLISHED geometry (the state's
+# ``pdf.layout``), never from literals: the viewer frame is 1280x800 and a
+# desktop literal would miss the pane entirely. Every capture is asserted
+# (non-blank over the pane, and distinct from its siblings) so a blank
+# pane or an unpainted markup fails the run instead of passing quietly.
 _DRIVER_PAGE = """<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><title>luvatrix 2d viewer proof</title>
@@ -60,6 +66,56 @@ _DRIVER_PAGE = """<!DOCTYPE html>
 globalThis.__luvatrixViewerBootManual = true;
 const { bootViewer } = await import("./luvatrix-viewer-main.js");
 
+const failure = (message) => {
+  throw new Error(`capture assertion failed: ${message}`);
+};
+
+// The pane's published geometry: the pane is open (a DXF adopted) and
+// publishes its panel, thumbnails toggle, and current sheet box. A
+// driver with no published geometry has nothing honest to tap.
+function paneLayout(app) {
+  const state = JSON.parse(app.interactions.ui_state_json());
+  const layout = state.pdf && state.pdf.layout;
+  if (!layout) failure("the open pane published no layout to tap");
+  return layout;
+}
+
+// The ink fraction: the share of pixels inside the rect that differ from
+// the rect's own modal colour. A blank surface is one flat colour, so a
+// real paint (the sheet card, its strokes, the pane chrome) is the only
+// way this rises.
+function inkFraction(ctx, rect) {
+  const { data } = ctx.getImageData(
+    Math.round(rect.x), Math.round(rect.y),
+    Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)),
+  );
+  const counts = new Map();
+  let total = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+    counts.set(key, (counts.get(key) || 0) + 1);
+    total += 1;
+  }
+  let modal = 0;
+  for (const count of counts.values()) modal = Math.max(modal, count);
+  return total === 0 ? 0 : (total - modal) / total;
+}
+
+// The capture fingerprint: an FNV-1a over the rect's bytes. Two
+// byte-identical captures mean the second paint changed nothing.
+function fingerprint(ctx, rect) {
+  const { data } = ctx.getImageData(
+    Math.round(rect.x), Math.round(rect.y),
+    Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)),
+  );
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < data.length; i += 1) {
+    hash ^= data[i];
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
 async function main() {
   const progress = (label) => {
     document.getElementById("{error_marker}").textContent =
@@ -72,32 +128,66 @@ async function main() {
     notice: document.getElementById("notice"),
     apiBase: "",
     autoOpenUrl: "./samples/plan.dxf",
+    // The serve stages these beside the page: without them every text
+    // node measures against an empty font library and the present fails.
+    fonts: [
+      { name: "DejaVuSans", url: "./fonts/DejaVuSans.ttf" },
+      { name: "DejaVuSans-Bold", url: "./fonts/DejaVuSans-Bold.ttf" },
+      { name: "Phosphor", url: "./fonts/Phosphor.ttf" },
+    ],
   });
   progress("document opened");
   const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  let pane = paneLayout(app);
   const shots = [];
-  const capture = async (label) => {
-    shots.push({ label, data_url: canvas.toDataURL("image/png") });
+  const capture = async (label, minInk) => {
+    const ink = inkFraction(ctx, pane.panel);
+    if (ink < minInk) {
+      failure(`${label} painted ${(ink * 100).toFixed(2)}% ink over the pane, expected at least ${(minInk * 100).toFixed(1)}% — the pane is blank`);
+    }
+    const mark = fingerprint(ctx, pane.panel);
+    for (const shot of shots) {
+      if (shot.fingerprint === mark) {
+        failure(`${label} is byte-identical to ${shot.label} over the pane — the paint changed nothing`);
+      }
+    }
+    shots.push({
+      label,
+      fingerprint: mark,
+      ink,
+      data_url: canvas.toDataURL("image/png"),
+    });
   };
   await app.presentComposed();
-  await capture("standalone-dxf-open");
+  await capture("standalone-dxf-open", 0.01);
 
-  // The Notability interaction, driven through the same wasm surface:
-  // the thumbnails rail opens, a rectangle markup draws on the sheet,
-  // and the captures show the viewer's own chrome over the drawing.
+  // The Notability interaction, driven through the same wasm surface and
+  // its own published geometry: the thumbnails rail opens, a rectangle
+  // markup draws inside the current sheet's box, and the captures show
+  // the viewer's own chrome over the drawing.
   const interactions = app.interactions;
-  interactions.tap(12 + 14, 4 + 14);
+  const toggle = pane.thumbsToggle;
+  interactions.tap(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
   await app.presentComposed();
-  await capture("standalone-dxf-thumbs");
-  interactions.tap(12 + 14, 4 + 14);
+  pane = paneLayout(app);
+  await capture("standalone-dxf-thumbs", 0.01);
+  interactions.tap(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
   await app.presentComposed();
+  pane = paneLayout(app);
+  const sheet = pane.sheetBox;
+  if (!sheet) failure("the open pane published no sheet box to draw in");
   interactions.pdf_tool("rectangle");
-  interactions.pdf_markup_begin(600, 150);
-  interactions.pdf_markup_extend(860, 360);
+  interactions.pdf_markup_begin(sheet.x + sheet.width * 0.2, sheet.y + sheet.height * 0.2);
+  interactions.pdf_markup_extend(sheet.x + sheet.width * 0.7, sheet.y + sheet.height * 0.6);
   interactions.pdf_markup_end();
   await app.presentComposed();
-  await capture("standalone-dxf-markup");
-  return { status: "ok", shots };
+  await capture("standalone-dxf-markup", 0.01);
+  const markups = JSON.parse(interactions.ui_state_json()).pdf.markups;
+  if (!markups || markups.length !== 1) {
+    failure(`the draw inside the published sheet box landed ${markups ? markups.length : 0} markups, expected 1`);
+  }
+  return { status: "ok", backend: app.backend, shots };
 }
 
 globalThis.__luvatrixGateOutcome = main().then(
@@ -113,16 +203,22 @@ globalThis.__luvatrixGateOutcome = main().then(
 """
 
 # The in-app 2D viewer's DXF proof: the same wasm surface over the
-# compiled app frame (the one-app shell's desktop), driving the same
+# compiled app frame (the one-app shell's own frame), driving the same
 # lanes the app's bridge drives (the file-info adopt, the parse, the
 # markup) — the DXF side of the one 2D viewer, in the app itself.
+#
+# The frame name DERIVES from the scene's own display dimensions (the
+# pdf_pane_proof.py precedent): the compiled scene is 390x844, so pinning
+# "desktop" laid a 1920x1080 panel into a canvas a third as wide — the
+# sheet card painted off-canvas and the markup never appeared. Every tap
+# comes from the pane's published geometry for the same reason.
 _APP_DRIVER_PAGE = """<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><title>luvatrix app 2d viewer proof</title>
 <style>html, body { margin: 0; background: #f1f1ea; } #stage { display: block; }</style>
 </head>
 <body>
-<canvas id="stage" width="1920" height="1080"></canvas>
+<canvas id="stage"></canvas>
 <pre id="{result_marker}" style="display:none"></pre>
 <pre id="{error_marker}" style="display:none"></pre>
 <script type="module">
@@ -132,6 +228,63 @@ import { attachAppInteractions } from "./runtime/luvatrix-app-interactions.js";
 
 const RESULT_MARKER = "{result_marker}";
 const ERROR_MARKER = "{error_marker}";
+
+const failure = (message) => {
+  throw new Error(`capture assertion failed: ${message}`);
+};
+
+// The frame the scene actually declares. The specs are the window, the
+// compiled desktop, and the phone (the app's three lanes); an unknown
+// size is a proof bug, not something to guess at.
+function frameFor(width, height) {
+  if (width === 1920 && height === 1080) return "desktop";
+  if (width === 390 && height === 844) return "mobile";
+  if (width === 1280 && height === 800) return "viewer";
+  throw new Error(`no app frame matches the scene's ${width}x${height}`);
+}
+
+function paneLayout(interactions) {
+  const state = JSON.parse(interactions.ui_state_json());
+  const layout = state.pdf && state.pdf.layout;
+  if (!layout) failure("the open pane published no layout to tap");
+  return layout;
+}
+
+// The ink fraction: the share of pixels inside the rect that differ from
+// the rect's own modal colour. A blank surface is one flat colour, so a
+// real paint (the sheet card, its strokes, the pane chrome) is the only
+// way this rises.
+function inkFraction(ctx, rect) {
+  const { data } = ctx.getImageData(
+    Math.round(rect.x), Math.round(rect.y),
+    Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)),
+  );
+  const counts = new Map();
+  let total = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+    counts.set(key, (counts.get(key) || 0) + 1);
+    total += 1;
+  }
+  let modal = 0;
+  for (const count of counts.values()) modal = Math.max(modal, count);
+  return total === 0 ? 0 : (total - modal) / total;
+}
+
+// The capture fingerprint: an FNV-1a over the rect's bytes. Two
+// byte-identical captures mean the second paint changed nothing.
+function fingerprint(ctx, rect) {
+  const { data } = ctx.getImageData(
+    Math.round(rect.x), Math.round(rect.y),
+    Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)),
+  );
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < data.length; i += 1) {
+    hash ^= data[i];
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
 
 async function main() {
   const progress = (label) => {
@@ -144,11 +297,27 @@ async function main() {
   const scene = JSON.parse(new TextDecoder().decode(sceneBytes));
   const width = scene.frame.display_width || scene.frame.logical_width;
   const height = scene.frame.display_height || scene.frame.logical_height;
+  const frameName = frameFor(width, height);
   const canvas = document.getElementById("stage");
   canvas.width = width;
   canvas.height = height;
-  progress("connecting");
-  const runtimeInstance = await runtime.SceneRuntime.connect("webgl2", width, height);
+  progress(`connecting (frame=${frameName} ${width}x${height})`);
+  // The D6 order, walked explicitly: WebGPU first, then the WebGL2 retry
+  // (a detected-but-unconnectable WebGPU must not kill the app pane).
+  let runtimeInstance = null;
+  let backendError = null;
+  for (const lane of ["webgpu", "webgl2"]) {
+    try {
+      runtimeInstance = await runtime.SceneRuntime.connect(lane, width, height);
+      break;
+    } catch (error) {
+      backendError = error;
+      console.warn(`wasm ${lane} connect failed: ${error}`);
+    }
+  }
+  if (!runtimeInstance) {
+    throw new Error(`no scene backend (webgpu, then webgl2) connected: ${backendError}`);
+  }
   progress(`connected backend=${runtimeInstance.backend()}`);
   const fonts = [];
   for (const font of [
@@ -174,7 +343,7 @@ async function main() {
   };
   const app = attachAppInteractions({
     wasm: runtime,
-    frame: "desktop",
+    frame: frameName,
     canvas,
     getBaseJson: () => JSON.stringify(scene),
     repaint: async (base, interactions) => {
@@ -201,9 +370,26 @@ async function main() {
       console.warn(`skipping unloaded overlay asset ${id} (${error})`);
     }
   }
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const shots = [];
-  const capture = async (label) => {
-    shots.push({ label, data_url: canvas.toDataURL("image/png") });
+  const capture = async (label, minInk) => {
+    let pane = paneLayout(interactions);
+    const ink = inkFraction(ctx, pane.panel);
+    if (ink < minInk) {
+      failure(`${label} painted ${(ink * 100).toFixed(2)}% ink over the pane, expected at least ${(minInk * 100).toFixed(1)}% — the pane is blank`);
+    }
+    const mark = fingerprint(ctx, pane.panel);
+    for (const shot of shots) {
+      if (shot.fingerprint === mark) {
+        failure(`${label} is byte-identical to ${shot.label} over the pane — the paint changed nothing`);
+      }
+    }
+    shots.push({
+      label,
+      fingerprint: mark,
+      ink,
+      data_url: canvas.toDataURL("image/png"),
+    });
   };
 
   progress("opening the drawing in the app's 2D viewer");
@@ -220,23 +406,33 @@ async function main() {
   await app.presentComposed();
   interactions.apply_dxf_source(versionId, sample);
   await app.presentComposed();
-  await capture("app-dxf-open");
+  await capture("app-dxf-open", 0.01);
 
-  // The Notability interaction in the app: the thumbnails rail, then a
-  // rectangle markup on the sheet (the desktop pane's toggle sits at
-  // panel_x + 12).
-  interactions.tap(256 + 12 + 14, 4 + 14);
+  // The Notability interaction in the app, tapping the pane's own
+  // published geometry: the thumbnails rail, then a rectangle markup
+  // inside the current sheet's box.
+  let pane = paneLayout(interactions);
+  const toggle = pane.thumbsToggle;
+  interactions.tap(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
   await app.presentComposed();
-  await capture("app-dxf-thumbs");
-  interactions.tap(256 + 12 + 14, 4 + 14);
+  await capture("app-dxf-thumbs", 0.01);
+  pane = paneLayout(interactions);
+  interactions.tap(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
   await app.presentComposed();
+  pane = paneLayout(interactions);
+  const sheet = pane.sheetBox;
+  if (!sheet) failure("the open pane published no sheet box to draw in");
   interactions.pdf_tool("rectangle");
-  interactions.pdf_markup_begin(1100, 160);
-  interactions.pdf_markup_extend(1360, 330);
+  interactions.pdf_markup_begin(sheet.x + sheet.width * 0.2, sheet.y + sheet.height * 0.2);
+  interactions.pdf_markup_extend(sheet.x + sheet.width * 0.7, sheet.y + sheet.height * 0.6);
   interactions.pdf_markup_end();
   await app.presentComposed();
-  await capture("app-dxf-markup");
-  return { status: "ok", shots };
+  await capture("app-dxf-markup", 0.01);
+  const markups = JSON.parse(interactions.ui_state_json()).pdf.markups;
+  if (!markups || markups.length !== 1) {
+    failure(`the draw inside the published sheet box landed ${markups ? markups.length : 0} markups, expected 1`);
+  }
+  return { status: "ok", frame: frameName, backend: runtimeInstance.backend(), shots };
 }
 
 globalThis.__luvatrixGateOutcome = main().then(
@@ -289,13 +485,15 @@ def _write_serve_dir(serve_dir: Path) -> None:
     scene_src = ROOT / "examples" / "assistant_native" / "generated" / "scene.json"
     if scene_src.exists():
         shutil.copy2(scene_src, serve_dir / "scene.json")
+    # The fonts: the house Linux proof font (never repo-vendored — the
+    # FFL rule; the serve resolves what the host carries), plus the
+    # repo-owned Phosphor the pane's icons measure with. The directory
+    # must exist before anything is copied into it.
+    fonts_dir = serve_dir / "fonts"
+    fonts_dir.mkdir(exist_ok=True)
     phosphor = ROOT / "assets" / "fonts" / "Phosphor.ttf"
     if phosphor.exists():
         shutil.copy2(phosphor, fonts_dir / "Phosphor.ttf")
-    # The fonts: the house Linux proof font (never repo-vendored — the
-    # FFL rule; the serve resolves what the host carries).
-    fonts_dir = serve_dir / "fonts"
-    fonts_dir.mkdir(exist_ok=True)
     dejavu = Path("/usr/share/fonts/truetype/dejavu")
     if dejavu.is_dir():
         for name in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
@@ -315,7 +513,7 @@ def _serve(serve_dir: Path, port: int | None) -> tuple[int, subprocess.Popen]:
             "http.server",
             str(port),
             "--bind",
-            "0.0.0.0",
+            "127.0.0.1",
             "--directory",
             str(serve_dir),
         ],
@@ -349,18 +547,50 @@ def _run_proof(serve_dir: Path, out_dir: Path, port: int) -> int:
     )
     (serve_dir / "app-dxf-proof.html").write_text(app_page, encoding="utf-8")
     status = 0
+    # The D6 parity bar: the standalone boot walks webgpu then webgl2, so
+    # the proof asks Chrome for each lane in turn and records which one
+    # actually connected. A lane headless Chrome cannot offer (a WebGPU
+    # that detects but will not connect) is reported, not failed — the
+    # boot's own fallback is the thing under test — but at least one lane
+    # must paint every capture.
+    lanes = ("webgpu", "webgl2")
     for name in ("viewer-proof.html", "app-dxf-proof.html"):
         url = f"http://127.0.0.1:{port}/{name}"
-        outcome = gate._run_chrome_gate(url, "webgl2", timeout_seconds=180)
-        if outcome.get("status") != "ok":
-            print(f"{name} proof failed: {json.dumps(outcome)[:800]}", file=sys.stderr)
+        lane_results: list[str] = []
+        painted_lanes = 0
+        for lane in lanes:
+            try:
+                outcome = gate._run_chrome_gate(url, lane, timeout_seconds=180)
+            except gate.WebSceneGateError as error:
+                # A lane this Chrome build cannot offer at all (no WebGPU
+                # adapter) is excused and reported — the boot's fallback
+                # is the thing under test. A lane that ran and failed is
+                # never excused.
+                print(f"{name} [{lane}] lane unavailable: {str(error)[:400]}", file=sys.stderr)
+                lane_results.append(f"{lane}=unavailable")
+                continue
+            if outcome.get("status") != "ok":
+                print(
+                    f"{name} [{lane}] proof failed: {json.dumps(outcome)[:800]}",
+                    file=sys.stderr,
+                )
+                lane_results.append(f"{lane}=FAILED")
+                status = 1
+                continue
+            backend = outcome.get("backend")
+            lane_results.append(f"{lane}=ok(backend={backend})")
+            painted_lanes += 1
+            for shot in outcome.get("shots", []):
+                payload = base64.b64decode(shot["data_url"].split(",", 1)[1])
+                path = out_dir / f"{shot['label']}-{lane}.png"
+                path.write_bytes(payload)
+                print(
+                    f"wrote {path} (backend={backend}, "
+                    f"ink={shot.get('ink', 0.0):.3f})"
+                )
+        print(f"{name}: {', '.join(lane_results)}")
+        if painted_lanes == 0:
             status = 1
-            continue
-        for shot in outcome.get("shots", []):
-            payload = base64.b64decode(shot["data_url"].split(",", 1)[1])
-            path = out_dir / f"{shot['label']}.png"
-            path.write_bytes(payload)
-            print(f"wrote {path}")
     return status
 
 

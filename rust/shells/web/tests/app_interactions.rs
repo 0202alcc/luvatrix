@@ -27979,3 +27979,80 @@ fn the_sheet_paint_walks_the_page_stack_once_per_paint() {
     );
 }
 
+
+#[test]
+fn the_open_pane_publishes_the_geometry_a_proof_must_tap() {
+    // A rendered-pixels proof drives the pane through its own tap
+    // surface, so it needs the pane's real rects. The DXF proof pinned
+    // desktop literals against a 390x844 scene, so its markup landed
+    // outside the sheet card and the capture was byte-identical to the
+    // one before it — a green proof of a blank pane. The state publishes
+    // the panel, the thumbnails toggle, and the current sheet's box, so
+    // a driver taps what the pane actually laid out.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the drawing parses");
+    let pdf = state(&mut d)["pdf"].clone();
+    let layout = pdf["layout"]
+        .as_object()
+        .expect("the open pane publishes its layout");
+    let panel = layout["panel"].as_object().expect("the panel rect publishes");
+    assert_eq!(panel["x"], 256.0, "the desktop pane starts past the sidebar");
+    assert_eq!(panel["y"], 0.0);
+    assert_eq!(panel["width"], 1920.0 - 256.0);
+    assert_eq!(panel["height"], 1080.0);
+    let toggle = layout["thumbsToggle"]
+        .as_object()
+        .expect("the thumbnails toggle publishes");
+    assert_eq!(
+        toggle["x"], 268.0,
+        "the toggle is the header's first element, inset 12 from the panel"
+    );
+    assert_eq!(toggle["y"], 4.0, "the toggle centers in the header row");
+    assert_eq!(toggle["width"], 28.0);
+    assert_eq!(toggle["height"], 28.0);
+    let sheet = layout["sheetBox"]
+        .as_object()
+        .expect("the current sheet's box publishes");
+    let (sx, sy, sw, sh) = (
+        sheet["x"].as_f64().unwrap(),
+        sheet["y"].as_f64().unwrap(),
+        sheet["width"].as_f64().unwrap(),
+        sheet["height"].as_f64().unwrap(),
+    );
+    assert!(sw > 0.0 && sh > 0.0, "the sheet box carries a real span");
+    assert!(
+        sx >= 256.0 && sx + sw <= 1920.0 && sy >= 0.0 && sy + sh <= 1080.0,
+        "the sheet box sits inside the pane it paints in"
+    );
+    // The published box IS the pane's hit target: a draw anchored in it
+    // lands a markup, which is exactly what the proof's capture shows.
+    let (cx, cy) = (sx + sw / 2.0, sy + sh / 2.0);
+    d.pdf_tool_native("rectangle");
+    assert!(
+        d.pdf_markup_begin_native(cx, cy),
+        "the published sheet box is where the pane accepts a draw"
+    );
+    assert!(d.pdf_markup_extend_native(cx + sw / 4.0, cy + sh / 4.0));
+    assert!(d.pdf_markup_end_native(), "the draw lands as a markup");
+    assert_eq!(
+        state(&mut d)["pdf"]["markups"].as_array().map(|m| m.len()),
+        Some(1),
+        "a draw inside the published box paints a markup"
+    );
+}
+
+#[test]
+fn the_pane_publishes_no_layout_while_it_is_closed() {
+    // A closed pane has no geometry to tap: the proofs must not mistake
+    // a stale rect for the pane's current layout.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(
+        state(&mut d)["pdf"]["layout"].is_null(),
+        "no pane, no layout"
+    );
+}

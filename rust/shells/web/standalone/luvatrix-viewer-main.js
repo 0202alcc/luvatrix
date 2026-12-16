@@ -109,16 +109,25 @@ export async function bootViewer(env = {}) {
   const wasmModule = await import("./wasm/luvatrix_web.js");
   await wasmModule.default();
 
-  const connect = async (backend) =>
-    runtime.SceneRuntime.connect(backend, VIEWER_WIDTH, VIEWER_HEIGHT);
+  // The D6 chain, walked explicitly: the glue never silently substitutes a
+  // lane, so connect WebGPU first and retry the connect with WebGL2 (a
+  // detected-but-unconnectable WebGPU — the headless-Chrome case — must not
+  // kill the boot). The glue owns the wasm module handle; the boot only
+  // names the lane and the frame.
   let runtimeInstance;
   let backendError = null;
+  let connectedBackend = null;
   for (const backend of ["webgpu", "webgl2"]) {
     try {
-      runtimeInstance = await connect(backend);
+      runtimeInstance = await runtime.connectSceneRuntime(wasmModule, backend, {
+        width: VIEWER_WIDTH,
+        height: VIEWER_HEIGHT,
+      });
+      connectedBackend = backend;
       break;
     } catch (error) {
       backendError = error;
+      console.warn(`wasm ${backend} connect failed: ${error}`);
     }
   }
   if (!runtimeInstance) {
@@ -311,7 +320,9 @@ export async function bootViewer(env = {}) {
     }
   }
 
-  return { interactions, presentComposed, openFile, openDrivePdf };
+  // The connected lane travels out with the handles so a proof can assert
+  // which D6 backend actually served the frame.
+  return { interactions, presentComposed, openFile, openDrivePdf, backend: connectedBackend };
 }
 
 // The page entry: auto-start unless a driver (the proof harness) imports
@@ -321,11 +332,19 @@ export async function main() {
   const fileInput = document.getElementById("file-input");
   const notice = document.getElementById("notice");
   const params = new URLSearchParams(window.location.search);
+  // The serve stages these beside the page, so the boot measures against
+  // real faces instead of an empty font library. A face the serve could
+  // not resolve is skipped by the boot itself (its own warn-and-continue).
   await bootViewer({
     canvas,
     fileInput,
     notice,
     apiBase: String(params.get("api") ?? ""),
+    fonts: [
+      { name: "DejaVuSans", url: "./fonts/DejaVuSans.ttf" },
+      { name: "DejaVuSans-Bold", url: "./fonts/DejaVuSans-Bold.ttf" },
+      { name: "Phosphor", url: "./fonts/Phosphor.ttf" },
+    ],
   });
 }
 
