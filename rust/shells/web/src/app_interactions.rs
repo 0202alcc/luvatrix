@@ -2772,6 +2772,20 @@ pub struct AppInteractions {
     /// GlobalSearchShortcut): the open flag, the live query, the results,
     /// and the keyboard highlight. Open resets both (React's rule).
     file_palette: Option<FilePalette>,
+    /// The Add files dropdown (React's FileUploadDropdown) on the surface
+    /// it opened from.
+    upload_menu: Option<UploadMenu>,
+    /// React's FolderUploadDialog (the dropdown's second item).
+    folder_upload: Option<FolderUploadDialog>,
+    /// The bridge's report that the runtime can open a directory picker;
+    /// Folder upload is offered only once it can (the no-inert rule).
+    folder_upload_capable: bool,
+    /// The dialog's Upload: the bridge resolves the paths to the picked
+    /// files and rides the shared upload lane; the start or the failure
+    /// acknowledges it.
+    folder_upload_commit: Option<FolderUploadCommit>,
+    folder_upload_seq: u64,
+    folder_upload_picks: u64,
     /// The rows' live status overlay (the /api/files/watch envelopes):
     /// per-file per-operation (fileId, operation, status, updatedAt)
     /// entries the last-writer-wins merge keeps, re-derived into the row's
@@ -3151,6 +3165,62 @@ struct FilePalette {
     open_session: Option<(String, u64)>,
 }
 
+/// The page an Add files dropdown opened from: React mounts a
+/// FileUploadDropdown in the Drive header's action bar, and the /search
+/// page renders the same header.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UploadSurface {
+    Drive,
+    Search,
+}
+
+impl UploadSurface {
+    fn as_str(self) -> &'static str {
+        match self {
+            UploadSurface::Drive => "drive",
+            UploadSurface::Search => "search",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct UploadMenu {
+    surface: UploadSurface,
+    anchor: (f64, f64),
+}
+
+/// One top-level folder in the dialog (React's FolderGroup): the relative
+/// paths of its files and of its empty subdirectories. The bytes stay with
+/// the bridge, keyed by the batch that delivered them.
+#[derive(Clone)]
+struct FolderUploadGroup {
+    id: String,
+    batch: u64,
+    name: String,
+    files: Vec<String>,
+    empty_subfolder_paths: Vec<String>,
+}
+
+#[derive(Clone)]
+struct FolderUploadDialog {
+    surface: UploadSurface,
+    /// React's `parentId ?? fileId ?? undefined`: the viewed folder on the
+    /// Drive pages, the drive root on the unscoped /search page.
+    parent_id: Option<String>,
+    groups: Vec<FolderUploadGroup>,
+    batches: Vec<u64>,
+    uploading: bool,
+    drag_over: bool,
+}
+
+#[derive(Clone)]
+struct FolderUploadCommit {
+    seq: u64,
+    parent_id: Option<String>,
+    files: Vec<(u64, String)>,
+    empty_folder_paths: Vec<String>,
+}
+
 /// The parse playground's right-panel tab (React's 'settings' | 'result').
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParseTab {
@@ -3273,6 +3343,15 @@ impl AppInteractions {
                 return self.outcome(1);
             }
             return self.dev_surface_tap(x, y);
+        }
+        // Global search pass 3: the folder upload dialog is modal and the
+        // Add files dropdown routes before the page beneath it.
+        self.prune_upload_overlays();
+        if self.folder_upload.is_some() {
+            return self.dispatch_folder_upload_tap(x, y);
+        }
+        if self.upload_menu.is_some() {
+            return self.dispatch_upload_menu_tap(x, y);
         }
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
@@ -6161,46 +6240,11 @@ impl AppInteractions {
         let pdf_scroll_x_value = self.pdf_scroll_x;
         let pdf_zoom_value = self.pdf_zoom;
         let pdf_current_page_value = self.pdf_current_page();
-        // Misc parity: the full-frame family ranks ABOVE the dashboard's
-        // screens — React serves those routes outside the dashboard
-        // layout, so while one owns the frame the chain reports it first.
-        let misc_screen_key: &str = if let Some(misc) = &self.misc_screen {
-            misc.key()
-        } else if self.admin_screen {
-            "admin"
-        } else if self.dev_screen {
-            "dev"
-        } else if self.workflows_screen {
-            "workflows"
-        } else if self.share_panel.is_some() {
-            "drive-share"
-        } else if self.move_picker.is_some() {
-            "drive-move"
-        } else if self.drive_file.is_some() {
-            "drive-file"
-        } else if self.drive_screen {
-            "drive"
-        } else if self.project_detail.is_some() {
-            "project-detail"
-        } else if self.projects_screen {
-            "projects"
-        } else if self.tag_detail.is_some() {
-            "tag-detail"
-        } else if self.tags_screen {
-            "tags"
-        } else if self.codes_screen {
-            "codes"
-        } else if self.search_screen {
-            "search"
-        } else if self.settings_screen {
-            "settings"
-        } else if self.parse_screen {
-            "parse"
-        } else if self.onboarding_screen {
-            "onboarding"
-        } else {
-            "chat"
-        };
+        let misc_screen_key: &str = self.screen_key();
+        self.prune_upload_overlays();
+        let upload_menu_value = self.upload_menu_json();
+        let folder_upload_value = self.folder_upload_json();
+        let folder_upload_commit_value = self.folder_upload_commit_json();
         let misc_page_state = self.misc_state_json();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
@@ -7854,6 +7898,12 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // Global search pass 3: the Add files dropdown, the folder
+            // upload dialog, and its one-shot commit for the bridge.
+            "uploadMenu": upload_menu_value,
+            "folderUpload": folder_upload_value,
+            "folderUploadCommitted": folder_upload_commit_value,
+            "folderUploadCapable": self.folder_upload_capable,
             // Parse parity: the /developer/parse playground's state (the
             // home-pill Parse destination's surface; React is the spec).
             // The block publishes even while the screen is closed so the
@@ -10306,6 +10356,12 @@ impl AppInteractions {
             search_create_draft: None,
             search_create_committed: None,
             file_palette: None,
+            upload_menu: None,
+            folder_upload: None,
+            folder_upload_capable: false,
+            folder_upload_commit: None,
+            folder_upload_seq: 0,
+            folder_upload_picks: 0,
             search_status_overlay: Vec::new(),
             search_status_watch: None,
             pdf: None,
@@ -15729,13 +15785,17 @@ impl AppInteractions {
             .as_ref()
             .map(|target| target.id.clone())
             .unwrap_or_default();
+        let option_anchor = self
+            .drive_header_option_rects()
+            .into_iter()
+            .find(|(label, ..)| label == option)
+            .map(|(_, x, y, _, _)| (x, y));
         self.drive_header_menu = None;
         match option {
             "Add files" => {
-                // React's bar's primary action: the file input opens (the
-                // bridge's own multi-file input — the upload lane's bytes
-                // flow is bridge-side).
-                self.last_action = "drive-header-upload".to_string();
+                // React's bar's primary action is a FileUploadDropdown; it
+                // opens where the header menu's row stood.
+                self.open_upload_menu(UploadSurface::Drive, option_anchor.unwrap_or((8.0, 8.0)));
             }
             "Create folder" => {
                 if self.drive_create_draft.is_none() {
@@ -23799,6 +23859,9 @@ impl AppInteractions {
         if self.file_palette.is_some() {
             nodes.extend(self.palette_overlay_nodes());
         }
+        // Global search pass 3: the Add files dropdown and the folder
+        // upload dialog over the page they opened from.
+        nodes.extend(self.upload_overlay_nodes());
         // Round 20 (LPM-11): the queued-list panel — REACT-DERIVED (the
         // Figma-first call is documented in the tests and the PR body:
         // no compiled frame region exists for it): a card floating above
@@ -36640,7 +36703,9 @@ impl AppInteractions {
             if x >= SEARCH_BAND_ADD_FILES.0
                 && x <= SEARCH_BAND_ADD_FILES.0 + SEARCH_BAND_ADD_FILES.2
             {
-                self.last_action = "drive-header-upload".to_string();
+                // React's FileUploadDropdown: align="start", sideOffset 4.
+                let (ax, ay, _, ah) = SEARCH_BAND_ADD_FILES;
+                self.open_upload_menu(UploadSurface::Search, (ax, ay + ah + 4.0));
                 return Some(self.outcome(1));
             }
             if x >= SEARCH_BAND_CREATE.0 && x <= SEARCH_BAND_CREATE.0 + SEARCH_BAND_CREATE.2 {
@@ -51493,5 +51558,1085 @@ impl AppInteractions {
                 }
             }
         }
+    }
+}
+
+// ── Global search pass 3: folder upload (React's FileUploadDropdown second
+// item + FolderUploadDialog) ─────────────────────────────────────────────────
+// React's Add files is a FileUploadDropdown — File upload, then Folder
+// upload — and Folder upload opens the FolderUploadDialog: a click on its
+// zone opens a webkitdirectory picker, a drag in from the file manager walks
+// the dropped entries; the folders group by their top-level name and the
+// Upload submits every file through the shared /api/upload lane with its
+// relative path. The geometry is React-derived (DialogContent sm:max-w-md,
+// p-6, gap-4; the dropdown's p-1 and min-h-7.5 items).
+
+const UPLOAD_MENU_ROW_H: f64 = 30.0;
+/// The dropdown's horizontal chrome around its widest label: the borders,
+/// p-1, the item's px-2, the 16px icon with its mr-2, and the gap-2.
+const UPLOAD_MENU_CHROME_W: f64 = 57.0;
+/// The label's inset inside an item: px-2, the icon, mr-2, gap-2.
+const UPLOAD_MENU_LABEL_INSET: f64 = 40.0;
+const FOLDER_DIALOG_W: f64 = 448.0;
+const FOLDER_DIALOG_PAD: f64 = 24.0;
+const FOLDER_ROW_H: f64 = 44.0;
+const FOLDER_LIST_MAX_H: f64 = 208.0;
+const FOLDER_ZONE_H: f64 = 150.0;
+const FOLDER_ZONE_DRAG_H: f64 = 128.0;
+const FOLDER_BUTTON_H: f64 = 32.0;
+const FOLDER_ZONE_DASH: f64 = 6.0;
+const FOLDER_ZONE_GAP: f64 = 6.0;
+const FOLDER_DIALOG_TITLE: &str = "Upload Folders";
+const FOLDER_DIALOG_DESCRIPTION: &str = "To upload multiple folders at once, drag them in from your file manager. To upload a single folder, click the zone below.";
+const FOLDER_ZONE_TITLE: &str = "Drag one or more folders here";
+const FOLDER_ZONE_HINT: &str = "or click to pick a folder (drag to include empty subfolders)";
+const FOLDER_ZONE_DROP: &str = "Drop folders here";
+/// React's DialogOverlay (bg-black/50).
+const COLOR_DIALOG_SCRIM: Rgba = Rgba(0, 0, 0, 128);
+/// shadow-md / shadow-lg's 10% black.
+const COLOR_UPLOAD_SHADOW: Rgba = Rgba(0, 0, 0, 26);
+/// The zone's dashed border at rest (border-muted-foreground/30: the muted
+/// ink's 60% alpha at 30%).
+const COLOR_FOLDER_ZONE_BORDER: Rgba = Rgba(46, 52, 48, 46);
+/// bg-primary/5 composited over the dialog's bg-background (the dashes'
+/// gaps paint opaque in it).
+const COLOR_FOLDER_ZONE_DRAG_FILL: Rgba = Rgba(243, 245, 243, 255);
+const Z_UPLOAD_MENU: i64 = Z_OVERLAY + 1000;
+const Z_FOLDER_DIALOG: i64 = Z_OVERLAY + 1100;
+
+type UploadRect = (f64, f64, f64, f64);
+
+fn upload_rect_contains(rect: UploadRect, x: f64, y: f64) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+}
+
+fn upload_rect_json(rect: UploadRect) -> Value {
+    json!({"x": rect.0, "y": rect.1, "width": rect.2, "height": rect.3})
+}
+
+/// A text node with React's explicit line height and weight.
+#[allow(clippy::too_many_arguments)]
+fn upload_text(
+    content: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    line_height: f64,
+    color: Rgba,
+    z: i64,
+    weight: i64,
+) -> SceneNode {
+    let mut node = text_node(content, x, y, size, color, z, None);
+    if let SceneNode::Text {
+        line_height_px,
+        font_weight,
+        ..
+    } = &mut node
+    {
+        *line_height_px = Some(line_height);
+        *font_weight = weight;
+    }
+    node
+}
+
+fn with_weight(mut node: SceneNode, weight: i64) -> SceneNode {
+    if let SceneNode::Text { font_weight, .. } = &mut node {
+        *font_weight = weight;
+    }
+    node
+}
+
+/// One painted dialog row: the group's index, the row, and its remove
+/// button.
+struct FolderRowLayout {
+    index: usize,
+    row: UploadRect,
+    remove: UploadRect,
+}
+
+struct FolderUploadLayout {
+    dialog: UploadRect,
+    close: UploadRect,
+    content_x: f64,
+    content_w: f64,
+    title_y: f64,
+    description_y: f64,
+    list: Option<UploadRect>,
+    rows: Vec<FolderRowLayout>,
+    zone: UploadRect,
+    cancel: UploadRect,
+    upload: UploadRect,
+}
+
+/// React's per-folder items label.
+fn folder_items_label(items: usize) -> String {
+    match items {
+        0 => "Empty folder".to_string(),
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
+    }
+}
+
+/// The dialog's file and empty-folder totals (React's totalFiles /
+/// totalEmptyFolders).
+fn folder_upload_totals(dialog: &FolderUploadDialog) -> (usize, usize) {
+    dialog.groups.iter().fold((0, 0), |(files, empty), group| {
+        (
+            files + group.files.len(),
+            empty + group.empty_subfolder_paths.len(),
+        )
+    })
+}
+
+/// React's Upload button label: the counts while idle, Uploading... while
+/// the commit runs.
+fn folder_upload_label(dialog: &FolderUploadDialog) -> String {
+    if dialog.uploading {
+        return "Uploading...".to_string();
+    }
+    let (files, empty) = folder_upload_totals(dialog);
+    let mut parts = Vec::new();
+    if files > 0 {
+        parts.push(format!("{files} file{}", if files != 1 { "s" } else { "" }));
+    }
+    if empty > 0 {
+        parts.push(format!(
+            "{empty} empty folder{}",
+            if empty != 1 { "s" } else { "" }
+        ));
+    }
+    if parts.is_empty() {
+        "Upload".to_string()
+    } else {
+        format!("Upload ({})", parts.join(", "))
+    }
+}
+
+/// A relative path the browser could have produced (a webkitRelativePath
+/// or a walked entry's path): non-empty segments, never absolute, no dot
+/// segments.
+fn valid_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+fn parse_folder_paths(
+    value: Option<&Value>,
+    field: &str,
+    required: bool,
+) -> Result<Vec<String>, String> {
+    let Some(value) = value else {
+        return if required {
+            Err(format!("folder entries carry no {field}"))
+        } else {
+            Ok(Vec::new())
+        };
+    };
+    let rows = value
+        .as_array()
+        .ok_or_else(|| format!("folder entries' {field} is not an array"))?;
+    rows.iter()
+        .map(|row| {
+            let path = row
+                .as_str()
+                .ok_or_else(|| format!("folder entries' {field} holds a non-string"))?;
+            if !valid_relative_path(path) {
+                return Err(format!("folder entries' {field} holds an invalid path {path:?}"));
+            }
+            Ok(path.to_string())
+        })
+        .collect()
+}
+
+/// React's groupByTopLevel: the files, then the empty folder paths, keyed
+/// by their first segment in first-seen order.
+fn group_folder_entries(
+    batch: u64,
+    files: &[String],
+    empty_paths: &[String],
+) -> Vec<FolderUploadGroup> {
+    fn slot(groups: &mut Vec<FolderUploadGroup>, batch: u64, path: &str) -> usize {
+        let name = path.split('/').next().unwrap_or(path);
+        if let Some(index) = groups.iter().position(|group| group.name == name) {
+            return index;
+        }
+        groups.push(FolderUploadGroup {
+            id: format!("fg-{batch}-{}", groups.len()),
+            batch,
+            name: name.to_string(),
+            files: Vec::new(),
+            empty_subfolder_paths: Vec::new(),
+        });
+        groups.len() - 1
+    }
+    let mut groups: Vec<FolderUploadGroup> = Vec::new();
+    for file in files {
+        let index = slot(&mut groups, batch, file);
+        groups[index].files.push(file.clone());
+    }
+    for path in empty_paths {
+        let index = slot(&mut groups, batch, path);
+        groups[index].empty_subfolder_paths.push(path.clone());
+    }
+    groups
+}
+
+/// The gaps cut into the zone's solid 2px stroke to paint React's
+/// border-dashed: evenly spaced along each straight run (the rounded
+/// corners keep their arcs).
+fn folder_zone_dash_gaps(zone: UploadRect) -> Vec<UploadRect> {
+    let (x, y, w, h) = zone;
+    let radius = 10.0;
+    let mut gaps = Vec::new();
+    let mut run = |start: f64, length: f64, horizontal: bool, fixed: f64| {
+        let count = ((length + FOLDER_ZONE_GAP) / (FOLDER_ZONE_DASH + FOLDER_ZONE_GAP))
+            .floor()
+            .max(1.0);
+        if count < 2.0 {
+            return;
+        }
+        let gap = (length - count * FOLDER_ZONE_DASH) / (count - 1.0);
+        for i in 0..(count as usize - 1) {
+            let at = start + (i as f64 + 1.0) * FOLDER_ZONE_DASH + i as f64 * gap;
+            gaps.push(if horizontal {
+                (at, fixed, gap, 2.0)
+            } else {
+                (fixed, at, 2.0, gap)
+            });
+        }
+    };
+    run(x + radius, w - 2.0 * radius, true, y);
+    run(x + radius, w - 2.0 * radius, true, y + h - 2.0);
+    run(y + radius, h - 2.0 * radius, false, x);
+    run(y + radius, h - 2.0 * radius, false, x + w - 2.0);
+    gaps
+}
+
+#[wasm_bindgen]
+impl AppInteractions {
+    /// The bridge's feature detection: whether the runtime can open a
+    /// directory picker (webkitdirectory). Returns whether it changed.
+    pub fn set_folder_upload_capable(&mut self, capable: bool) -> bool {
+        let changed = self.folder_upload_capable != capable;
+        self.folder_upload_capable = capable;
+        changed
+    }
+
+    /// Adopt one picked or dropped batch of relative paths into the open
+    /// dialog — `{batch, source: "picker" | "drop", files,
+    /// emptyFolderPaths}` — returning the folders added. A malformed
+    /// envelope adopts nothing and errors; a closed dialog adopts nothing.
+    pub fn add_folder_upload_entries(&mut self, entries_json: String) -> Result<u32, JsValue> {
+        self.add_folder_upload_entries_core(&entries_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// A drag over the canvas while the dialog is open: the zone lights
+    /// while a file drag hovers it (React's dragover/dragleave). Returns
+    /// whether the lit state changed.
+    pub fn folder_upload_drag(&mut self, x: f64, y: f64, carries_files: bool) -> bool {
+        let Some(layout) = self.folder_upload_layout() else {
+            return false;
+        };
+        let lit = carries_files && upload_rect_contains(layout.zone, x, y);
+        let Some(dialog) = self.folder_upload.as_mut() else {
+            return false;
+        };
+        let changed = dialog.drag_over != lit;
+        dialog.drag_over = lit;
+        changed
+    }
+
+    /// The drag left the canvas: the zone unlights.
+    pub fn folder_upload_drag_leave(&mut self) -> bool {
+        match self.folder_upload.as_mut() {
+            Some(dialog) if dialog.drag_over => {
+                dialog.drag_over = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A drop while the dialog is open: whether it landed on the zone (the
+    /// glue then walks the dropped entries); the zone unlights either way.
+    pub fn folder_upload_drop(&mut self, x: f64, y: f64) -> bool {
+        let Some(layout) = self.folder_upload_layout() else {
+            return false;
+        };
+        if let Some(dialog) = self.folder_upload.as_mut() {
+            dialog.drag_over = false;
+        }
+        upload_rect_contains(layout.zone, x, y)
+    }
+
+    /// React's onUploadStart: the bridge began the commit's uploads, so the
+    /// uploading dialog closes. Returns whether anything changed.
+    pub fn folder_upload_started(&mut self) -> bool {
+        let had_commit = self.folder_upload_commit.take().is_some();
+        let closing = self
+            .folder_upload
+            .as_ref()
+            .is_some_and(|dialog| dialog.uploading);
+        if closing {
+            self.folder_upload = None;
+        }
+        had_commit || closing
+    }
+
+    /// The commit failed before its uploads began (React's catch): the
+    /// dialog keeps its folders and Upload enables again.
+    pub fn folder_upload_failed(&mut self) -> bool {
+        let had_commit = self.folder_upload_commit.take().is_some();
+        let reset = match self.folder_upload.as_mut() {
+            Some(dialog) if dialog.uploading => {
+                dialog.uploading = false;
+                true
+            }
+            _ => false,
+        };
+        had_commit || reset
+    }
+
+    /// Escape (Radix): close the folder upload dialog, else the open Add
+    /// files dropdown. Returns whether one closed.
+    pub fn close_folder_upload(&mut self) -> bool {
+        if self.folder_upload.take().is_some() {
+            self.last_action = "folder-upload-close".to_string();
+            return true;
+        }
+        if self.upload_menu.take().is_some() {
+            self.last_action = "upload-menu-close".to_string();
+            return true;
+        }
+        false
+    }
+}
+
+impl AppInteractions {
+    /// The active destination's key — the published `screen`. The
+    /// full-frame family ranks above the dashboard's screens: React serves
+    /// those routes outside the dashboard layout.
+    fn screen_key(&self) -> &'static str {
+        if let Some(misc) = &self.misc_screen {
+            misc.key()
+        } else if self.admin_screen {
+            "admin"
+        } else if self.dev_screen {
+            "dev"
+        } else if self.workflows_screen {
+            "workflows"
+        } else if self.share_panel.is_some() {
+            "drive-share"
+        } else if self.move_picker.is_some() {
+            "drive-move"
+        } else if self.drive_file.is_some() {
+            "drive-file"
+        } else if self.drive_screen {
+            "drive"
+        } else if self.project_detail.is_some() {
+            "project-detail"
+        } else if self.projects_screen {
+            "projects"
+        } else if self.tag_detail.is_some() {
+            "tag-detail"
+        } else if self.tags_screen {
+            "tags"
+        } else if self.codes_screen {
+            "codes"
+        } else if self.search_screen {
+            "search"
+        } else if self.settings_screen {
+            "settings"
+        } else if self.parse_screen {
+            "parse"
+        } else if self.onboarding_screen {
+            "onboarding"
+        } else {
+            "chat"
+        }
+    }
+
+    fn upload_surface_live(&self, surface: UploadSurface) -> bool {
+        match surface {
+            UploadSurface::Drive => self.screen_key() == "drive",
+            UploadSurface::Search => self.screen_key() == "search" && self.spec.name == "desktop",
+        }
+    }
+
+    /// The dropdown and the dialog belong to the page they opened from:
+    /// React unmounts them with it, so they leave with the destination.
+    fn prune_upload_overlays(&mut self) {
+        let menu_live = self
+            .upload_menu
+            .as_ref()
+            .map(|menu| self.upload_surface_live(menu.surface));
+        if menu_live == Some(false) {
+            self.upload_menu = None;
+        }
+        let dialog_live = self
+            .folder_upload
+            .as_ref()
+            .map(|dialog| self.upload_surface_live(dialog.surface));
+        if dialog_live == Some(false) {
+            self.folder_upload = None;
+        }
+    }
+
+    fn open_upload_menu(&mut self, surface: UploadSurface, anchor: (f64, f64)) {
+        self.upload_menu = Some(UploadMenu { surface, anchor });
+        self.last_action = "upload-menu-open".to_string();
+    }
+
+    /// React's FileUploadDropdown items, in order; Folder upload only once
+    /// the runtime can open a directory picker.
+    fn upload_menu_labels(&self) -> Vec<&'static str> {
+        if self.folder_upload_capable {
+            vec!["File upload", "Folder upload"]
+        } else {
+            vec!["File upload"]
+        }
+    }
+
+    fn upload_menu_box(&mut self) -> Option<UploadRect> {
+        let anchor = self.upload_menu.as_ref()?.anchor;
+        let labels = self.upload_menu_labels();
+        let mut widest = 0.0f64;
+        for label in &labels {
+            widest = widest.max(self.measure_width_at(label, 14.0));
+        }
+        let width = (UPLOAD_MENU_CHROME_W + widest).ceil().max(128.0);
+        let height = labels.len() as f64 * UPLOAD_MENU_ROW_H + 10.0;
+        // collisionPadding={24}
+        let x = anchor
+            .0
+            .clamp(24.0, (self.spec.width - width - 24.0).max(24.0));
+        let y = anchor
+            .1
+            .clamp(24.0, (self.spec.height - height - 24.0).max(24.0));
+        Some((x, y, width, height))
+    }
+
+    fn upload_menu_option_rects(&mut self) -> Vec<(String, UploadRect)> {
+        let Some((bx, by, bw, _)) = self.upload_menu_box() else {
+            return Vec::new();
+        };
+        self.upload_menu_labels()
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label.to_string(),
+                    (
+                        bx + 5.0,
+                        by + 5.0 + i as f64 * UPLOAD_MENU_ROW_H,
+                        bw - 10.0,
+                        UPLOAD_MENU_ROW_H,
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// The dropdown's taps: File upload rides the shared file lane, Folder
+    /// upload opens the dialog, an outside tap closes (Radix's modal menu —
+    /// it reaches nothing beneath).
+    fn dispatch_upload_menu_tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        let hit = self
+            .upload_menu_option_rects()
+            .into_iter()
+            .find(|(_, rect)| upload_rect_contains(*rect, x, y))
+            .map(|(label, _)| label);
+        let inside = self
+            .upload_menu_box()
+            .is_some_and(|rect| upload_rect_contains(rect, x, y));
+        let Some(surface) = self.upload_menu.as_ref().map(|menu| menu.surface) else {
+            return self.outcome(0);
+        };
+        match hit.as_deref() {
+            Some("File upload") => {
+                self.upload_menu = None;
+                self.last_action = "drive-header-upload".to_string();
+            }
+            Some("Folder upload") => {
+                self.upload_menu = None;
+                self.open_folder_upload(surface);
+            }
+            _ if inside => return self.outcome(0),
+            _ => {
+                self.upload_menu = None;
+                self.last_action = "upload-menu-close".to_string();
+            }
+        }
+        self.outcome(1)
+    }
+
+    /// React's FolderUploadDialog opens fresh (its open effect resets the
+    /// groups); the parent is `parentId ?? fileId ?? undefined`.
+    fn open_folder_upload(&mut self, surface: UploadSurface) {
+        let parent_id = match surface {
+            UploadSurface::Drive => self
+                .drive_target
+                .as_ref()
+                .map(|target| target.id.clone())
+                .filter(|id| !id.is_empty()),
+            UploadSurface::Search => None,
+        };
+        self.folder_upload = Some(FolderUploadDialog {
+            surface,
+            parent_id,
+            groups: Vec::new(),
+            batches: Vec::new(),
+            uploading: false,
+            drag_over: false,
+        });
+        self.focus = false;
+        self.caret_on = false;
+        self.last_action = "folder-upload-open".to_string();
+    }
+
+    /// The dialog's geometry: centered (top/left 50%), sm:max-w-md, p-6;
+    /// the header, the folder list (max-h-52, rows that fit), the zone,
+    /// and the right-aligned buttons.
+    fn folder_upload_layout(&mut self) -> Option<FolderUploadLayout> {
+        let dialog = self.folder_upload.clone()?;
+        let width = FOLDER_DIALOG_W.min(self.spec.width - 32.0);
+        let content_w = width - 2.0 * FOLDER_DIALOG_PAD;
+        let description_lines =
+            self.measure_lines_at(FOLDER_DIALOG_DESCRIPTION, 14.0, content_w) as f64;
+        let group_count = dialog.groups.len();
+        let list_h = if group_count == 0 {
+            0.0
+        } else {
+            (group_count as f64 * FOLDER_ROW_H + 1.0).min(FOLDER_LIST_MAX_H)
+        };
+        let zone_h = if dialog.drag_over {
+            FOLDER_ZONE_DRAG_H
+        } else {
+            FOLDER_ZONE_H
+        };
+        let header_h = 18.0 + 8.0 + description_lines * 20.0;
+        let content_h = if group_count > 0 {
+            list_h + 12.0 + zone_h
+        } else {
+            zone_h
+        };
+        let height = FOLDER_DIALOG_PAD
+            + header_h
+            + 16.0
+            + content_h
+            + 16.0
+            + 8.0
+            + FOLDER_BUTTON_H
+            + FOLDER_DIALOG_PAD;
+        let x = ((self.spec.width - width) / 2.0).round();
+        let y = ((self.spec.height - height) / 2.0).round();
+        let content_x = x + FOLDER_DIALOG_PAD;
+        let title_y = y + FOLDER_DIALOG_PAD;
+        let description_y = title_y + 26.0;
+        let mut cursor = description_y + description_lines * 20.0 + 16.0;
+        let (list, rows) = if group_count > 0 {
+            let list = (content_x, cursor, content_w, list_h);
+            let visible = (((list_h - 1.0) / FOLDER_ROW_H).floor() as usize).min(group_count);
+            let rows = (0..visible)
+                .map(|index| {
+                    let row_y = cursor + 0.5 + index as f64 * FOLDER_ROW_H;
+                    FolderRowLayout {
+                        index,
+                        row: (content_x, row_y, content_w, FOLDER_ROW_H),
+                        remove: (content_x + content_w - 36.0, row_y + 10.0, 24.0, 24.0),
+                    }
+                })
+                .collect();
+            cursor += list_h + 12.0;
+            (Some(list), rows)
+        } else {
+            (None, Vec::new())
+        };
+        let zone = (content_x, cursor, content_w, zone_h);
+        cursor += zone_h + 16.0 + 8.0;
+        let label = folder_upload_label(&dialog);
+        let spinner_slot = if dialog.uploading { 24.0 } else { 0.0 };
+        let upload_w = (self.measure_width_at(&label, 14.0) + 24.0 + spinner_slot).ceil();
+        let cancel_w = (self.measure_width_at("Cancel", 14.0) + 24.0).ceil();
+        let upload = (
+            content_x + content_w - upload_w,
+            cursor,
+            upload_w,
+            FOLDER_BUTTON_H,
+        );
+        let cancel = (upload.0 - 8.0 - cancel_w, cursor, cancel_w, FOLDER_BUTTON_H);
+        Some(FolderUploadLayout {
+            dialog: (x, y, width, height),
+            close: (x + width - 36.0, y + 12.0, 24.0, 24.0),
+            content_x,
+            content_w,
+            title_y,
+            description_y,
+            list,
+            rows,
+            zone,
+            cancel,
+            upload,
+        })
+    }
+
+    /// The dialog's taps (modal): the close X or an outside tap closes; a
+    /// row's X removes its folder; the zone opens the picker; Cancel
+    /// closes; Upload commits. Cancel, the X buttons, and Upload are
+    /// disabled while uploading (the close X and the outside tap are not).
+    fn dispatch_folder_upload_tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        let Some(layout) = self.folder_upload_layout() else {
+            return self.outcome(0);
+        };
+        let Some(dialog) = self.folder_upload.clone() else {
+            return self.outcome(0);
+        };
+        if upload_rect_contains(layout.close, x, y) || !upload_rect_contains(layout.dialog, x, y) {
+            self.folder_upload = None;
+            self.last_action = "folder-upload-close".to_string();
+            return self.outcome(1);
+        }
+        if let Some(row) = layout
+            .rows
+            .iter()
+            .find(|row| upload_rect_contains(row.remove, x, y))
+        {
+            if dialog.uploading {
+                return self.outcome(0);
+            }
+            let id = dialog.groups[row.index].id.clone();
+            if let Some(open) = self.folder_upload.as_mut() {
+                open.groups.retain(|group| group.id != id);
+            }
+            self.last_action = format!("folder-upload-remove:{id}");
+            return self.outcome(1);
+        }
+        if upload_rect_contains(layout.zone, x, y) {
+            self.folder_upload_picks += 1;
+            self.last_action = format!("folder-upload-pick:{}", self.folder_upload_picks);
+            return self.outcome(1);
+        }
+        if upload_rect_contains(layout.cancel, x, y) {
+            if dialog.uploading {
+                return self.outcome(0);
+            }
+            self.folder_upload = None;
+            self.last_action = "folder-upload-cancel".to_string();
+            return self.outcome(1);
+        }
+        if upload_rect_contains(layout.upload, x, y) {
+            if dialog.uploading || dialog.groups.is_empty() {
+                return self.outcome(0);
+            }
+            self.commit_folder_upload();
+            return self.outcome(1);
+        }
+        self.outcome(0)
+    }
+
+    /// React's handleUpload: every group's files and empty subfolder paths
+    /// ride one commit; the dialog shows Uploading... until the bridge
+    /// starts (or fails) it.
+    fn commit_folder_upload(&mut self) {
+        let Some(dialog) = self.folder_upload.as_mut() else {
+            return;
+        };
+        self.folder_upload_seq += 1;
+        let seq = self.folder_upload_seq;
+        let files = dialog
+            .groups
+            .iter()
+            .flat_map(|group| group.files.iter().map(|path| (group.batch, path.clone())))
+            .collect();
+        let empty_folder_paths = dialog
+            .groups
+            .iter()
+            .flat_map(|group| group.empty_subfolder_paths.iter().cloned())
+            .collect();
+        dialog.uploading = true;
+        self.folder_upload_commit = Some(FolderUploadCommit {
+            seq,
+            parent_id: dialog.parent_id.clone(),
+            files,
+            empty_folder_paths,
+        });
+        self.last_action = format!("folder-upload-commit:{seq}");
+    }
+
+    fn add_folder_upload_entries_core(&mut self, entries_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(entries_json)
+            .map_err(|err| format!("invalid folder entries envelope: {err}"))?;
+        let entries = value
+            .as_object()
+            .ok_or_else(|| "folder entries are not an object".to_string())?;
+        let batch = entries
+            .get("batch")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "folder entries carry no batch".to_string())?;
+        let from_drop = match entries.get("source").and_then(Value::as_str) {
+            Some("picker") => false,
+            Some("drop") => true,
+            _ => return Err("folder entries carry no known source".to_string()),
+        };
+        let files = parse_folder_paths(entries.get("files"), "files", true)?;
+        let empty_paths = parse_folder_paths(entries.get("emptyFolderPaths"), "emptyFolderPaths", false)?;
+        let Some(dialog) = self.folder_upload.as_mut() else {
+            return Ok(0);
+        };
+        if dialog.batches.contains(&batch) {
+            return Err(format!("folder entries reuse batch {batch}"));
+        }
+        dialog.batches.push(batch);
+        // React's shouldExcludeFile, and handleDrop's folder-only rule
+        // (a dropped top-level file is not a folder).
+        let files: Vec<String> = files
+            .into_iter()
+            .filter(|path| path.rsplit('/').next() != Some(".DS_Store"))
+            .filter(|path| !from_drop || path.contains('/'))
+            .collect();
+        let groups = group_folder_entries(batch, &files, &empty_paths);
+        let added = groups.len() as u32;
+        dialog.groups.extend(groups);
+        Ok(added)
+    }
+
+    fn upload_menu_json(&mut self) -> Value {
+        let Some(surface) = self.upload_menu.as_ref().map(|menu| menu.surface) else {
+            return Value::Null;
+        };
+        let options: Vec<Value> = self
+            .upload_menu_option_rects()
+            .into_iter()
+            .map(|(label, rect)| {
+                json!({"label": label, "x": rect.0, "y": rect.1, "width": rect.2, "height": rect.3})
+            })
+            .collect();
+        json!({"surface": surface.as_str(), "options": options})
+    }
+
+    fn folder_upload_json(&mut self) -> Value {
+        let Some(layout) = self.folder_upload_layout() else {
+            return Value::Null;
+        };
+        let Some(dialog) = self.folder_upload.clone() else {
+            return Value::Null;
+        };
+        let (total_files, total_empty) = folder_upload_totals(&dialog);
+        let groups: Vec<Value> = dialog
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(index, group)| {
+                let items = group.files.len() + group.empty_subfolder_paths.len();
+                let remove = layout
+                    .rows
+                    .iter()
+                    .find(|row| row.index == index)
+                    .map(|row| upload_rect_json(row.remove))
+                    .unwrap_or(Value::Null);
+                json!({
+                    "id": group.id,
+                    "batch": group.batch,
+                    "name": group.name,
+                    "items": items,
+                    "itemsLabel": folder_items_label(items),
+                    "remove": remove,
+                })
+            })
+            .collect();
+        json!({
+            "open": true,
+            "surface": dialog.surface.as_str(),
+            "parentId": dialog.parent_id,
+            "groups": groups,
+            "uploading": dialog.uploading,
+            "dragOver": dialog.drag_over,
+            "totalFiles": total_files,
+            "totalEmptyFolders": total_empty,
+            "uploadLabel": folder_upload_label(&dialog),
+            "uploadEnabled": !dialog.uploading && !dialog.groups.is_empty(),
+            "dialog": upload_rect_json(layout.dialog),
+            "close": upload_rect_json(layout.close),
+            "dropZone": upload_rect_json(layout.zone),
+            "cancel": upload_rect_json(layout.cancel),
+            "upload": upload_rect_json(layout.upload),
+        })
+    }
+
+    fn folder_upload_commit_json(&self) -> Value {
+        match &self.folder_upload_commit {
+            Some(commit) => json!({
+                "seq": commit.seq,
+                "parentId": commit.parent_id,
+                "files": commit
+                    .files
+                    .iter()
+                    .map(|(batch, path)| json!({"batch": batch, "path": path}))
+                    .collect::<Vec<_>>(),
+                "emptyFolderPaths": commit.empty_folder_paths,
+            }),
+            None => Value::Null,
+        }
+    }
+
+    fn upload_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        self.prune_upload_overlays();
+        let mut nodes = Vec::new();
+        if let Some(rect) = self.upload_menu_box() {
+            self.paint_upload_menu(&mut nodes, rect);
+        }
+        if let Some(layout) = self.folder_upload_layout() {
+            self.paint_folder_upload_dialog(&mut nodes, &layout);
+        }
+        nodes
+    }
+
+    /// React's DropdownMenuContent (bg-surface, rounded-popover, border,
+    /// p-1, shadow-md) with its items. FileArrowUpIcon and BoxArrowUpIcon
+    /// are the icon lane's (not yet registered): their 16px slots stay
+    /// empty in the interim.
+    fn paint_upload_menu(&mut self, nodes: &mut Vec<SceneNode>, rect: UploadRect) {
+        let (x, y, w, h) = rect;
+        let z = Z_UPLOAD_MENU;
+        nodes.push(SceneNode::Shadow {
+            x,
+            y,
+            width: w,
+            height: h,
+            radius: 12.0,
+            color_rgba: COLOR_UPLOAD_SHADOW,
+            offset_x: 0.0,
+            offset_y: 4.0,
+            blur_radius: 6.0,
+            spread: -1.0,
+            z_index: z,
+        });
+        nodes.push(rounded(x, y, w, h, 12.0, COLOR_WHITE, COLOR_PAGE_BORDER, 1.0, z + 1));
+        for (label, (ox, oy, _, _)) in self.upload_menu_option_rects() {
+            nodes.push(upload_text(
+                &label,
+                ox + UPLOAD_MENU_LABEL_INSET,
+                oy + 5.0,
+                14.0,
+                20.0,
+                COLOR_TEXT,
+                z + 2,
+                400,
+            ));
+        }
+    }
+
+    /// React's FolderUploadDialog over its DialogOverlay. UploadSimpleIcon
+    /// and SpinnerIcon are the icon lane's (not yet registered): their
+    /// slots stay empty in the interim; FolderIcon and XIcon paint.
+    fn paint_folder_upload_dialog(&mut self, nodes: &mut Vec<SceneNode>, layout: &FolderUploadLayout) {
+        let Some(dialog) = self.folder_upload.clone() else {
+            return;
+        };
+        let z = Z_FOLDER_DIALOG;
+        let (dx, dy, dw, dh) = layout.dialog;
+        nodes.push(SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.spec.width,
+            height: self.spec.height,
+            color_rgba: COLOR_DIALOG_SCRIM,
+            z_index: z,
+        });
+        nodes.push(SceneNode::Shadow {
+            x: dx,
+            y: dy,
+            width: dw,
+            height: dh,
+            radius: 20.0,
+            color_rgba: COLOR_UPLOAD_SHADOW,
+            offset_x: 0.0,
+            offset_y: 10.0,
+            blur_radius: 15.0,
+            spread: -3.0,
+            z_index: z + 1,
+        });
+        nodes.push(rounded(dx, dy, dw, dh, 20.0, COLOR_PAGE_BG, COLOR_PAGE_BORDER, 1.0, z + 2));
+        nodes.push(icon_node("icon-x", layout.close, z + 3));
+        nodes.push(upload_text(
+            FOLDER_DIALOG_TITLE,
+            layout.content_x,
+            layout.title_y,
+            18.0,
+            18.0,
+            COLOR_TEXT,
+            z + 3,
+            600,
+        ));
+        let mut description = upload_text(
+            FOLDER_DIALOG_DESCRIPTION,
+            layout.content_x,
+            layout.description_y,
+            14.0,
+            20.0,
+            COLOR_MUTED_TEXT,
+            z + 3,
+            400,
+        );
+        if let SceneNode::Text { max_width_px, .. } = &mut description {
+            *max_width_px = Some(layout.content_w);
+        }
+        nodes.push(description);
+
+        if let Some((lx, ly, lw, lh)) = layout.list {
+            nodes.push(rounded(lx, ly, lw, lh, 10.0, Rgba::TRANSPARENT, COLOR_PAGE_BORDER, 1.0, z + 3));
+            for row in &layout.rows {
+                let group = &dialog.groups[row.index];
+                let (rx, ry, rw, rh) = row.row;
+                if row.index + 1 < dialog.groups.len() {
+                    nodes.push(SceneNode::Rect {
+                        x: rx,
+                        y: ry + rh - 0.5,
+                        width: rw,
+                        height: 1.0,
+                        color_rgba: COLOR_PAGE_BORDER,
+                        z_index: z + 3,
+                    });
+                }
+                nodes.push(icon_node("icon-folder", (rx + 12.0, ry + 14.0, 16.0, 16.0), z + 4));
+                let items_label =
+                    folder_items_label(group.files.len() + group.empty_subfolder_paths.len());
+                let label_w = self.measure_width_at(&items_label, 14.0);
+                let (bx, by, bw, bh) = row.remove;
+                let label_x = bx - 12.0 - label_w;
+                nodes.push(upload_text(
+                    &items_label,
+                    label_x,
+                    ry + 12.0,
+                    14.0,
+                    20.0,
+                    COLOR_MUTED_TEXT,
+                    z + 4,
+                    400,
+                ));
+                let name_x = rx + 40.0;
+                nodes.push(left_text(
+                    &group.name,
+                    name_x,
+                    ry + 12.0,
+                    (label_x - 12.0 - name_x).max(8.0),
+                    20.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 4,
+                ));
+                nodes.push(SceneNode::Image {
+                    image_id: "icon-x".to_string(),
+                    x: bx + (bw - 14.0) / 2.0,
+                    y: by + (bh - 14.0) / 2.0,
+                    width: 14.0,
+                    height: 14.0,
+                    z_index: z + 4,
+                });
+            }
+        }
+
+        self.paint_folder_zone(nodes, layout.zone, dialog.drag_over, z + 3);
+
+        let (cx, cy, cw, ch) = layout.cancel;
+        let (fill, stroke, ink) = if dialog.uploading {
+            (COLOR_DISABLED_FILL, Rgba::TRANSPARENT, COLOR_DISABLED_TEXT)
+        } else {
+            (COLOR_WHITE, COLOR_PAGE_BORDER, COLOR_TEXT)
+        };
+        nodes.push(rounded(cx, cy, cw, ch, 8.0, fill, stroke, 1.0, z + 3));
+        nodes.push(with_weight(
+            centered_text("Cancel", cx, cy, cw, ch, 14.0, ink, z + 4),
+            500,
+        ));
+        let (ux, uy, uw, uh) = layout.upload;
+        let enabled = !dialog.uploading && !dialog.groups.is_empty();
+        let (fill, ink) = if enabled {
+            (COLOR_PRIMARY, COLOR_WHITE)
+        } else {
+            (COLOR_DISABLED_FILL, COLOR_DISABLED_TEXT)
+        };
+        nodes.push(rounded(ux, uy, uw, uh, 8.0, fill, Rgba::TRANSPARENT, 0.0, z + 3));
+        let label = folder_upload_label(&dialog);
+        let lead = if dialog.uploading { 24.0 } else { 0.0 };
+        nodes.push(with_weight(
+            centered_text(&label, ux + lead, uy, uw - lead, uh, 14.0, ink, z + 4),
+            500,
+        ));
+    }
+
+    /// React's drop zone: the dashed rounded card (border-2), the folder
+    /// glyph and its two lines at rest, the primary-tinted Drop folders
+    /// here while a file drag hovers.
+    fn paint_folder_zone(&mut self, nodes: &mut Vec<SceneNode>, zone: UploadRect, drag_over: bool, z: i64) {
+        let (zx, zy, zw, zh) = zone;
+        let (fill, border, gap_fill, ink) = if drag_over {
+            (
+                COLOR_FOLDER_ZONE_DRAG_FILL,
+                COLOR_PRIMARY,
+                COLOR_FOLDER_ZONE_DRAG_FILL,
+                COLOR_PRIMARY,
+            )
+        } else {
+            (
+                Rgba::TRANSPARENT,
+                COLOR_FOLDER_ZONE_BORDER,
+                COLOR_PAGE_BG,
+                COLOR_MUTED_TEXT,
+            )
+        };
+        nodes.push(rounded(zx, zy, zw, zh, 10.0, fill, border, 2.0, z));
+        for (gx, gy, gw, gh) in folder_zone_dash_gaps(zone) {
+            nodes.push(SceneNode::Rect {
+                x: gx,
+                y: gy,
+                width: gw,
+                height: gh,
+                color_rgba: gap_fill,
+                z_index: z + 1,
+            });
+        }
+        if drag_over {
+            nodes.push(with_weight(
+                centered_text(FOLDER_ZONE_DROP, zx, zy + 74.0, zw, 20.0, 14.0, ink, z + 2),
+                500,
+            ));
+            return;
+        }
+        nodes.push(SceneNode::Image {
+            image_id: "icon-folder".to_string(),
+            x: zx + zw / 2.0 - 16.0,
+            y: zy + 34.0,
+            width: 32.0,
+            height: 32.0,
+            z_index: z + 2,
+        });
+        nodes.push(with_weight(
+            centered_text(FOLDER_ZONE_TITLE, zx, zy + 74.0, zw, 20.0, 14.0, ink, z + 2),
+            500,
+        ));
+        nodes.push(centered_text(
+            FOLDER_ZONE_HINT,
+            zx,
+            zy + 96.0,
+            zw,
+            20.0,
+            12.0,
+            ink,
+            z + 2,
+        ));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AppInteractions {
+    /// The folder entries' adopt with plain error text, for the native
+    /// error-path tests.
+    pub fn add_folder_upload_entries_native(&mut self, entries_json: &str) -> Result<u32, String> {
+        self.add_folder_upload_entries_core(entries_json)
     }
 }
