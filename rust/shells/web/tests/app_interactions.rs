@@ -28975,3 +28975,42 @@ fn the_admin_outcomes_page_paints_the_empty_copies_and_rejects_malformed() {
         assert!(d.apply_admin_outcomes_data_native(malformed).is_err(), "{malformed}");
     }
 }
+
+#[test]
+fn every_admin_page_lane_leaves_the_at_rest_frame_untouched() {
+    // Every admin data lane's adopt is a data-layer change: with the admin
+    // surface closed the at-rest frame stays byte-identical, and the scroll
+    // dial is inert off the admin screen.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_admin_members_data_native(&admin_members_envelope()).unwrap();
+    d.apply_admin_action_requests_data_native(&admin_requests_envelope()).unwrap();
+    d.apply_admin_budgets_data_native(&admin_budgets_envelope()).unwrap();
+    d.apply_admin_workflows_data_native(&admin_workflows_envelope(), NOW_MS).unwrap();
+    d.apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS).unwrap();
+    d.apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS).unwrap();
+    d.apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS).unwrap();
+    d.apply_admin_parsing_data_native(&admin_parsing_envelope()).unwrap();
+    d.apply_admin_forecast_data_native(&admin_forecast_envelope()).unwrap();
+    d.apply_admin_implementation_data_native(&admin_implementation_envelope(), NOW_MS).unwrap();
+    d.apply_admin_outcomes_data_native(&admin_outcomes_envelope()).unwrap();
+    assert!(!d.scroll_admin_native(500.0), "the scroll dial is inert off the admin screen");
+    let after = composed_nodes(&d.compose(base.clone()).expect("compose at rest"));
+    assert_eq!(after.len(), before.len(), "no overlays at rest with every admin page adopted");
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+    // And a composed admin page is deterministic: two composes of the same
+    // state are byte-identical.
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_USAGE);
+    let first = d.compose(representative_desktop_base()).unwrap();
+    let second = d.compose(representative_desktop_base()).unwrap();
+    assert_eq!(first, second, "the at-rest composed page is byte-identical across composes");
+}
