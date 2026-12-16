@@ -28603,8 +28603,9 @@ impl TagDetailRow {
 
 /// React's IndexedToggle Switch: the default h-6 w-11 track at scale-125.
 const TAG_INDEX_SWITCH_SIZE: (f64, f64) = (55.0, 30.0);
-/// The toggle's unchecked track (React's data-[state=unchecked]:bg-gray-300).
-const COLOR_GRAY_300: Rgba = Rgba(209, 213, 219, 255);
+/// The toggle's unchecked track (React's data-[state=unchecked]:bg-gray-300 —
+/// drive-next keeps Tailwind v4's default gray, oklch(87.2% 0.01 258.338)).
+const COLOR_GRAY_300: Rgba = Rgba(209, 213, 220, 255);
 
 /// React's `new Date(iso).toLocaleString()` for an en-US server render
 /// ("12/1/2026, 10:05:00 AM"), read in UTC — the server-rendered page's
