@@ -4562,7 +4562,7 @@ def test_scene_runtime_types_svg_blobs_before_the_image_decode():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_overlay_svg_icons_decode_through_the_shipped_glue_in_chrome(tmp_path: Path):
     """End to end in headless Chrome: the SHIPPED scene-runtime glue fetches
-    and decodes a shipped overlay icon (icon-funnel.svg) to a 16x16 RGBA
+    and decodes a shipped overlay icon (icon-magnifying-glass.svg) to a 16x16 RGBA
     raster with ink, and a PNG still decodes through the same path — the
     boot's overlay registration rides exactly this call."""
     import socket
@@ -4573,7 +4573,7 @@ def test_overlay_svg_icons_decode_through_the_shipped_glue_in_chrome(tmp_path: P
     serve.mkdir()
     shutil.copy(GLUE_PATH, serve / "luvatrix-scene-runtime.js")
     icons_dir = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
-    shutil.copy(icons_dir / "icon-funnel.svg", serve / "icon-funnel.svg")
+    shutil.copy(icons_dir / "icon-magnifying-glass.svg", serve / "icon-magnifying-glass.svg")
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return (
@@ -4596,7 +4596,7 @@ def test_overlay_svg_icons_decode_through_the_shipped_glue_in_chrome(tmp_path: P
 import { fetchImageAssetRgba } from "./luvatrix-scene-runtime.js";
 globalThis.__luvatrixGateOutcome = (async () => {
   const out = { status: "ok" };
-  for (const [name, url] of [["svg", "./icon-funnel.svg"], ["png", "./dot.png"]]) {
+  for (const [name, url] of [["svg", "./icon-magnifying-glass.svg"], ["png", "./dot.png"]]) {
     try {
       const rgba = await fetchImageAssetRgba(url);
       let ink = 0;
