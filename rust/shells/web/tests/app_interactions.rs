@@ -15467,6 +15467,345 @@ fn the_home_pill_reaches_the_dev_surface() {
     );
 }
 
+// ── Round 23 (the shell drag-gestures PR): the pointer model's drag ─────────
+// React's queue rows (and every later draggable surface) reorder by
+// DRAG: press on a source, move over a drop target, release to drop.
+// The shell's pointer model owned tap and long-press only. This round
+// adds the GENERIC drag model — sources and drop zones registered in
+// frame coordinates by whichever surface owns them (the queue panel's
+// wiring is a later PR's commit; this PR ships the pointer model and
+// nothing on top):
+// - set_drag_sources / set_drop_zones adopt the frame-coordinate rects
+//   (fail-closed: garbage adopts nothing, a prior list survives);
+// - drag_begin captures the source under the point (0 when none);
+// - drag_move tracks the pointer and reports the drop zone under it;
+// - drag_end drops onto the zone under the point (the drop intent
+//   "drop:{source}:{target}") and cancels silently when released
+//   nowhere.
+// The glue's pointer wiring (down/move/up → the three calls, with the
+// tap and long-press suppressed while a drag runs) ships in the same
+// PR and is pinned by the shipped-glue grep gate.
+
+#[test]
+fn drag_begin_captures_the_source_under_the_point() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        d.set_drag_sources(
+            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32},
+                {"id": "row-2", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+                .to_string()
+        ),
+        2
+    );
+    assert_eq!(
+        d.set_drop_zones(
+            r#"[{"id": "slot-a", "x": 300, "y": 400, "width": 700, "height": 32},
+                {"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+                .to_string()
+        ),
+        2
+    );
+
+    // A press on row-2 captures it; the drag state publishes.
+    assert_eq!(d.drag_begin(500.0, 448.0), 1);
+    let s = state(&mut d);
+    assert_eq!(s["drag"]["sourceId"], "row-2");
+    assert_eq!(s["drag"]["x"], 500.0);
+    assert_eq!(s["drag"]["y"], 448.0);
+    assert!(s["drag"]["overId"].is_null(), "no zone under the press yet");
+
+    // The prior drag's pointer sits inside slot-b: the end drops there.
+    assert_eq!(
+        d.drag_end(500.0, 448.0),
+        1,
+        "the prior drag drops on the zone"
+    );
+    assert_eq!(state(&mut d)["lastAction"], "drop:row-2:slot-b");
+    // A press on no source captures nothing.
+    assert_eq!(d.drag_begin(100.0, 100.0), 0);
+    assert!(state(&mut d)["drag"].is_null(), "no drag session opens");
+}
+
+#[test]
+fn drag_move_tracks_the_pointer_and_reports_the_zone() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_drag_sources(
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string(),
+    );
+    d.set_drop_zones(
+        r#"[{"id": "slot-a", "x": 300, "y": 400, "width": 700, "height": 32},
+            {"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+            .to_string(),
+    );
+
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    // Over slot-b now.
+    assert_eq!(d.drag_move(500.0, 448.0), 1);
+    assert_eq!(state(&mut d)["drag"]["overId"], "slot-b");
+    // Back over slot-a.
+    assert_eq!(d.drag_move(500.0, 416.0), 1);
+    assert_eq!(state(&mut d)["drag"]["overId"], "slot-a");
+    // Off every zone: the hover clears.
+    assert_eq!(d.drag_move(1500.0, 416.0), 0);
+    assert!(state(&mut d)["drag"]["overId"].is_null());
+}
+
+#[test]
+fn drag_end_drops_on_the_zone_and_cancels_nowhere() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_drag_sources(
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string(),
+    );
+    d.set_drop_zones(
+        r#"[{"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#.to_string(),
+    );
+
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    assert_eq!(d.drag_move(500.0, 448.0), 1);
+    assert_eq!(d.drag_end(500.0, 448.0), 1);
+    assert_eq!(state(&mut d)["lastAction"], "drop:row-1:slot-b");
+    assert!(state(&mut d)["drag"].is_null(), "the drag session closed");
+
+    // Released nowhere: a silent cancel, no intent.
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    assert_eq!(d.drag_move(1500.0, 416.0), 0);
+    assert_eq!(d.drag_end(1500.0, 416.0), 0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "drop:row-1:slot-b",
+        "the last intent stands; the cancel is silent"
+    );
+    assert!(state(&mut d)["drag"].is_null());
+}
+
+#[test]
+fn drag_adoption_fails_closed_and_survives_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(d.set_drag_sources("not json".to_string()), 0);
+    assert_eq!(d.set_drop_zones("also not json".to_string()), 0);
+
+    // A prior list survives a garbage re-adopt.
+    assert_eq!(
+        d.set_drag_sources(
+            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string()
+        ),
+        1
+    );
+    assert_eq!(d.set_drag_sources("still not json".to_string()), 0);
+    assert_eq!(
+        d.drag_begin(500.0, 416.0),
+        1,
+        "the adopted source still drags"
+    );
+    assert_eq!(d.drag_end(500.0, 416.0), 0);
+}
+
+// ── Workflows parity, slice 5b: the Nomic gallery ────────────────────────────
+// React's /workflows page carries a Nomic tab beside All/Private: the seeded
+// template gallery, grouped into three category sections (Design and
+// Engineering / Preconstruction / Operations — categorizeNomicWorkflow maps
+// by display name, unlisted names fall to Design and Engineering), each card
+// an image block with the class badge over it, the name, the description,
+// Run and Clone & Edit buttons, and a cost estimate. The shell renders it
+// React-derived: no Figma frame exists for the gallery in the compiled
+// design file (the same verified call the browse page carries), so the
+// card geometry follows React's own styles.
+
+/// The seeded Nomic templates, as the /workflows page's nomicWorkflows prop
+/// carries them (the real catalog ids — the cost model keys its per-template
+/// priors by these — with names matching the catalog so the category map
+/// applies).
+fn nomic_gallery_data() -> String {
+    r#"[
+    {"id": "ada3a8ca-a75f-4fec-a77f-b619282c8072", "name": "Drawing Review",
+     "description": "Review drawings against your standards.",
+     "inputs": "Drawings", "outputs": "Review reports",
+     "workflowClass": "Quality", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "019e6b0e-fad9-77b5-a872-6ff377369cc3", "name": "RFI Anticipator",
+     "description": "Surface RFIs before they bite.",
+     "inputs": "Drawings, specs", "outputs": "RFI register",
+     "workflowClass": "Coordination", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d",
+     "name": "Invoice Processing Automation",
+     "description": "Pull data out of invoices.",
+     "inputs": "Invoices", "outputs": "Structured line items",
+     "workflowClass": "Finance", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "3f2a1b0c-9d8e-7f6a-5b4c-3d2e1f0a9b8c",
+     "name": "RFP response drafter",
+     "description": "Draft proposals from the bid package.",
+     "inputs": "RFP package", "outputs": "Draft response",
+     "workflowClass": "Preconstruction", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true},
+    {"id": "2c1b0a99-8e7d-6f5a-4b3c-2d1e0f9a8b7c",
+     "name": "Submittal Log Generator",
+     "description": "Generate the submittal log from the drawings.",
+     "inputs": "Drawings", "outputs": "Submittal log",
+     "workflowClass": "Coordination", "isAdmin": true, "isOwner": true,
+     "hasReleasedVersion": true}
+]"#
+    .to_string()
+}
+
+#[test]
+fn the_nomic_gallery_adopts_the_seeded_templates_through_its_own_lane() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let adopted = d
+        .apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    assert_eq!(adopted, 5, "every well-formed row adopts");
+    // A malformed envelope adopts nothing and errors; an empty array is a
+    // valid gallery and clears it.
+    assert!(d
+        .apply_nomic_workflows_page_data_native("{", WORKFLOWS_NOW_MS)
+        .is_err());
+    assert_eq!(
+        d.apply_nomic_workflows_page_data_native("[]", WORKFLOWS_NOW_MS)
+            .expect("empty is valid"),
+        0
+    );
+}
+
+#[test]
+fn the_nomic_tab_switches_the_main_column_to_the_gallery() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt the browse rows");
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt the templates");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    // The gallery's category headers and cards paint; the browse table does
+    // not (React's tab owns the main column).
+    assert!(
+        texts.iter().any(|t| t == "Design and Engineering"),
+        "the first category section paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Drawing Review"),
+        "the template card paints: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Bid leveler"),
+        "the browse table's row drops out on the gallery tab: {texts:?}"
+    );
+}
+
+#[test]
+fn the_gallery_groups_the_templates_into_reacts_categories() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    let s = state(&mut d);
+    let sections = s["workflowsGallery"]["sections"]
+        .as_array()
+        .expect("the gallery publishes its sections");
+    let names: Vec<&str> = sections
+        .iter()
+        .map(|sec| sec["name"].as_str().expect("the section's name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Design and Engineering", "Preconstruction", "Operations"],
+        "React's category order, only non-empty sections"
+    );
+    let first_cards = sections[0]["cards"].as_array().expect("cards");
+    assert!(
+        first_cards
+            .iter()
+            .any(|c| c["name"].as_str() == Some("Drawing Review")),
+        "Drawing Review lands in Design and Engineering"
+    );
+    let ops = sections[2]["cards"].as_array().unwrap();
+    assert_eq!(
+        ops.len(),
+        2,
+        "RFP drafter and invoice processing in Operations"
+    );
+}
+
+#[test]
+fn the_gallery_cards_carry_reacts_card_fields() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    let s = state(&mut d);
+    let sections = s["workflowsGallery"]["sections"].as_array().unwrap();
+    let card = &sections[0]["cards"].as_array().unwrap()[0];
+    assert_eq!(card["name"], "Drawing Review");
+    assert_eq!(card["badge"], "Quality", "the workflowClass badge");
+    assert_eq!(
+        card["imageId"], "nomic-ada3a8ca-a75f-4fec-a77f-b619282c8072",
+        "the card's image node id (the boot's seam registers the bytes)"
+    );
+    assert_eq!(card["imageUrl"], "/nomic-workflows/drawing-review.jpg");
+    for key in ["runRect", "cloneRect", "costText"] {
+        assert!(
+            card.get(key).is_some(),
+            "the card publishes {key} (the rects contract)"
+        );
+    }
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Clone & Edit"),
+        "the clone button's label paints (present, unbridged)"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("Est. ")),
+        "the cost estimate paints"
+    );
+}
+
+#[test]
+fn the_gallery_run_tap_publishes_the_run_intent_and_clone_its_own() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_nomic_workflows_page_data_native(&nomic_gallery_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "nomic");
+    let s = state(&mut d);
+    let sections = s["workflowsGallery"]["sections"].as_array().unwrap();
+    let card = &sections[0]["cards"].as_array().unwrap()[0];
+    let run = &card["runRect"];
+    let outcome = d.tap(
+        run["x"].as_f64().unwrap() + run["width"].as_f64().unwrap() / 2.0,
+        run["y"].as_f64().unwrap() + run["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "workflow-run-intent:ada3a8ca-a75f-4fec-a77f-b619282c8072",
+        "the gallery's Run publishes the same intent the table's pill does"
+    );
+    let clone = &card["cloneRect"];
+    let outcome = d.tap(
+        clone["x"].as_f64().unwrap() + clone["width"].as_f64().unwrap() / 2.0,
+        clone["y"].as_f64().unwrap() + clone["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "workflow-clone-intent:ada3a8ca-a75f-4fec-a77f-b619282c8072",
+        "Clone & Edit names its intent (the copy action is unbridged; the \
+         missing clone endpoint is a flagged blocker)"
+    );
+}
+
 // ── Global-search second pass (LPM-23): the features the merged tree
 // unblocks, plus the ⌘K palette and the live status watch. React is the
 // spec (nomic-ai/drive-next dev-alec); no Figma frames exist for the
