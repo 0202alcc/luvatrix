@@ -27814,6 +27814,46 @@ fn the_folder_upload_capability_leaves_the_at_rest_frame_untouched() {
     }
 }
 
+#[test]
+fn the_upload_overlays_cover_the_page_text_beneath_them() {
+    // The renderer draws text after every shape, so a card cannot hide the
+    // text under it by z alone: the dropdown drops the page text it covers,
+    // and the dialog's bg-black/50 overlay halves the text beneath it the
+    // way it halves the shapes.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    d.set_folder_upload_capable(true);
+    let heading = |nodes: &[Value]| -> Option<Value> {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "Search Results")
+            .cloned()
+    };
+    let at_rest = heading(&composed(&mut d, &mapped_desktop_base())).expect("the heading paints");
+    d.tap(340.0, 120.0);
+    assert!(
+        heading(&composed(&mut d, &mapped_desktop_base())).is_none(),
+        "the open dropdown covers the heading under its card"
+    );
+    tap_upload_menu_option(&mut d, "Folder upload");
+    let dimmed = heading(&composed(&mut d, &mapped_desktop_base())).expect("the heading paints");
+    let halve = |c: &Value| c.as_u64().unwrap() / 2;
+    for channel in 0..3 {
+        assert_eq!(
+            dimmed["color_rgba"][channel].as_u64().unwrap(),
+            halve(&at_rest["color_rgba"][channel]),
+            "the overlay halves the text beneath it"
+        );
+    }
+    assert_eq!(dimmed["color_rgba"][3], at_rest["color_rgba"][3]);
+    assert!(d.close_folder_upload());
+    assert_eq!(
+        heading(&composed(&mut d, &mapped_desktop_base())).expect("the heading paints"),
+        at_rest
+    );
+}
+
 /// The folder-upload proof scenes (FOLDER_UPLOAD_PROOF_DIR): the /search
 /// band's open Add files menu, the dialog empty, with folders, mid-drag,
 /// and uploading — rendered by scene-png for the React side-by-sides.
@@ -27828,7 +27868,21 @@ fn dump_folder_upload_proof_scenes() {
         std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
     };
     let mut d = desktop();
-    register_test_font(&mut d);
+    // The proof's layout measures with the fonts the render uses (read
+    // from the caller's directory at run time, never vendored).
+    match std::env::var("FOLDER_UPLOAD_PROOF_FONT_DIR") {
+        Ok(dir) => {
+            for entry in std::fs::read_dir(dir).expect("the proof font dir reads") {
+                let path = entry.expect("a font entry").path();
+                if path.extension().is_some_and(|ext| ext == "ttf") {
+                    let name = path.file_name().unwrap().to_string_lossy().to_string();
+                    d.set_font_bytes(name, std::fs::read(&path).expect("the font reads"))
+                        .expect("the proof font registers");
+                }
+            }
+        }
+        Err(_) => register_test_font(&mut d),
+    }
     open_pass2(&mut d, "site");
     d.set_folder_upload_capable(true);
     d.tap(340.0, 120.0);
