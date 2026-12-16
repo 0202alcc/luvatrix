@@ -38937,8 +38937,8 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     // The codes lane's fixed-ink variants (#472 paints them): the year
     // pills' white trailing glyph, a missing year's muted X, the Status
     // badge's muted missing state (12px), and the legends' / agent view's
-    // state glyphs in the CODES_COLOR_* inks (-emerald #10b981, -amber
-    // #f59e0b, -slate #94a3b8, -rose #f43f5e).
+    // state glyphs in React's Chrome-painted Tailwind v4 inks (-emerald
+    // #00bc7d, -amber #fe9a00, -slate #90a1b9, -rose #ff2056).
     "icon-arrow-square-out-white",
     "icon-x-muted",
     "icon-warning-circle-muted",
