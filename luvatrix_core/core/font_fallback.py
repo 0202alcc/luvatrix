@@ -157,16 +157,116 @@ class ChainFont:
         image.paste(tmp, (round(x + left / f), round(y + top / f)), tmp)
 
 
-def _load_chain_font(font_path: str, size_px: float) -> ChainFont | None:
+# ---------------------------------------------------------------------------
+# Variable-font weight instancing (React parity).
+#
+# The React reference loads ONE variable file per family and asks for any
+# weight through its `wght` axis (drive-next `app/layout.tsx`:
+# `localFont({ src: [{ path: '.../Switzer-Variable.woff2', weight: '100 900' }] })`).
+# Resolution here picks a font FILE by name per weight, which is right for a
+# static family and inert for a variable one: a variable face carries no
+# weight token in its name, so every requested weight landed on the same file
+# and drew that file's DEFAULT instance.
+#
+# These helpers keep the axis policy pure (no PIL import) so the per-glyph
+# chain and the placement goldens stay testable without font bytes.
+# ---------------------------------------------------------------------------
+
+_AXIS_NAME_WEIGHT = "weight"
+_AXIS_TAG_WEIGHT = "wght"
+
+
+def _axis_field(axis, field: str) -> float:
+    """One numeric axis field from a PIL axis descriptor (dict) or any
+    object exposing the same attribute."""
+    value = axis.get(field) if isinstance(axis, dict) else getattr(axis, field, None)
+    return float(value)
+
+
+def _axis_name(axis) -> str:
+    """The axis name, lower-cased: PIL reports `b'Weight'`, and OpenType
+    exposes the same axis as the `wght` tag."""
+    raw = axis.get("name") if isinstance(axis, dict) else getattr(axis, "name", None)
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "replace")
+    return str(raw or "").strip().lower()
+
+
+def _weight_axis_index(axes: list) -> int | None:
+    """Position of the weight axis, matching either spelling."""
+    for index, axis in enumerate(axes):
+        if _axis_name(axis) in (_AXIS_NAME_WEIGHT, _AXIS_TAG_WEIGHT):
+            return index
+    return None
+
+
+def variation_axis_values(axes, weight: int) -> list[float] | None:
+    """Coordinates to instance a variable face at, or None to leave it alone.
+
+    ``None`` means "no weight axis to drive", which is every static font —
+    those keep the historical per-file weight policy untouched. Coordinates
+    are positional: PIL applies them against the font's own declared axis
+    order, so every axis contributes its default and only the weight slot
+    takes the request. The request is clamped into the range the face
+    declares (a wght 200-700 file cannot render 900), and a non-positive
+    request means "the axis default" rather than the minimum.
+    """
+    if not axes:
+        return None
+    declared = list(axes)
+    index = _weight_axis_index(declared)
+    if index is None:
+        return None
+    axis = declared[index]
+    if weight and int(weight) > 0:
+        instance = min(
+            max(float(int(weight)), _axis_field(axis, "minimum")),
+            _axis_field(axis, "maximum"),
+        )
+    else:
+        instance = _axis_field(axis, "default")
+    return [
+        instance if axis_index == index else _axis_field(other, "default")
+        for axis_index, other in enumerate(declared)
+    ]
+
+
+def _instance_weight_axis(font, weight: int) -> None:
+    """Drive the loaded face's weight axis, if it has one.
+
+    Probing a static face is expected to fail (FreeType raises on
+    `get_variation_axes` for a font with no `fvar` table), so the whole
+    probe is best-effort: a face that cannot be instanced keeps the loaded
+    file exactly as before.
+    """
+    if not weight:
+        return
+    try:
+        coords = variation_axis_values(font.get_variation_axes(), int(weight))
+        if coords is None:
+            return
+        font.set_variation_by_axes(coords)
+    except Exception:
+        return
+
+
+def _load_chain_font(font_path: str, size_px: float, *, weight: int = 0) -> ChainFont | None:
     """Load a font at the requested px, falling back to a native bitmap
-    strike (scaled down) when the font is bitmap-only (color emoji)."""
+    strike (scaled down) when the font is bitmap-only (color emoji).
+
+    ``weight`` instances a variable face's `wght` axis; ``0`` leaves the
+    loaded default (the historical behavior, and what the fallback cascade
+    uses — a fallback is there for glyph coverage, not for styling)."""
     from PIL import ImageFont
 
     size = max(1, int(round(size_px)))
     try:
-        return ChainFont(ImageFont.truetype(font_path, size=size))
+        font = ImageFont.truetype(font_path, size=size)
     except Exception:
-        pass
+        font = None
+    if font is not None:
+        _instance_weight_axis(font, weight)
+        return ChainFont(font)
     for strike in _BITMAP_STRIKES:
         if strike <= size:
             continue
@@ -174,6 +274,7 @@ def _load_chain_font(font_path: str, size_px: float) -> ChainFont | None:
             font = ImageFont.truetype(font_path, size=strike)
         except Exception:
             continue
+        _instance_weight_axis(font, weight)
         return ChainFont(font, scale_down=strike / float(size))
     return None
 
@@ -214,7 +315,7 @@ def get_font_chain(font_family: str, size_px: float, weight: int = 400) -> FontC
     if chain is not None:
         return chain
     primary_path = _resolve_system_font_path(font_family, weight)
-    primary = _load_chain_font(primary_path, size_px)
+    primary = _load_chain_font(primary_path, size_px, weight=weight)
     if primary is None:
         # Keep the historical last-resort behavior (PIL default / fallback font).
         primary = ChainFont(_load_font(primary_path, size_px))
