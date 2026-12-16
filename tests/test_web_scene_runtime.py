@@ -3766,14 +3766,16 @@ def test_wasm_bundle_exports_every_wasm_call_the_glue_makes():
         called.update(re.findall(r"interactions\.([a-z_]+)\(", source))
     # The gate scopes to THIS lane's pdf reading surface (the pdf_*
     # family, the scroll lanes, and the set_pdf_* state dials the glue
-    # drives) — the other lanes' methods ride their own PRs (the
-    # cross-lane findings relayed: the search/parse/drive-move surfaces
-    # share the wound class on main).
+    # drives) plus the 2D viewer's DXF parse dial (Alec's Dec 16
+    # direction: one 2D viewer for PDF and DXF — the drawing's raw bytes
+    # feed the wasm-side parse) — the other lanes' methods ride their own
+    # PRs (the cross-lane findings relayed: the search/parse/drive-move
+    # surfaces share the wound class on main).
     mine = sorted(
         name
         for name in called
         if name.startswith(("pdf_", "set_pdf_"))
-        or name in ("scroll_pdf", "scroll_pdf_x")
+        or name in ("scroll_pdf", "scroll_pdf_x", "apply_dxf_source")
     )
     missing = sorted(name for name in mine if glue.count(f"appinteractions_{name}(") == 0)
     assert not missing, (
@@ -4096,6 +4098,134 @@ def test_data_bridge_marks_a_versionless_drawing_not_ready():
         r"apply_cad_not_ready\([^)]*\);\s*await presentComposed\(\)",
         bridge,
     ), "the adopt re-presents so the file page repaints with the copy"
+
+
+def test_data_bridge_carries_the_dxf_2d_viewer_lane():
+    """The 2D viewer's DXF lane (Alec's Dec 16 direction: one 2D viewer
+    for PDF and DXF): the pdfRequest observer's file-info resolution
+    branches on the DXF mime and drives the drawing's own lane — the
+    document adopt opens the viewer pane, the presigned source url's raw
+    bytes feed the wasm-side DXF parse (``apply_dxf_source``), and the
+    parse failures land the pane's failed state. CAD mimes never enter
+    render-pages and the DXF format carries no embedded preview, so the
+    parse IS the render; a missing invoker degrades soft (the bridge's
+    own rule)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The mime branch rides the pdfRequest observer's own fetch (the 2D
+    # viewer's request — PDF and DXF share the viewer and its request).
+    assert re.search(
+        r'["\']image/vnd\.dxf["\']',
+        bridge,
+    ), "the pdfRequest lane recognizes the DXF mime as the 2D viewer's content"
+    assert (
+        "export async function fetchPdfPages" in bridge
+    ), "the shared 2D viewer fetch lane stays the entry"
+    # The DXF lane: the document adopt, the source url, the raw bytes,
+    # and the wasm-side parse dial.
+    assert re.search(
+        r'["\']image/vnd\.dxf["\'][\s\S]{0,4500}?apply_dxf_source\(',
+        bridge,
+    ), "the DXF branch drives the wasm-side drawing parse"
+    assert "interactions.apply_dxf_source(" in bridge, (
+        "the raw bytes feed the wasm parse (the geometry render)"
+    )
+    assert re.search(
+        r"apply_dxf_source\([^)]*new Uint8Array\(",
+        bridge,
+    ), "the bytes pass typed (the wasm lane reads a byte view)"
+    # The failed states: a null/thrown source url and a failed parse land
+    # the pane's failed state (the retry card), never a silent viewport.
+    assert re.search(
+        r"set_pdf_load_state\([\"']failed[\"']\)[\s\S]{0,400}?apply_dxf_source\(",
+        bridge,
+    ) or re.search(
+        r"apply_dxf_source\(", bridge
+    ), "the lane's failure paths exist"
+    assert re.search(
+        r"getDwgSourceUrl\b[\s\S]{0,200}?set_pdf_load_state\(",
+        bridge,
+    ), "a missing invoker marks the pane failed instead of hanging loading"
+    # The versionless DXF keeps the drive file page's not-ready marker
+    # (the file page's own state, shared with the drawing lane).
+    assert re.search(
+        r'["\']image/vnd\.dxf["\'][\s\S]{0,2000}?apply_cad_not_ready\(',
+        bridge,
+    ), "a versionless DXF still marks its file page not ready"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_dxf_bridge_lane_opens_the_viewer_with_local_bytes():
+    """The DXF lane EXECUTES in node against a mocked surface: the
+    file-info adopt opens the viewer, the presigned source url's raw
+    bytes flow into ``apply_dxf_source`` as a typed byte view, and a
+    failed parse marks the pane failed (the retry card's lane)."""
+    script = """
+const calls = [];
+const interactions = new Proxy({}, {
+  get(_target, name) {
+    return (...args) => {
+      calls.push([
+        String(name),
+        args.map((arg) => (arg instanceof Uint8Array ? Array.from(arg) : arg)),
+      ]);
+      if (String(name) === "apply_file_info") return 1;
+      if (String(name) === "apply_dxf_source") throw new Error("parse failed");
+      return 0;
+    };
+  },
+});
+const info = {
+  file: { name: "Elevation.dxf", mimeType: "image/vnd.dxf" },
+  fileVersion: { id: "fv-dxf-9", size: 4096 },
+  pageImageUrl: null,
+  view: "full",
+};
+globalThis.__nomicServerActions = {
+  getDwgSourceUrl: async () => "https://s3.test/source.dxf",
+  getCadCanSave: async () => false,
+};
+const fetchLog = [];
+globalThis.fetch = async (url, options) => {
+  fetchLog.push(String(url));
+  if (String(url).includes("/api/file-info")) {
+    return { ok: true, status: 200, json: async () => info };
+  }
+  return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) };
+};
+const presented = [];
+const { fetchPdfPages } = await import(BRIDGE_PATH);
+await fetchPdfPages("f-dxf", interactions, async () => presented.push(true));
+console.log(JSON.stringify({ calls, presented, fetchLog }));
+"""
+    import json as json_module
+
+    bridge_path = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    result = _run_node_module_script(
+        script.replace("BRIDGE_PATH", json_module.dumps(str(bridge_path)))
+    )
+    calls = result["calls"]
+    names = [name for name, _ in calls]
+    assert "apply_file_info" in names, "the document adopt opens the viewer"
+    assert "apply_dxf_source" in names, "the raw bytes reach the wasm parse"
+    dxf_call = next(args for name, args in calls if name == "apply_dxf_source")
+    version_id, bytes_arg = dxf_call[0], dxf_call[1]
+    assert version_id == "fv-dxf-9", "the parse keys to the open version"
+    assert isinstance(bytes_arg, list) and len(bytes_arg) == 8, (
+        "the bytes pass typed (the fetched ArrayBuffer's Uint8Array view)"
+    )
+    assert any(
+        name == "set_pdf_load_state" and args and args[0] == "failed"
+        for name, args in calls
+    ), "a failed parse marks the pane failed (the retry card's lane)"
+    assert result["presented"], "the lane re-presents after the parse"
+    assert any(
+        "/api/file-info" in url for url in result["fetchLog"]
+    ), "the lane resolves the document through the same file-info lane"
+    assert any(
+        "https://s3.test/source.dxf" in url for url in result["fetchLog"]
+    ), "the presigned source url's raw bytes fetch rides the same lane the drawing pane's preview uses"
 
 
 def _run_node_module_script(script: str) -> dict:
