@@ -1357,17 +1357,19 @@ const CAPS_MENU_MIN_HEIGHT_BELOW: f64 = 240.0;
 const CAPS_ROW_HEIGHT: f64 = 36.0;
 const CAPS_HEADING_HEIGHT: f64 = 30.0;
 const CAPS_FOOTER_HEIGHT: f64 = 44.5;
-/// drive-next's --default-border-width (the `border` utilities' width).
+/// drive-next's --default-border-width (the `border` utilities' width):
+/// the layout insets by it; the paint draws the half-pixel line as a 1px
+/// line at half coverage (what the browser rasterizes at 1x).
 const CAPS_BORDER_WIDTH: f64 = 0.5;
+const CAPS_HAIRLINE: Rgba = Rgba(225, 225, 225, 128);
 const CAPS_MAX_VISIBLE_ICONS: usize = 2;
 /// The z band the popover paints in (above the composer's menus, below
 /// the modal dialogs).
 const Z_CAPS_BAND: i64 = Z_OVERLAY + 40;
-/// React's tokens (apps/drive-next globals.css, oklch → sRGB): --border,
+/// React's tokens (apps/drive-next globals.css, oklch → sRGB):
 /// --surface-subtle (the unchecked switch track), --accent (the
 /// skeletons and the chip fill), --muted-foreground over white, and
-/// --destructive with its /10 fill.
-const CAPS_BORDER: Rgba = Rgba(225, 225, 225, 255);
+/// --destructive with its /10 fill (--border paints as CAPS_HAIRLINE).
 const CAPS_SURFACE_SUBTLE: Rgba = Rgba(225, 225, 225, 255);
 const CAPS_ACCENT: Rgba = Rgba(241, 241, 234, 255);
 const CAPS_MUTED: Rgba = Rgba(130, 133, 131, 255);
@@ -52920,8 +52922,8 @@ impl AppInteractions {
                             cy,
                             radius: 6.0,
                             fill_rgba: COLOR_WHITE,
-                            stroke_rgba: CAPS_BORDER,
-                            stroke_width: CAPS_BORDER_WIDTH,
+                            stroke_rgba: CAPS_HAIRLINE,
+                            stroke_width: 1.0,
                             stroke_align: StrokeAlign::Inside,
                             z_index: Z_OVERLAY + 6 + index as i64,
                         });
@@ -53037,17 +53039,17 @@ impl AppInteractions {
             bh,
             12.0,
             COLOR_WHITE,
-            CAPS_BORDER,
-            CAPS_BORDER_WIDTH,
+            CAPS_HAIRLINE,
+            1.0,
             z + 1,
         ));
         if let Some((sx, sy, sw, sh)) = layout.search {
             nodes.push(SceneNode::Rect {
                 x: sx,
-                y: sy + sh - CAPS_BORDER_WIDTH,
+                y: sy + sh - 1.0,
                 width: sw,
-                height: CAPS_BORDER_WIDTH,
-                color_rgba: CAPS_BORDER,
+                height: 1.0,
+                color_rgba: CAPS_HAIRLINE,
                 z_index: z + 2,
             });
             nodes.push(SceneNode::Image {
@@ -53103,17 +53105,21 @@ impl AppInteractions {
             match &item.kind {
                 CapsItemKind::Heading { label } => {
                     // GroupHeading: h-[30px] items-end px-2 pb-0.5, text-xs
-                    // (20px line) font-medium muted.
-                    nodes.push(text_node_weighted(
+                    // (drive-next's 20px line box) font-medium muted.
+                    let mut text = left_text(
                         label,
                         rx + 8.0,
                         ry + 8.0,
+                        rw - 16.0,
+                        20.0,
                         12.0,
                         CAPS_MUTED,
                         z + 3,
-                        None,
-                        500,
-                    ));
+                    );
+                    if let SceneNode::Text { font_weight, .. } = &mut text {
+                        *font_weight = 500;
+                    }
+                    nodes.push(text);
                 }
                 CapsItemKind::Tool { label, checked, .. } => {
                     // The Globe (Web Search) and the foreground MagnifyingGlass
@@ -53144,8 +53150,8 @@ impl AppInteractions {
                         cy: ry + 18.0,
                         radius: 8.0,
                         fill_rgba: COLOR_WHITE,
-                        stroke_rgba: CAPS_BORDER,
-                        stroke_width: CAPS_BORDER_WIDTH,
+                        stroke_rgba: CAPS_HAIRLINE,
+                        stroke_width: 1.0,
                         stroke_align: StrokeAlign::Inside,
                         z_index: z + 3,
                     });
@@ -53268,8 +53274,8 @@ impl AppInteractions {
                             qh,
                             8.0,
                             COLOR_WHITE,
-                            CAPS_BORDER,
-                            CAPS_BORDER_WIDTH,
+                            CAPS_HAIRLINE,
+                            1.0,
                             z + 3,
                         ));
                         let mut label =
@@ -53288,10 +53294,10 @@ impl AppInteractions {
         if let Some((fx, fy, fw, fh)) = layout.footer {
             nodes.push(SceneNode::Rect {
                 x: bx + CAPS_BORDER_WIDTH,
-                y: fy - 4.0 - CAPS_BORDER_WIDTH,
+                y: fy - 4.0 - 1.0,
                 width: bw - 2.0 * CAPS_BORDER_WIDTH,
-                height: CAPS_BORDER_WIDTH,
-                color_rgba: CAPS_BORDER,
+                height: 1.0,
+                color_rgba: CAPS_HAIRLINE,
                 z_index: z + 2,
             });
             // The foreground PlusIcon is the icon lane's (the register's
