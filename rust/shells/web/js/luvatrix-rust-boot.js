@@ -274,13 +274,20 @@ async function main() {
       // The icon-asset lane: the interactions layer's own chrome paints
       // image nodes whose vector assets ride the runtime's icon dir —
       // registered under their own ids so the wire prep maps them like
-      // every base asset (an unloaded icon drops, never fatal).
-      for (const id of app.interactions.overlay_image_ids()) {
-        if (loadedAssets.has(id)) continue;
+      // every base asset (an unloaded icon drops, never fatal). The
+      // glyphs fetch + decode as one concurrent batch; the inserts keep
+      // the declaration order.
+      const overlayIds = app.interactions
+        .overlay_image_ids()
+        .filter((id) => !loadedAssets.has(id));
+      const overlayRasters = await Promise.allSettled(
+        overlayIds.map((id) => glue.fetchImageAssetRgba(`./runtime/icons/${id}.svg`)),
+      );
+      for (const [index, id] of overlayIds.entries()) {
         try {
-          const rgba = await glue.fetchImageAssetRgba(
-            `./runtime/icons/${id}.svg`,
-          );
+          const outcome = overlayRasters[index];
+          if (outcome.status === "rejected") throw outcome.reason;
+          const rgba = outcome.value;
           await runtime.insert_asset(id, rgba.width, rgba.height, rgba.bytes);
           loadedAssets.set(id, { synthetic: id });
         } catch (error) {

@@ -23138,9 +23138,11 @@ fn a_loaded_document_swaps_the_strip_for_the_file_header() {
         texts.iter().any(|t| t == "Quarterly Report.pdf"),
         "the left header paints the loaded file's name: {texts:?}"
     );
-    assert!(
-        texts.iter().any(|t| t == "Remove document"),
-        "the header's clear affordance paints (the trash glyph's interim labeled control)"
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_eq!(
+        icon_nodes(&nodes, "icon-trash-muted").len(),
+        1,
+        "the header's clear affordance paints React's trash glyph"
     );
 }
 
@@ -28323,6 +28325,252 @@ fn dump_admin_proof_scenes() {
     .expect("the gates adopt");
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
+}
+
+// ── The Phosphor icon lane: the shell chrome's remaining stand-ins ──────────
+// The icon lane (#447) is the project-wide glyph source: React's own
+// Phosphor sources (@phosphor-icons/core 2.1.1, regular weight unless React
+// passes a weight) captured as vector assets with the ink baked per use.
+// These slices swap the chrome's documented stand-ins — label-only
+// interims, outlined circles, text glyphs — for the real glyph nodes at
+// React's geometry. Every painted icon id must be declared: the boot only
+// registers declared ids, and an undeclared one drops from the wire.
+
+fn icon_nodes<'a>(nodes: &'a [Value], id: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == id)
+        .collect()
+}
+fn icon_node_of<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == id)
+        .unwrap_or_else(|| panic!("the {id} glyph paints"))
+}
+fn text_node_of<'a>(nodes: &'a [Value], text: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == text)
+        .unwrap_or_else(|| panic!("the {text:?} text paints"))
+}
+fn assert_icons_declared(d: &AppInteractions, nodes: &[Value]) {
+    let declared = d.overlay_image_ids();
+    for node in nodes.iter().filter(|n| n["type"] == "image") {
+        let id = node["image_id"].as_str().unwrap_or("");
+        if id.starts_with("icon-") {
+            assert!(
+                declared.contains(&id.to_string()),
+                "{id} paints but the boot never registers it: {declared:?}"
+            );
+        }
+    }
+}
+fn num(node: &Value, key: &str) -> f64 {
+    node[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{key} on {node}"))
+}
+
+// The parse playground's file header (the documented "interim labeled
+// control"): React's ParsePageClient leads the file name with a muted
+// FileIcon (h-4 w-4, the name gap-2 after it) and clears through a ghost
+// h-7 w-7 button carrying the muted TrashIcon (16px computed).
+
+#[test]
+fn the_parse_header_paints_reacts_file_and_trash_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Remove document"),
+        "the labeled stand-in leaves"
+    );
+    let file = icon_node_of(&nodes, "icon-file-muted");
+    let name = text_node_of(&nodes, "Quarterly Report.pdf");
+    assert_eq!(
+        num(name, "x"),
+        num(file, "x") + 24.0,
+        "the name follows gap-2"
+    );
+    let trash = icon_node_of(&nodes, "icon-trash-muted");
+    assert_eq!(num(trash, "width"), 16.0);
+    assert_eq!(
+        num(trash, "y"),
+        num(file, "y"),
+        "both glyphs ride the header row's line"
+    );
+    assert!(num(trash, "x") > num(name, "x"), "the clear button trails");
+    assert_icons_declared(&d, &nodes);
+}
+
+// The onboarding hub (the documented circle/bar interims): React's
+// checklist rows lead with CheckCircleIcon weight="fill" text-success
+// (complete) or the muted CircleIcon (h-5 w-5), and trail the muted
+// CaretRightIcon (h-4 w-4) on incomplete rows; LearnBasics' team cards
+// carry PlugsIcon / LightningIcon (h-4 w-4 text-primary) centered in their
+// h-8 w-8 primary/10 tiles.
+
+#[test]
+fn the_onboarding_rows_paint_reacts_status_and_caret_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files"],
+            Some("assistant-vs-workflow"),
+        ),
+    );
+    open_hub(&mut d);
+    let rows = onboarding(&mut d)["rows"].as_array().unwrap().clone();
+    assert!(!rows.is_empty(), "the hub paints its rows");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let mut complete = 0;
+    for row in &rows {
+        let (x, y, w, h) = (num(row, "x"), num(row, "y"), num(row, "w"), num(row, "h"));
+        let status = if row["complete"] == Value::Bool(true) {
+            complete += 1;
+            "icon-check-circle-fill-success"
+        } else {
+            "icon-circle-muted"
+        };
+        let glyph = icon_nodes(&nodes, status)
+            .into_iter()
+            .find(|n| num(n, "y") == y + (h - 20.0) / 2.0)
+            .unwrap_or_else(|| panic!("{status} leads the row at y {y}"));
+        assert_eq!(num(glyph, "x"), x + 16.0);
+        assert_eq!(num(glyph, "width"), 20.0, "React's h-5 w-5");
+        let caret = icon_nodes(&nodes, "icon-caret-right-muted")
+            .into_iter()
+            .find(|n| num(n, "y") == y + (h - 16.0) / 2.0);
+        if row["complete"] == Value::Bool(true) {
+            assert!(caret.is_none(), "complete rows carry no caret");
+        } else {
+            let caret = caret.expect("incomplete rows trail the caret");
+            assert_eq!(num(caret, "x"), x + w - 32.0);
+        }
+    }
+    assert_eq!(
+        icon_nodes(&nodes, "icon-check-circle-fill-success").len(),
+        complete
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_learn_basics_team_cards_paint_reacts_tile_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for glyph in ["icon-plugs-primary", "icon-lightning-primary"] {
+        let found = icon_nodes(&nodes, glyph);
+        assert_eq!(found.len(), 1, "{glyph} paints once");
+        let icon = found[0];
+        let tile = nodes.iter().find(|n| {
+            n["type"] == "rounded_rect"
+                && num(n, "x") == num(icon, "x") - 8.0
+                && num(n, "y") == num(icon, "y") - 8.0
+                && num(n, "width") == 32.0
+        });
+        assert!(tile.is_some(), "{glyph} centers in its h-8 w-8 tile");
+    }
+    assert_icons_declared(&d, &nodes);
+}
+
+// The codes lane's fixed-ink variants (#472 owns the paint sites; the
+// icon lane owns the variants): React's year badges trail a white
+// ArrowSquareOut (h-3 w-3) and lead a missing year with a muted X; the
+// documents Status badge's missing state leads with a muted WarningCircle;
+// the coverage legends (h-4 w-4) and the agent view's per-jurisdiction
+// states (h-3 w-3) ink Check / Clock / FolderOpen / WarningCircle in
+// emerald-500 / amber-500 / slate-400 / rose-500.
+
+#[test]
+fn overlay_image_ids_carries_the_codes_ink_variants() {
+    let d = desktop();
+    let ids = d.overlay_image_ids();
+    for id in [
+        "icon-arrow-square-out-white",
+        "icon-x-muted",
+        "icon-warning-circle-muted",
+        "icon-check-emerald",
+        "icon-clock-amber",
+        "icon-folder-open-slate",
+        "icon-warning-circle-rose",
+    ] {
+        assert!(
+            ids.contains(&id.to_string()),
+            "the {id} variant is declared: {ids:?}"
+        );
+    }
+}
+
+// The workflows page (unowned; both glyphs already on the register):
+// React's "Create workflow" Button (size sm) leads with the white PlusIcon
+// (px-3, gap-2), and its SearchBar leads with the muted MagnifyingGlass
+// (the input group's inline-start add-on, the query after it).
+
+#[test]
+fn the_workflows_page_paints_reacts_plus_and_search_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let create = text_node_of(&nodes, "Create workflow");
+    let plus = icon_node_of(&nodes, "icon-plus");
+    assert_eq!(
+        num(create, "x"),
+        num(plus, "x") + 24.0,
+        "the label follows gap-2"
+    );
+    assert_eq!(num(plus, "x"), 1896.0 - 140.0 + 12.0, "the button's px-3");
+    assert_eq!(num(plus, "y"), 60.0 + (36.0 - 16.0) / 2.0);
+    let search = state(&mut d)["workflowsSearch"].clone();
+    let glass = icon_node_of(&nodes, "icon-magnifying-glass");
+    assert_eq!(num(glass, "x"), num(&search, "x") + 12.0);
+    assert_eq!(
+        num(glass, "y"),
+        num(&search, "y") + (num(&search, "height") - 16.0) / 2.0
+    );
+    assert_eq!(
+        num(text_node_of(&nodes, "Search workflows"), "x"),
+        num(&search, "x") + 36.0,
+        "the placeholder rides after the add-on"
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+// The assistant pickers' glyphs (#476 paints the sites): the foreground
+// Globe / Gavel / MagnifyingGlass / Plus (the -ink suffix only where a
+// legacy non-ink asset owns the bare name), the muted Info / Plugs /
+// CaretDown / PencilSimple, and the destructive Warning.
+#[test]
+fn overlay_image_ids_carries_the_assistant_picker_glyphs() {
+    let d = desktop();
+    let ids = d.overlay_image_ids();
+    for id in [
+        "icon-globe",
+        "icon-gavel",
+        "icon-magnifying-glass-ink",
+        "icon-plus-ink",
+        "icon-info-muted",
+        "icon-warning-destructive",
+        "icon-plugs-muted",
+        "icon-caret-down-muted",
+        "icon-pencil-simple-muted",
+    ] {
+        assert!(
+            ids.contains(&id.to_string()),
+            "the {id} glyph is declared: {ids:?}"
+        );
+    }
 }
 
 // ── 3D viewer parity (PG-05): the model pane's data layer ───────────────────
