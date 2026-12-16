@@ -3970,7 +3970,7 @@ const ONBOARDING_GALLERY_SLUGS = [
   "submittals",
 ];
 
-async function registerOnboardingGallery(insertImageAsset) {
+export async function registerOnboardingGallery(insertImageAsset) {
   if (typeof insertImageAsset !== "function") {
     return;
   }

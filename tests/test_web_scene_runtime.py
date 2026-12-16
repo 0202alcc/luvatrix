@@ -30,6 +30,7 @@ fallback.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -632,8 +633,14 @@ def test_data_bridge_carries_the_onboarding_pref_and_gallery_lanes():
         "submittals",
     ):
         assert slug in bridge, f"the gallery's {slug} id rides the registry lane"
+    assert (
+        "`/onboarding/${slug}.png`" in bridge
+    ), "the gallery asks the app origin's /onboarding renders"
+    assert (
+        "`./runtime/onboarding/${slug}.png`" in bridge
+    ), "the gallery falls back to the bundle's shipped renders"
     assert re.search(
-        r'fetch\(`/onboarding/\$\{slug\}\.png`,\s*\{\s*credentials:\s*"same-origin"',
+        r'function registerOnboardingGallery\([\s\S]{0,1200}?credentials:\s*"same-origin"',
         bridge,
     ), "the gallery fetches same-origin only"
 
@@ -4178,6 +4185,140 @@ console.log(JSON.stringify(result));
     assert result["bmpMagic"] == "BM", "the re-headed BMP carries the file header"
     assert result["bmpLength"] == 14 + len(dib)
     assert result["pixelOffset"] == 14 + 40, "the pixels start after the 40-byte header"
+
+
+# React drive-next dev-alec's apps/drive-next/public/onboarding/*.png by git
+# blob id — the hub's five gallery renders, in the gallery's card order.
+REACT_ONBOARDING_GALLERY_BLOBS = {
+    "drawingreviews": "2f3972c562a573dc91ca58ecb853c36c068bb7b9",
+    "specsanddrawings": "5b63f9c9ff2959697ce28709a62a6362025fd7fc",
+    "codecompliance": "8984fdeb76deb74a00338b27768dbc897f4bd7e5",
+    "proposals": "abec819e5dbdca12bad6747cf6da7046efb7230d",
+    "submittals": "f8c9fd4d6ea124969066bb7726f7db52019d84f9",
+}
+
+
+def _git_blob_id(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()
+
+
+def test_build_web_rust_mode_ships_the_onboarding_gallery_renders(tmp_path: Path):
+    """The onboarding hub's gallery renders ship with the rust bundle under
+    ``runtime/onboarding/`` — the bridge's fallback source when the app
+    origin serves no ``/onboarding`` PNGs (a bundle served without a
+    drive-next backend). The shipped bytes are React's own public assets,
+    pinned by their dev-alec git blob ids, so a re-encode or a stale copy
+    fails here; the Pyodide bundle has no consumer and ships none."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    scene_path = tmp_path / "scene.json"
+    scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
+
+    shipped = out / "runtime" / "onboarding"
+    assert shipped.is_dir(), "the rust bundle ships the gallery renders"
+    assert sorted(path.name for path in shipped.iterdir()) == sorted(
+        f"{slug}.png" for slug in REACT_ONBOARDING_GALLERY_BLOBS
+    ), "exactly the hub's five gallery renders ship"
+    for slug, blob in REACT_ONBOARDING_GALLERY_BLOBS.items():
+        data = (shipped / f"{slug}.png").read_bytes()
+        assert _git_blob_id(data) == blob, f"{slug}.png ships React's exact bytes"
+
+    pyodide_out = tmp_path / "dist-pyodide"
+    build_web_app(FULL_SUITE, pyodide_out)
+    assert not (pyodide_out / "onboarding").exists(), "no gallery renders in the Pyodide bundle"
+    assert not (pyodide_out / "runtime" / "onboarding").exists()
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_onboarding_gallery_falls_back_to_the_shipped_renders():
+    """The gallery lane EXECUTES against stubbed sources: the app origin's
+    ``/onboarding/<slug>.png`` first (a live drive-next backend serves
+    React's fresher bytes), then the bundle's shipped
+    ``./runtime/onboarding/<slug>.png``. One lane, two sources: each slot
+    registers under its stable ``onboarding-<slug>`` id from the first
+    source that answers with decodable bytes, the shipped copy is never
+    asked while the app origin answers, and the misses stat counts a slot
+    only when BOTH sources miss (a 404, a thrown fetch, or a body the
+    decoder refuses — an HTML catch-all's 200)."""
+    script = f"""
+import {{ registerOnboardingGallery }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const PNG = [0x89, 0x50, 0x4e, 0x47];
+const png = (tag) => Uint8Array.from([...PNG, ...new TextEncoder().encode(tag)]).buffer;
+const slugOf = (url) => url.split("/").pop().replace(".png", "");
+const fromApp = (url) => url.startsWith("/onboarding/");
+const fromShipped = (url) => url.startsWith("./runtime/onboarding/");
+async function run(answer) {{
+  delete globalThis.__luvatrixNomicData;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {{
+    calls.push(url);
+    if (init?.credentials !== "same-origin") throw new Error(`cross-origin fetch of ${{url}}`);
+    const body = answer(url);
+    if (body instanceof Error) throw body;
+    if (body === undefined) {{
+      return {{ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }};
+    }}
+    return {{ ok: true, status: 200, arrayBuffer: async () => body }};
+  }};
+  const inserted = [];
+  await registerOnboardingGallery(async (bytes, id) => {{
+    const view = new Uint8Array(bytes);
+    if (!PNG.every((byte, i) => view[i] === byte)) throw new Error("undecodable image");
+    inserted.push([id, new TextDecoder().decode(view.slice(PNG.length))]);
+  }});
+  const s = globalThis.__luvatrixNomicData ?? {{}};
+  return {{
+    calls,
+    inserted,
+    images: s.onboardingImages ?? 0,
+    misses: s.onboardingImageMisses ?? 0,
+    fallbacks: s.onboardingImageFallbacks ?? 0,
+    errors: s.errors ?? 0,
+  }};
+}}
+const result = {{
+  live: await run((url) => png(`${{fromApp(url) ? "live" : "shipped"}}:${{slugOf(url)}}`)),
+  shipped: await run((url) => (fromShipped(url) ? png(`shipped:${{slugOf(url)}}`) : undefined)),
+  thrown: await run((url) => (fromApp(url) ? new Error("offline") : png(`shipped:${{slugOf(url)}}`))),
+  html: await run((url) =>
+    fromApp(url) ? new TextEncoder().encode("<!doctype html>").buffer : png(`shipped:${{slugOf(url)}}`)
+  ),
+  neither: await run(() => undefined),
+}};
+console.log(JSON.stringify(result));
+"""
+    result = _run_node_module_script(script)
+    slugs = list(REACT_ONBOARDING_GALLERY_BLOBS)
+    both_sources = [
+        url for slug in slugs for url in (f"/onboarding/{slug}.png", f"./runtime/onboarding/{slug}.png")
+    ]
+
+    live = result["live"]
+    assert live["inserted"] == [[f"onboarding-{slug}", f"live:{slug}"] for slug in slugs], (
+        "a live backend's renders register under the stable ids"
+    )
+    assert live["calls"] == [f"/onboarding/{slug}.png" for slug in slugs], (
+        "the shipped copy is never asked while the app origin answers"
+    )
+    assert (live["images"], live["misses"], live["fallbacks"]) == (5, 0, 0)
+
+    for case in ("shipped", "thrown", "html"):
+        outcome = result[case]
+        assert outcome["inserted"] == [
+            [f"onboarding-{slug}", f"shipped:{slug}"] for slug in slugs
+        ], f"{case}: the shipped renders register under the same stable ids"
+        assert outcome["calls"] == both_sources, f"{case}: the app origin first, then the shipped copy"
+        assert (outcome["images"], outcome["misses"], outcome["fallbacks"]) == (5, 0, 5), (
+            f"{case}: a miss the shipped copy covers is no miss"
+        )
+    assert result["shipped"]["errors"] == 0, "a covered 404 is not an error"
+
+    neither = result["neither"]
+    assert neither["inserted"] == [], "nothing registers when both sources miss"
+    assert neither["calls"] == both_sources, "both sources are asked before a slot misses"
+    assert (neither["images"], neither["misses"]) == (0, 5), "the misses stat counts each slot once"
 
 
 def test_bridge_dials_live_in_the_wasm_bindgen_impl():
