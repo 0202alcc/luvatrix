@@ -2755,6 +2755,9 @@ pub struct AppInteractions {
     capabilities_picker: Option<CapabilitiesPicker>,
     mcp_activating: Option<String>,
     composer_intents: Vec<Value>,
+    /// The compiled trigger label the Tools-label repaint clones
+    /// (compose-transient, captured before masking).
+    capabilities_label_donor: Option<SceneNode>,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
@@ -3499,6 +3502,31 @@ impl AppInteractions {
             // Outside the menu: close it, then keep dispatching the tap.
             self.menu = None;
             dismissed = true;
+        }
+        // The composer's capabilities popover (React's non-modal Radix
+        // Popover): the trigger toggles it closed, a tap inside routes to
+        // its rows (or is swallowed), and an outside tap closes it and
+        // keeps dispatching (the tap reaches what lies underneath).
+        if self.capabilities_picker.is_some() {
+            match self.capabilities_layout() {
+                Some(layout) => {
+                    if self
+                        .capabilities_trigger_rect()
+                        .is_some_and(|rect| Self::rect_contains(rect, x, y))
+                    {
+                        self.capabilities_picker = None;
+                        self.last_action = "capabilities-close".to_string();
+                        return self.outcome(1);
+                    }
+                    if Self::rect_contains(layout.box_rect, x, y) {
+                        self.capabilities_picker_hit(&layout, x, y);
+                        return self.outcome(1);
+                    }
+                    self.capabilities_picker = None;
+                    dismissed = true;
+                }
+                None => self.capabilities_picker = None,
+            }
         }
         // Round 14: the open share dialog — React's SessionShareView as
         // a modal, the topmost surface. With the select open its choice
@@ -4562,6 +4590,14 @@ impl AppInteractions {
             // query takes the text (React's command input).
             dialog.query.push_str(&text);
             self.last_action = format!("search:{}", dialog.query);
+        } else if self.capabilities_search_focused() {
+            let picker = self
+                .capabilities_picker
+                .as_mut()
+                .expect("focused implies open");
+            picker.query.push_str(&text);
+            picker.scroll = 0.0;
+            self.last_action = format!("capabilities-search:{}", picker.query);
         } else if self.project_create.is_some() {
             let draft = self.project_create.get_or_insert_with(String::new);
             draft.push_str(&text);
@@ -4704,6 +4740,14 @@ impl AppInteractions {
         } else if let Some(dialog) = self.search_dialog.as_mut() {
             dialog.query = text;
             self.last_action = format!("search:{}", dialog.query);
+        } else if self.capabilities_search_focused() {
+            let picker = self
+                .capabilities_picker
+                .as_mut()
+                .expect("focused implies open");
+            picker.query = text;
+            picker.scroll = 0.0;
+            self.last_action = format!("capabilities-search:{}", picker.query);
         } else if self.project_create.is_some() {
             self.project_create = Some(text);
             self.last_action = "project-create-type".to_string();
@@ -6221,10 +6265,11 @@ impl AppInteractions {
         };
         self.composer_capabilities = next_capabilities;
         self.composer_mcp_servers = next_mcp;
-        before != (
-            self.composer_capabilities.clone(),
-            self.composer_mcp_servers.clone(),
-        )
+        before
+            != (
+                self.composer_capabilities.clone(),
+                self.composer_mcp_servers.clone(),
+            )
     }
 
     /// The pending composer settings as React's createAssistantSession
@@ -6566,6 +6611,10 @@ impl AppInteractions {
             // Round 17: the dialog's input autofocuses (React's
             // autoFocus).
             Value::from("search-dialog")
+        } else if self.capabilities_search_focused() {
+            // The capabilities popover's "Search MCPs" input autofocuses
+            // (React's autoFocus) while the MCP section shows.
+            Value::from("capabilities-search")
         } else if self.pdf_edit.is_some() {
             Value::from("pdf-edit")
         } else if self.parse_edit.is_some() {
@@ -6989,7 +7038,8 @@ impl AppInteractions {
             "taskCommitted": self.onboarding_task_committed,
         });
         let workflows_gallery_json = self.workflows_gallery_json_value();
-        let state = json!({
+        let capabilities_state = self.capabilities_state_json();
+        let mut state = json!({
             "frame": self.spec.name,
             "focus": focus,
             // The observable blink phase (harness surface): true only
@@ -8209,6 +8259,11 @@ impl AppInteractions {
             "parse": self.parse_state_json(),
             "geometry": self.geometry_json(&bubbles),
         });
+        if let (Some(map), Value::Object(capabilities)) =
+            (state.as_object_mut(), capabilities_state)
+        {
+            map.extend(capabilities);
+        }
         serde_json::to_string(&state).expect("ui state serializes")
     }
 
@@ -8986,6 +9041,9 @@ impl AppInteractions {
         self.thread.clear();
         self.active_session = None;
         self.session_status = None;
+        // A new chat mounts a fresh start-page composer: React's default
+        // session settings, then the sticky overlay the glue re-reads.
+        self.reset_composer_settings();
         had
     }
 
@@ -10063,6 +10121,26 @@ impl AppInteractions {
         // Phase 1 woven welcome, the painted sidebar rows — the painted
         // node is REMOVED and the overlay paints once.
         let replace_chip = self.chip_label.is_some();
+        // The capabilities trigger: hidden (no capability offered) yields
+        // the compiled trigger's art; React's "Integrations/Tools" label
+        // or the enabled chips replace the compiled label (desktop — the
+        // mobile trigger stays state-only).
+        let trigger_rest = self
+            .capabilities_trigger_index()
+            .filter(|_| self.spec.name == "desktop")
+            .map(|index| {
+                let control = &self.spec.controls[index];
+                (control.x, control.y, control.w, control.h)
+            });
+        let trigger_mode = self.capabilities_trigger_mode();
+        self.capabilities_label_donor = trigger_rest.and_then(|rect| {
+            document
+                .frame
+                .nodes
+                .iter()
+                .find(|node| Self::is_text_inside(node, rect, 4.0))
+                .cloned()
+        });
         let replace_input = self.focus || !self.text.is_empty();
         let weave_greeting = self
             .greeting
@@ -10314,6 +10392,18 @@ impl AppInteractions {
             if replace_chip && Self::is_text_inside(node, self.spec.chip_rect, 8.0) {
                 continue;
             }
+            if let Some(rect) = trigger_rest {
+                let masked = match trigger_mode {
+                    CapsTriggerMode::Hidden => node_within(node, rect, 4.0),
+                    CapsTriggerMode::ToolsLabel | CapsTriggerMode::Chips => {
+                        Self::is_text_inside(node, rect, 4.0)
+                    }
+                    CapsTriggerMode::Compiled => false,
+                };
+                if masked {
+                    continue;
+                }
+            }
             if replace_input
                 && input_rect
                     .map(|rect| Self::is_text_inside(node, rect, 8.0))
@@ -10401,7 +10491,13 @@ impl AppInteractions {
                 shift_node(node, collapse_shift, 0.0);
             }
         }
+        let popover_box = self.capabilities_layout().map(|layout| layout.box_rect);
         kept.extend(self.overlay_nodes());
+        // The open popover's clear-before-paint: text renders in its own
+        // pass after every shape, so the text it covers drops.
+        if let Some(rect) = popover_box {
+            kept.retain(|node| !caps_occludes_text(node, rect));
+        }
         document.frame.nodes = kept;
         serde_json::to_string(&document).map_err(|err| format!("compose serialization: {err}"))
     }
@@ -10593,6 +10689,7 @@ impl AppInteractions {
             capabilities_picker: None,
             mcp_activating: None,
             composer_intents: Vec::new(),
+            capabilities_label_donor: None,
             share_dialog: None,
             self_serve: false,
             dev_screen: false,
@@ -15161,6 +15258,14 @@ impl AppInteractions {
 
     fn control_active(&self, index: usize) -> bool {
         let control = &self.spec.controls[index];
+        if control.id == "integrations"
+            && self.available_capabilities.is_some()
+            && !self.capabilities_has_any()
+        {
+            // React renders no capabilities trigger when the org offers
+            // no capability at all.
+            return false;
+        }
         if self.workflows_screen && self.spec.name == "desktop" {
             // React's page: the composer card cluster and the sidebar's
             // chat-search affordance are not on the workflows page; the
@@ -16340,6 +16445,16 @@ impl AppInteractions {
             }
             Kind::Submit => {
                 self.submit();
+            }
+            // Once the org's capabilities adopt, the integrations trigger
+            // is React's CapabilitiesSelector trigger (the compiled menu
+            // stays the fail-soft default until then).
+            Kind::Menu(_)
+                if control.id == "integrations" && self.available_capabilities.is_some() =>
+            {
+                if self.capabilities_has_any() {
+                    self.open_capabilities_picker();
+                }
             }
             Kind::Menu(_) => {
                 self.menu = Some(index);
@@ -21267,6 +21382,11 @@ impl AppInteractions {
                 Z_OVERLAY + 6,
             ));
         }
+
+        // The composer's capabilities trigger (React's label or chips)
+        // and its open popover.
+        self.paint_capabilities_trigger(&mut nodes);
+        self.paint_capabilities_picker(&mut nodes);
 
         // The collapsed-state expand affordance (the sidebar itself is
         // genuinely re-laid out by compose; this is the way back).
@@ -51844,6 +51964,1196 @@ impl AppInteractions {
                     }
                 }
             }
+        }
+    }
+}
+
+// ── The composer's capabilities + MCP picker (React's CapabilitiesSelector) ──
+// packages/components/src/assistant/capabilities-selector.tsx, the composer
+// variant: one Radix popover holding the Tools group (the capabilities
+// picker) and the MCP section (the MCP picker). Geometry is React-derived
+// (the compiled frame carries the trigger only); the copy is React's.
+
+/// What the capabilities trigger paints over the compiled trigger.
+#[derive(Clone, Copy, PartialEq)]
+enum CapsTriggerMode {
+    /// The compiled art is React's trigger (unadopted, or the
+    /// "Integrations/MCPs" label with nothing enabled).
+    Compiled,
+    /// No capability offered: React renders no trigger.
+    Hidden,
+    /// React's "Integrations/Tools" label (no MCP tools).
+    ToolsLabel,
+    /// The enabled capabilities' chips.
+    Chips,
+}
+
+#[derive(Clone)]
+enum CapsItemKind {
+    Heading {
+        label: &'static str,
+    },
+    Tool {
+        key: &'static str,
+        label: &'static str,
+        checked: bool,
+    },
+    Mcp {
+        server: ComposerMcpServer,
+        checked: bool,
+        activating: bool,
+    },
+    LoadingCaption,
+    SkeletonRow,
+    ErrorAlert,
+    RefreshBanner,
+    Notice(&'static str),
+}
+
+/// One list item: its rect (scroll applied) and whether it lies inside
+/// the list's visible window (only whole visible items paint and answer
+/// taps; the rest scroll into view).
+#[derive(Clone)]
+struct CapsItem {
+    kind: CapsItemKind,
+    rect: Rect,
+    visible: bool,
+}
+
+/// The open popover's geometry: the box, the search row, the list area's
+/// visible window with every item (scroll applied), the Add MCP link, the
+/// alert's Retry button (while visible), and the list's scroll range.
+struct CapsLayout {
+    side: &'static str,
+    box_rect: Rect,
+    search: Option<Rect>,
+    list: Rect,
+    items: Vec<CapsItem>,
+    footer: Option<Rect>,
+    retry: Option<Rect>,
+    max_scroll: f64,
+}
+
+const CAPS_REFRESH_COPY: &str = "Couldn't refresh MCPs. Statuses may be out of date.";
+const CAPS_LOADING_COPY: &str = "Loading MCPs...";
+const CAPS_ERROR_COPY: &str = "Couldn't load MCPs.";
+
+/// React's isCapabilityEnabled: `true` or a config object.
+fn capability_value_enabled(value: &Value) -> bool {
+    matches!(value, Value::Bool(true) | Value::Object(_))
+}
+
+/// A node whose box lies inside `rect` (text by its anchor).
+fn node_within(node: &SceneNode, rect: Rect, pad: f64) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    node_bbox(node).is_some_and(|(x, y, w, h)| {
+        x >= rx - pad && y >= ry - pad && x + w <= rx + rw + pad && y + h <= ry + rh + pad
+    })
+}
+
+/// Whether a text node below the popover's band paints into its box (an
+/// estimate of the text's own box: its layout box, else its wrap width,
+/// else the house per-character estimate).
+fn caps_occludes_text(node: &SceneNode, rect: Rect) -> bool {
+    let SceneNode::Text {
+        text,
+        x,
+        y,
+        font_size_px,
+        z_index,
+        max_width_px,
+        line_height_px,
+        box_width_px,
+        box_height_px,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    if *z_index >= Z_CAPS_BAND {
+        return false;
+    }
+    let estimate = text.chars().count() as f64 * font_size_px * 0.55;
+    let line = line_height_px.unwrap_or(font_size_px * 1.45);
+    let (width, height) = match (box_width_px, box_height_px, max_width_px) {
+        (Some(w), Some(h), _) => (*w, *h),
+        (_, _, Some(max)) if *max > 0.0 => {
+            (max.min(estimate), (estimate / max).ceil().max(1.0) * line)
+        }
+        _ => (estimate, line),
+    };
+    let (rx, ry, rw, rh) = rect;
+    *x < rx + rw && x + width > rx && *y < ry + rh && y + height > ry
+}
+
+impl AppInteractions {
+    fn queue_mcp_catalog_load(&mut self, fresh: bool) {
+        if self.composer_mcp_catalog == ComposerMcpCatalog::Error {
+            self.composer_mcp_catalog = ComposerMcpCatalog::Loading;
+        }
+        self.composer_intents
+            .push(json!({"kind": "loadMcpCatalog", "fresh": fresh}));
+    }
+
+    fn capabilities_has_any(&self) -> bool {
+        self.available_capabilities.is_some_and(|available| {
+            available.code_search || available.mcp_tools || available.web_search
+        })
+    }
+
+    fn capabilities_show_mcps(&self) -> bool {
+        self.available_capabilities
+            .is_some_and(|available| available.mcp_tools)
+    }
+
+    fn capabilities_trigger_index(&self) -> Option<usize> {
+        self.spec
+            .controls
+            .iter()
+            .position(|control| control.id == "integrations")
+    }
+
+    fn capabilities_trigger_rect(&self) -> Option<Rect> {
+        let index = self.capabilities_trigger_index()?;
+        Some(self.effective_rect(&self.spec.controls[index]))
+    }
+
+    fn capabilities_trigger_live(&self) -> bool {
+        self.capabilities_has_any()
+            && self
+                .capabilities_trigger_index()
+                .is_some_and(|index| self.control_active(index))
+    }
+
+    fn capabilities_search_focused(&self) -> bool {
+        self.capabilities_picker.is_some() && self.capabilities_show_mcps()
+    }
+
+    /// React's getEffectiveMcpServers: the selection counts only while
+    /// MCP tools are allowed.
+    fn effective_mcp_servers(&self) -> Vec<String> {
+        if self.capabilities_show_mcps() {
+            self.composer_mcp_servers.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn composer_capability_enabled(&self, key: &str) -> bool {
+        self.composer_capabilities
+            .as_ref()
+            .and_then(|capabilities| capabilities.get(key))
+            .is_some_and(capability_value_enabled)
+    }
+
+    /// The trigger's enabled list in React's order: Web search (Globe),
+    /// Codes search (Gavel), then each effective MCP.
+    fn capabilities_enabled_chips(&self) -> Vec<String> {
+        let mut chips = Vec::new();
+        if self.composer_capability_enabled("webSearch") {
+            chips.push("webSearch".to_string());
+        }
+        if self.composer_capability_enabled("codeSearch") {
+            chips.push("codeSearch".to_string());
+        }
+        for slug in self.effective_mcp_servers() {
+            chips.push(format!("mcp-{slug}"));
+        }
+        chips
+    }
+
+    fn capabilities_trigger_mode(&self) -> CapsTriggerMode {
+        if self.available_capabilities.is_none() {
+            return CapsTriggerMode::Compiled;
+        }
+        if !self.capabilities_has_any() {
+            return CapsTriggerMode::Hidden;
+        }
+        if !self.capabilities_enabled_chips().is_empty() {
+            return CapsTriggerMode::Chips;
+        }
+        if self.capabilities_show_mcps() {
+            CapsTriggerMode::Compiled
+        } else {
+            CapsTriggerMode::ToolsLabel
+        }
+    }
+
+    /// React's setCapabilitySetting: remember the choice
+    /// (storeCapabilityPreference), then the pending capabilities keep
+    /// only the enabled entries (enabledCapabilitiesOnly).
+    fn set_composer_capability(&mut self, key: &str, enabled: bool) {
+        self.composer_intents
+            .push(json!({"kind": "storeCapability", "key": key, "value": enabled}));
+        let mut next = self.composer_capabilities.clone().unwrap_or_default();
+        next.insert(key.to_string(), Value::Bool(enabled));
+        next.retain(|_, value| capability_value_enabled(value));
+        self.composer_capabilities = Some(next);
+    }
+
+    /// React's setMcpServerSetting (remembered): the store write always
+    /// runs; the pending list adds or drops the slug when it changes.
+    fn set_composer_mcp_server(&mut self, slug: &str, enabled: bool) {
+        self.composer_intents
+            .push(json!({"kind": "storeMcpServer", "slug": slug, "enabled": enabled}));
+        let has = self
+            .composer_mcp_servers
+            .iter()
+            .any(|selected| selected == slug);
+        if enabled == has {
+            return;
+        }
+        if enabled {
+            self.composer_mcp_servers.push(slug.to_string());
+        } else {
+            self.composer_mcp_servers
+                .retain(|selected| selected != slug);
+        }
+    }
+
+    /// A fresh start-page composer: React's defaultSessionSettings (no
+    /// capabilities, no MCPs), then the glue's sticky overlay.
+    fn reset_composer_settings(&mut self) {
+        self.composer_capabilities = None;
+        self.composer_mcp_servers.clear();
+        self.capabilities_picker = None;
+        self.mcp_activating = None;
+        self.composer_intents.push(json!({"kind": "restoreSticky"}));
+    }
+
+    /// React's onOpenChange(true): the popover opens with an empty MCP
+    /// query, the search input takes the focus, and the catalog loads.
+    fn open_capabilities_picker(&mut self) {
+        self.menu = None;
+        self.capabilities_picker = Some(CapabilitiesPicker {
+            query: String::new(),
+            scroll: 0.0,
+        });
+        if self.capabilities_show_mcps() {
+            self.focus = false;
+            self.caret_on = true;
+            self.queue_mcp_catalog_load(false);
+        }
+        self.last_action = "capabilities-open".to_string();
+    }
+
+    /// The Retry button's width (React's outline Button: h-7, px-3,
+    /// text-sm font-medium, a 1px border).
+    fn caps_retry_width(&mut self) -> f64 {
+        self.measure_width_at("Retry", 14.0) + 26.0
+    }
+
+    /// The auth button on a row needing sign-in (React's px-1 text-sm
+    /// font-medium text-primary button at the row's right padding).
+    fn caps_authorize_rect(&mut self, row: Rect, label: &str) -> Rect {
+        let (rx, ry, rw, _) = row;
+        let width = self.measure_width_at(label, 14.0) + 8.0;
+        (rx + rw - 8.0 - width, ry + 8.0, width, 20.0)
+    }
+
+    fn caps_refresh_text_width(&mut self) -> f64 {
+        // m-1 inside p-1 (302) less px-3 both sides, the icon, two gaps,
+        // and the Retry button.
+        302.0 - 24.0 - 16.0 - 16.0 - self.caps_retry_width()
+    }
+
+    fn capabilities_max_scroll(&mut self) -> Option<f64> {
+        self.capabilities_layout().map(|layout| layout.max_scroll)
+    }
+
+    /// The open popover's layout — React's markup measured: the search
+    /// row (h-9, border-b), the list area (p-1, gap-1: the refresh
+    /// banner, the Tools group, the MCP groups or their state), and the
+    /// footer (border-t p-1, the h-9 Add MCP link). align="start" at the
+    /// trigger's left edge, sideOffset 8, w-80; side bottom unless less
+    /// than 240px fits below and more fits above; max-h min(22rem, the
+    /// room on that side less the 16px viewport margin).
+    fn capabilities_layout(&mut self) -> Option<CapsLayout> {
+        let picker = self.capabilities_picker.clone()?;
+        if !self.capabilities_trigger_live() {
+            return None;
+        }
+        let available = self.available_capabilities?;
+        let (tx, ty, _, th) = self.capabilities_trigger_rect()?;
+        let show_mcps = available.mcp_tools;
+        let has_tools = available.web_search || available.code_search;
+        let catalog = self.composer_mcp_catalog.clone();
+        let effective = self.effective_mcp_servers();
+
+        // Content-relative items (y from the list area's top).
+        let mut rel: Vec<(CapsItemKind, f64, f64, f64)> = Vec::new();
+        let mut y = 4.0;
+        let mut first = true;
+        let block_gap = |y: &mut f64, first: &mut bool| {
+            if !*first {
+                *y += 4.0;
+            }
+            *first = false;
+        };
+        if let ComposerMcpCatalog::Loaded {
+            refresh_failed: true,
+            ..
+        } = catalog
+        {
+            if show_mcps {
+                block_gap(&mut y, &mut first);
+                let text_w = self.caps_refresh_text_width();
+                let lines = self.measure_lines_at(CAPS_REFRESH_COPY, 14.0, text_w) as f64;
+                let height = 16.0 + (lines * 20.0).max(28.0);
+                rel.push((CapsItemKind::RefreshBanner, y + 4.0, height, 4.0));
+                y += height + 8.0;
+            }
+        }
+        if has_tools {
+            block_gap(&mut y, &mut first);
+            rel.push((
+                CapsItemKind::Heading { label: "Tools" },
+                y,
+                CAPS_HEADING_HEIGHT,
+                0.0,
+            ));
+            y += CAPS_HEADING_HEIGHT;
+            if available.web_search {
+                rel.push((
+                    CapsItemKind::Tool {
+                        key: "webSearch",
+                        label: "Web Search",
+                        checked: self.composer_capability_enabled("webSearch"),
+                    },
+                    y,
+                    CAPS_ROW_HEIGHT,
+                    0.0,
+                ));
+                y += CAPS_ROW_HEIGHT;
+            }
+            if available.code_search {
+                rel.push((
+                    CapsItemKind::Tool {
+                        key: "codeSearch",
+                        label: "Codes Search",
+                        checked: self.composer_capability_enabled("codeSearch"),
+                    },
+                    y,
+                    CAPS_ROW_HEIGHT,
+                    0.0,
+                ));
+                y += CAPS_ROW_HEIGHT;
+            }
+        }
+        if show_mcps {
+            match &catalog {
+                ComposerMcpCatalog::Loading => {
+                    // space-y-1 px-2 py-1: the h-7 caption, then four h-8
+                    // skeleton rows.
+                    block_gap(&mut y, &mut first);
+                    rel.push((CapsItemKind::LoadingCaption, y + 4.0, 28.0, 0.0));
+                    for index in 0..4 {
+                        rel.push((
+                            CapsItemKind::SkeletonRow,
+                            y + 36.0 + index as f64 * 36.0,
+                            32.0,
+                            0.0,
+                        ));
+                    }
+                    y += 180.0;
+                }
+                ComposerMcpCatalog::Error => {
+                    block_gap(&mut y, &mut first);
+                    rel.push((CapsItemKind::ErrorAlert, y + 4.0, 44.0, 4.0));
+                    y += 52.0;
+                }
+                ComposerMcpCatalog::Loaded { servers, .. } => {
+                    let needle = picker.query.trim().to_lowercase();
+                    let filtered: Vec<&ComposerMcpServer> = servers
+                        .iter()
+                        .filter(|server| {
+                            needle.is_empty()
+                                || server.name.to_lowercase().contains(&needle)
+                                || server.slug.to_lowercase().contains(&needle)
+                        })
+                        .collect();
+                    let notice = if servers.is_empty() {
+                        Some("No MCPs available.")
+                    } else if filtered.is_empty() {
+                        Some("No MCPs match your search.")
+                    } else {
+                        None
+                    };
+                    if let Some(copy) = notice {
+                        block_gap(&mut y, &mut first);
+                        rel.push((CapsItemKind::Notice(copy), y, 44.0, 0.0));
+                        y += 44.0;
+                    } else {
+                        for (yours, heading) in [(false, "Available MCPs"), (true, "Your MCPs")] {
+                            let group: Vec<&&ComposerMcpServer> = filtered
+                                .iter()
+                                .filter(|server| server.yours == yours)
+                                .collect();
+                            if group.is_empty() {
+                                continue;
+                            }
+                            block_gap(&mut y, &mut first);
+                            rel.push((
+                                CapsItemKind::Heading { label: heading },
+                                y,
+                                CAPS_HEADING_HEIGHT,
+                                0.0,
+                            ));
+                            y += CAPS_HEADING_HEIGHT;
+                            for server in group {
+                                rel.push((
+                                    CapsItemKind::Mcp {
+                                        server: (**server).clone(),
+                                        checked: effective.contains(&server.slug),
+                                        activating: self.mcp_activating.as_deref()
+                                            == Some(server.slug.as_str()),
+                                    },
+                                    y,
+                                    CAPS_ROW_HEIGHT,
+                                    0.0,
+                                ));
+                                y += CAPS_ROW_HEIGHT;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let content_h = y + 4.0;
+        let search_h = if show_mcps { CAPS_ROW_HEIGHT } else { 0.0 };
+        let footer_h = if show_mcps && catalog != ComposerMcpCatalog::Error {
+            CAPS_FOOTER_HEIGHT
+        } else {
+            0.0
+        };
+
+        let frame_h = self.spec.height;
+        let trigger_bottom = ty + th;
+        let margin = CAPS_MENU_SIDE_OFFSET + CAPS_MENU_VIEWPORT_MARGIN;
+        let room_below = frame_h - trigger_bottom - margin;
+        let room_above = ty - margin;
+        let bottom = room_below >= CAPS_MENU_MIN_HEIGHT_BELOW || room_below >= room_above;
+        let room = if bottom { room_below } else { room_above };
+        let max_h = CAPS_MENU_MAX_HEIGHT.min(room.max(0.0));
+        let box_h = (search_h + content_h + footer_h + 2.0).min(max_h);
+        let box_y = if bottom {
+            trigger_bottom + CAPS_MENU_SIDE_OFFSET
+        } else {
+            ty - CAPS_MENU_SIDE_OFFSET - box_h
+        };
+        let box_rect = (tx, box_y, CAPS_MENU_WIDTH, box_h);
+        let (ix, iy, iw) = (tx + 1.0, box_y + 1.0, CAPS_MENU_WIDTH - 2.0);
+        let search = show_mcps.then_some((ix, iy, iw, CAPS_ROW_HEIGHT));
+        let list_top = iy + search_h;
+        let list_bottom = box_y + box_h - 1.0 - footer_h;
+        let list = (ix, list_top, iw, (list_bottom - list_top).max(0.0));
+        let max_scroll = (content_h - list.3).max(0.0);
+        let scroll = picker.scroll.clamp(0.0, max_scroll);
+        let footer = (footer_h > 0.0).then_some((
+            ix + 4.0,
+            list_bottom + 1.0 + 4.0,
+            iw - 8.0,
+            CAPS_ROW_HEIGHT,
+        ));
+        let mut items = Vec::new();
+        let mut retry = None;
+        for (kind, rel_y, height, inset) in rel {
+            let item_y = list_top + rel_y - scroll;
+            let visible = item_y >= list_top - 0.5 && item_y + height <= list_bottom + 0.5;
+            let rect = (ix + 4.0 + inset, item_y, iw - 8.0 - 2.0 * inset, height);
+            match kind {
+                CapsItemKind::ErrorAlert if visible => {
+                    let width = self.caps_retry_width();
+                    retry = Some((rect.0 + rect.2 - 8.0 - width, rect.1 + 8.0, width, 28.0));
+                }
+                CapsItemKind::RefreshBanner if visible => {
+                    let width = self.caps_retry_width();
+                    retry = Some((rect.0 + rect.2 - 12.0 - width, rect.1 + 8.0, width, 28.0));
+                }
+                _ => {}
+            }
+            items.push(CapsItem {
+                kind,
+                rect,
+                visible,
+            });
+        }
+        Some(CapsLayout {
+            side: if bottom { "bottom" } else { "top" },
+            box_rect,
+            search,
+            list,
+            items,
+            footer,
+            retry,
+            max_scroll,
+        })
+    }
+
+    /// A tap inside the open popover's box.
+    fn capabilities_picker_hit(&mut self, layout: &CapsLayout, x: f64, y: f64) {
+        if layout
+            .retry
+            .is_some_and(|rect| Self::rect_contains(rect, x, y))
+        {
+            // React's Retry buttons: the error alert loads the catalog,
+            // the refresh banner refreshes it.
+            let fresh = matches!(self.composer_mcp_catalog, ComposerMcpCatalog::Loaded { .. });
+            self.queue_mcp_catalog_load(fresh);
+            self.last_action = "mcp-catalog-retry".to_string();
+            return;
+        }
+        if layout
+            .footer
+            .is_some_and(|rect| Self::rect_contains(rect, x, y))
+        {
+            // React's <Link href="/settings/mcp" onClick={close}>.
+            self.capabilities_picker = None;
+            self.enter_settings_screen();
+            self.select_settings_page(SettingsPage::Mcps);
+            return;
+        }
+        let Some(item) = layout
+            .items
+            .iter()
+            .find(|item| item.visible && Self::rect_contains(item.rect, x, y))
+            .cloned()
+        else {
+            return;
+        };
+        match item.kind {
+            CapsItemKind::Tool { key, checked, .. } => {
+                self.set_composer_capability(key, !checked);
+                self.last_action = format!("capability-toggle:{key}:{}", !checked);
+            }
+            CapsItemKind::Mcp {
+                server,
+                checked,
+                activating,
+            } => {
+                if server.auth != "ready" {
+                    let label = if server.auth == "reconnect" {
+                        "Reconnect"
+                    } else {
+                        "Connect"
+                    };
+                    let button = self.caps_authorize_rect(item.rect, label);
+                    if Self::rect_contains(button, x, y) {
+                        self.composer_intents
+                            .push(json!({"kind": "authorizeMcp", "slug": server.slug}));
+                        self.last_action = format!("mcp-authorize:{}", server.slug);
+                    }
+                    return;
+                }
+                if activating {
+                    return;
+                }
+                let next = !checked;
+                if next && server.needs_connection {
+                    self.mcp_activating = Some(server.slug.clone());
+                    self.composer_intents
+                        .push(json!({"kind": "activateMcp", "slug": server.slug}));
+                    self.last_action = format!("mcp-activate:{}", server.slug);
+                } else {
+                    self.set_composer_mcp_server(&server.slug, next);
+                    self.last_action = format!("mcp-toggle:{}:{next}", server.slug);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn capabilities_state_json(&mut self) -> Value {
+        let available = self.available_capabilities.map(|available| {
+            json!({
+                "codeSearch": available.code_search,
+                "mcpTools": available.mcp_tools,
+                "webSearch": available.web_search,
+            })
+        });
+        let chips = self.capabilities_enabled_chips();
+        let visible: Vec<String> = chips.iter().take(CAPS_MAX_VISIBLE_ICONS).cloned().collect();
+        let label = match self.available_capabilities {
+            Some(available) if available.mcp_tools => Some("Integrations/MCPs"),
+            Some(_) => Some("Integrations/Tools"),
+            None => None,
+        };
+        let trigger = json!({
+            "hidden": self.capabilities_trigger_mode() == CapsTriggerMode::Hidden,
+            "label": label,
+            "chips": visible,
+            "more": chips.len().saturating_sub(CAPS_MAX_VISIBLE_ICONS),
+        });
+        let rect_json =
+            |rect: Rect| json!({"x": rect.0, "y": rect.1, "width": rect.2, "height": rect.3});
+        let picker = match self.capabilities_layout() {
+            Some(layout) => {
+                let mut rows = Vec::new();
+                let mut notice: Option<&str> = None;
+                for item in &layout.items {
+                    let mut row = rect_json(item.rect);
+                    let map = row.as_object_mut().expect("a rect is an object");
+                    map.insert("visible".into(), json!(item.visible));
+                    match &item.kind {
+                        CapsItemKind::Heading { label } => {
+                            map.insert("kind".into(), json!("heading"));
+                            map.insert("label".into(), json!(label));
+                        }
+                        CapsItemKind::Tool {
+                            key,
+                            label,
+                            checked,
+                        } => {
+                            map.insert("kind".into(), json!("tool"));
+                            map.insert("key".into(), json!(key));
+                            map.insert("label".into(), json!(label));
+                            map.insert("checked".into(), json!(checked));
+                        }
+                        CapsItemKind::Mcp {
+                            server,
+                            checked,
+                            activating,
+                        } => {
+                            let needs_auth = server.auth != "ready";
+                            let authorize_label =
+                                needs_auth.then_some(if server.auth == "reconnect" {
+                                    "Reconnect"
+                                } else {
+                                    "Connect"
+                                });
+                            map.insert("kind".into(), json!("mcp"));
+                            map.insert("slug".into(), json!(server.slug));
+                            map.insert("label".into(), json!(server.name));
+                            map.insert(
+                                "group".into(),
+                                json!(if server.yours { "yours" } else { "available" }),
+                            );
+                            map.insert("checked".into(), json!(*checked && !needs_auth));
+                            map.insert("needsAuth".into(), json!(needs_auth));
+                            map.insert("authorizeLabel".into(), json!(authorize_label));
+                            map.insert("activating".into(), json!(activating));
+                            map.insert("needsConnection".into(), json!(server.needs_connection));
+                            let authorize = authorize_label
+                                .map(|label| rect_json(self.caps_authorize_rect(item.rect, label)));
+                            map.insert("authorize".into(), authorize.unwrap_or(Value::Null));
+                        }
+                        CapsItemKind::LoadingCaption => notice = Some(CAPS_LOADING_COPY),
+                        CapsItemKind::SkeletonRow => {}
+                        CapsItemKind::ErrorAlert => notice = Some(CAPS_ERROR_COPY),
+                        CapsItemKind::Notice(copy) => notice = Some(*copy),
+                        CapsItemKind::RefreshBanner => {}
+                    }
+                    if row.get("kind").is_some() {
+                        rows.push(row);
+                    }
+                }
+                let (catalog, refresh_failed) = match &self.composer_mcp_catalog {
+                    ComposerMcpCatalog::Loading => ("loading", false),
+                    ComposerMcpCatalog::Error => ("error", false),
+                    ComposerMcpCatalog::Loaded { refresh_failed, .. } => {
+                        ("loaded", *refresh_failed)
+                    }
+                };
+                let available = self.available_capabilities;
+                json!({
+                    "side": layout.side,
+                    "box": rect_json(layout.box_rect),
+                    "search": layout.search.map(rect_json),
+                    "list": rect_json(layout.list),
+                    "showMcps": available.is_some_and(|a| a.mcp_tools),
+                    "hasTools": available.is_some_and(|a| a.web_search || a.code_search),
+                    "query": self.capabilities_picker.as_ref().map(|p| p.query.clone()).unwrap_or_default(),
+                    "scroll": self.capabilities_picker.as_ref().map(|p| p.scroll).unwrap_or(0.0),
+                    "maxScroll": layout.max_scroll,
+                    "catalog": catalog,
+                    "refreshFailed": refresh_failed,
+                    "notice": notice,
+                    "rows": rows,
+                    "retry": layout.retry.map(rect_json),
+                    "addMcp": layout.footer.map(rect_json),
+                })
+            }
+            None => Value::Null,
+        };
+        json!({
+            "availableCapabilities": available,
+            "composerSettings": {
+                "capabilities": self.composer_capabilities.clone().map(Value::Object),
+                "mcpServers": self.composer_mcp_servers,
+            },
+            "integrationsTrigger": trigger,
+            "capabilitiesPicker": picker,
+        })
+    }
+
+    /// React's summary button over the compiled trigger (desktop): the
+    /// "Integrations/Tools" label in the compiled label's own style, or
+    /// the enabled chips — two visible (size-5 circles, -space-x-2, the
+    /// button's pl-1.5) and a "+N" count chip. The Globe/Gavel glyphs are
+    /// the icon lane's (the interim paints the chip without them); an MCP
+    /// chip paints React's no-logo McpPluginIcon fallback circle.
+    fn paint_capabilities_trigger(&mut self, nodes: &mut Vec<SceneNode>) {
+        if self.spec.name != "desktop" || !self.capabilities_trigger_live() {
+            return;
+        }
+        let Some((tx, ty, _, th)) = self.capabilities_trigger_rect() else {
+            return;
+        };
+        match self.capabilities_trigger_mode() {
+            CapsTriggerMode::ToolsLabel => {
+                let node = match &self.capabilities_label_donor {
+                    Some(donor) => {
+                        let (dx, dy) = match donor {
+                            SceneNode::Text { x, y, .. } => (*x, *y),
+                            _ => (tx + 12.0, ty + 6.0),
+                        };
+                        clone_text_node(
+                            donor,
+                            "Integrations/Tools".to_string(),
+                            Some(dx + self.collapse_shift()),
+                            Some(dy + self.dock_shift()),
+                            None,
+                            Z_OVERLAY + 6,
+                        )
+                    }
+                    None => text_node(
+                        "Integrations/Tools",
+                        tx + 12.0,
+                        ty + 6.0,
+                        14.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 6,
+                        None,
+                    ),
+                };
+                nodes.push(node);
+            }
+            CapsTriggerMode::Chips => {
+                let chips = self.capabilities_enabled_chips();
+                let visible = chips.len().min(CAPS_MAX_VISIBLE_ICONS);
+                let hidden = chips.len() - visible;
+                let cy = ty + th / 2.0;
+                let mut cx = tx + 6.0 + 10.0;
+                for (index, chip) in chips.iter().take(visible).enumerate() {
+                    nodes.push(SceneNode::Circle {
+                        cx,
+                        cy,
+                        radius: 10.0,
+                        fill_rgba: CAPS_ACCENT,
+                        stroke_rgba: CAPS_ACCENT,
+                        stroke_width: 2.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 6 + index as i64,
+                    });
+                    if chip.starts_with("mcp-") {
+                        nodes.push(SceneNode::Circle {
+                            cx,
+                            cy,
+                            radius: 6.0,
+                            fill_rgba: COLOR_WHITE,
+                            stroke_rgba: CAPS_BORDER,
+                            stroke_width: 1.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 6 + index as i64,
+                        });
+                    }
+                    cx += 12.0;
+                }
+                if hidden > 0 {
+                    nodes.push(SceneNode::Circle {
+                        cx,
+                        cy,
+                        radius: 10.0,
+                        fill_rgba: CAPS_ACCENT,
+                        stroke_rgba: CAPS_ACCENT,
+                        stroke_width: 2.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 6 + visible as i64,
+                    });
+                    let mut count = centered_text(
+                        &format!("+{hidden}"),
+                        cx - 10.0,
+                        cy - 10.0,
+                        20.0,
+                        20.0,
+                        10.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 7 + visible as i64,
+                    );
+                    if let SceneNode::Text { font_weight, .. } = &mut count {
+                        *font_weight = 500;
+                    }
+                    nodes.push(count);
+                }
+            }
+            CapsTriggerMode::Compiled | CapsTriggerMode::Hidden => {}
+        }
+    }
+
+    /// One switch (React's Switch size="sm": h-4 w-7 track, bg-primary
+    /// checked / bg-surface-subtle unchecked; a size-3 thumb inset by
+    /// the 2px transparent border, translate-x-3 when checked).
+    fn paint_caps_switch(
+        nodes: &mut Vec<SceneNode>,
+        row: Rect,
+        checked: bool,
+        disabled: bool,
+        z: i64,
+    ) {
+        let (rx, ry, rw, _) = row;
+        let (sx, sy) = (rx + rw - 8.0 - 28.0, ry + 10.0);
+        let alpha = |color: Rgba| {
+            if disabled {
+                Rgba(color.0, color.1, color.2, 128)
+            } else {
+                color
+            }
+        };
+        nodes.push(rounded(
+            sx,
+            sy,
+            28.0,
+            16.0,
+            8.0,
+            alpha(if checked {
+                COLOR_PRIMARY
+            } else {
+                CAPS_SURFACE_SUBTLE
+            }),
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: sx + 2.0 + 6.0 + if checked { 12.0 } else { 0.0 },
+            cy: sy + 8.0,
+            radius: 6.0,
+            fill_rgba: alpha(DEV_BG),
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+    }
+
+    /// The open popover (React's PopoverContent: rounded-popover, a 1px
+    /// border, shadow-md, bg-surface). Glyphs not in the icon register
+    /// (Globe, Info, Warning, Plugs, the brand logos) paint React's
+    /// layout without them — the icon lane's follow-up.
+    fn paint_capabilities_picker(&mut self, nodes: &mut Vec<SceneNode>) {
+        let Some(layout) = self.capabilities_layout() else {
+            return;
+        };
+        let z = Z_CAPS_BAND;
+        let (bx, by, bw, bh) = layout.box_rect;
+        for (offset_y, blur, spread) in [(4.0, 6.0, -1.0), (2.0, 4.0, -2.0)] {
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 12.0,
+                color_rgba: Rgba(0, 0, 0, 26),
+                offset_x: 0.0,
+                offset_y,
+                blur_radius: blur,
+                spread,
+                z_index: z,
+            });
+        }
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            12.0,
+            COLOR_WHITE,
+            CAPS_BORDER,
+            1.0,
+            z + 1,
+        ));
+        if let Some((sx, sy, sw, sh)) = layout.search {
+            nodes.push(SceneNode::Rect {
+                x: sx,
+                y: sy + sh - 1.0,
+                width: sw,
+                height: 1.0,
+                color_rgba: CAPS_BORDER,
+                z_index: z + 2,
+            });
+            nodes.push(SceneNode::Image {
+                image_id: "icon-magnifying-glass".to_string(),
+                x: sx + 12.0,
+                y: sy + 10.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: z + 3,
+            });
+            let query = self
+                .capabilities_picker
+                .as_ref()
+                .map(|picker| picker.query.clone())
+                .unwrap_or_default();
+            let text_x = sx + 12.0 + 16.0 + 8.0;
+            let (copy, color) = if query.is_empty() {
+                ("Search MCPs".to_string(), CAPS_MUTED)
+            } else {
+                (query.clone(), COLOR_TEXT)
+            };
+            nodes.push(left_text(
+                &copy,
+                text_x,
+                sy,
+                sw - 48.0,
+                sh,
+                14.0,
+                color,
+                z + 3,
+            ));
+            if self.caret_on {
+                let caret_x = if query.is_empty() {
+                    text_x
+                } else {
+                    text_x + self.measure_width_at(&query, 14.0) + 1.0
+                };
+                nodes.push(SceneNode::Rect {
+                    x: caret_x,
+                    y: sy + 10.0,
+                    width: 1.0,
+                    height: 16.0,
+                    color_rgba: COLOR_TEXT,
+                    z_index: z + 4,
+                });
+            }
+        }
+        for item in layout.items.clone() {
+            if !item.visible {
+                continue;
+            }
+            let (rx, ry, rw, rh) = item.rect;
+            match &item.kind {
+                CapsItemKind::Heading { label } => {
+                    // GroupHeading: h-[30px] items-end px-2 pb-0.5, text-xs
+                    // (20px line) font-medium muted.
+                    nodes.push(text_node_weighted(
+                        label,
+                        rx + 8.0,
+                        ry + 8.0,
+                        12.0,
+                        CAPS_MUTED,
+                        z + 3,
+                        None,
+                        500,
+                    ));
+                }
+                CapsItemKind::Tool {
+                    key,
+                    label,
+                    checked,
+                } => {
+                    if *key == "codeSearch" {
+                        nodes.push(SceneNode::Image {
+                            image_id: "icon-magnifying-glass".to_string(),
+                            x: rx + 8.0,
+                            y: ry + 10.0,
+                            width: 16.0,
+                            height: 16.0,
+                            z_index: z + 3,
+                        });
+                    }
+                    nodes.push(left_text(
+                        label,
+                        rx + 32.0,
+                        ry,
+                        rw - 80.0,
+                        rh,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 3,
+                    ));
+                    Self::paint_caps_switch(nodes, item.rect, *checked, false, z + 3);
+                }
+                CapsItemKind::Mcp {
+                    server,
+                    checked,
+                    activating,
+                } => {
+                    // McpPluginIcon inline without a brand logo: the
+                    // bordered size-4 circle (the PlugsIcon glyph and the
+                    // logos are the icon lane's).
+                    nodes.push(SceneNode::Circle {
+                        cx: rx + 16.0,
+                        cy: ry + 18.0,
+                        radius: 8.0,
+                        fill_rgba: COLOR_WHITE,
+                        stroke_rgba: CAPS_BORDER,
+                        stroke_width: 1.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: z + 3,
+                    });
+                    let needs_auth = server.auth != "ready";
+                    nodes.push(left_text(
+                        &server.name,
+                        rx + 32.0,
+                        ry,
+                        rw - 120.0,
+                        rh,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 3,
+                    ));
+                    if needs_auth {
+                        let label = if server.auth == "reconnect" {
+                            "Reconnect"
+                        } else {
+                            "Connect"
+                        };
+                        let (ax, ay, aw, ah) = self.caps_authorize_rect(item.rect, label);
+                        let mut button =
+                            centered_text(label, ax, ay, aw, ah, 14.0, COLOR_PRIMARY, z + 3);
+                        if let SceneNode::Text { font_weight, .. } = &mut button {
+                            *font_weight = 500;
+                        }
+                        nodes.push(button);
+                    } else {
+                        Self::paint_caps_switch(nodes, item.rect, *checked, *activating, z + 3);
+                    }
+                }
+                CapsItemKind::LoadingCaption => {
+                    nodes.push(left_text(
+                        CAPS_LOADING_COPY,
+                        rx + 8.0,
+                        ry,
+                        rw - 16.0,
+                        rh,
+                        12.0,
+                        CAPS_MUTED,
+                        z + 3,
+                    ));
+                }
+                CapsItemKind::SkeletonRow => {
+                    // A size-4 circle, an h-3 bar, an h-4 w-7 pill.
+                    nodes.push(SceneNode::Circle {
+                        cx: rx + 16.0,
+                        cy: ry + 16.0,
+                        radius: 8.0,
+                        fill_rgba: CAPS_ACCENT,
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: z + 3,
+                    });
+                    nodes.push(rounded(
+                        rx + 32.0,
+                        ry + 10.0,
+                        rw - 8.0 - 28.0 - 8.0 - 32.0,
+                        12.0,
+                        6.0,
+                        CAPS_ACCENT,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 3,
+                    ));
+                    nodes.push(rounded(
+                        rx + rw - 8.0 - 28.0,
+                        ry + 8.0,
+                        28.0,
+                        16.0,
+                        8.0,
+                        CAPS_ACCENT,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 3,
+                    ));
+                }
+                CapsItemKind::ErrorAlert | CapsItemKind::RefreshBanner => {
+                    let banner = matches!(item.kind, CapsItemKind::RefreshBanner);
+                    nodes.push(rounded(
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        10.0,
+                        CAPS_DESTRUCTIVE_FILL,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 2,
+                    ));
+                    if banner {
+                        let text_w = self.caps_refresh_text_width();
+                        nodes.push(text_node(
+                            CAPS_REFRESH_COPY,
+                            rx + 12.0 + 16.0 + 8.0,
+                            ry + 8.0,
+                            14.0,
+                            CAPS_DESTRUCTIVE,
+                            z + 3,
+                            Some(text_w),
+                        ));
+                    } else {
+                        nodes.push(left_text(
+                            CAPS_ERROR_COPY,
+                            rx + 8.0 + 16.0 + 8.0,
+                            ry,
+                            rw - 120.0,
+                            rh,
+                            14.0,
+                            CAPS_DESTRUCTIVE,
+                            z + 3,
+                        ));
+                    }
+                    if let Some((qx, qy, qw, qh)) = layout.retry {
+                        nodes.push(rounded(
+                            qx,
+                            qy,
+                            qw,
+                            qh,
+                            8.0,
+                            COLOR_WHITE,
+                            CAPS_BORDER,
+                            1.0,
+                            z + 3,
+                        ));
+                        let mut label =
+                            centered_text("Retry", qx, qy, qw, qh, 14.0, COLOR_TEXT, z + 4);
+                        if let SceneNode::Text { font_weight, .. } = &mut label {
+                            *font_weight = 500;
+                        }
+                        nodes.push(label);
+                    }
+                }
+                CapsItemKind::Notice(copy) => {
+                    nodes.push(centered_text(copy, rx, ry, rw, rh, 14.0, CAPS_MUTED, z + 3));
+                }
+            }
+        }
+        if let Some((fx, fy, fw, fh)) = layout.footer {
+            nodes.push(SceneNode::Rect {
+                x: bx + 1.0,
+                y: fy - 5.0,
+                width: bw - 2.0,
+                height: 1.0,
+                color_rgba: CAPS_BORDER,
+                z_index: z + 2,
+            });
+            nodes.push(SceneNode::Image {
+                image_id: "icon-plus".to_string(),
+                x: fx + 8.0,
+                y: fy + 10.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: z + 3,
+            });
+            nodes.push(left_text(
+                "Add MCP",
+                fx + 32.0,
+                fy,
+                fw - 40.0,
+                fh,
+                14.0,
+                COLOR_TEXT,
+                z + 3,
+            ));
         }
     }
 }

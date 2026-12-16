@@ -27320,6 +27320,31 @@ fn tap_value_rect(ix: &mut AppInteractions, rect: &Value) -> String {
     let (x, y) = value_rect_center(rect);
     ix.tap(x, y).last_action()
 }
+/// Tap a picker row the way a user does: scroll it into the list's
+/// visible window first (the list area scrolls inside max-h 22rem).
+fn tap_picker_row(ix: &mut AppInteractions, label: &str) -> String {
+    let row = picker_row(ix, label);
+    if row["visible"] != true {
+        let list = picker(ix)["list"].clone();
+        let (ly, lh) = (
+            list["y"].as_f64().unwrap(),
+            list["height"].as_f64().unwrap(),
+        );
+        let (ry, rh) = (row["y"].as_f64().unwrap(), row["height"].as_f64().unwrap());
+        let delta = if ry < ly {
+            ry - ly
+        } else {
+            ry + rh - (ly + lh)
+        };
+        assert!(
+            ix.scroll_capabilities_picker(delta),
+            "the {label} row scrolls into view"
+        );
+    }
+    let row = picker_row(ix, label);
+    assert_eq!(row["visible"], true, "the {label} row is in view");
+    tap_value_rect(ix, &row)
+}
 fn composer_intents(ix: &mut AppInteractions) -> Vec<Value> {
     serde_json::from_str(&ix.take_composer_intents()).expect("the intents drain parses")
 }
@@ -27503,9 +27528,16 @@ fn tool_rows_toggle_the_session_capabilities_and_queue_reacts_store() {
     composer_intents(&mut d);
     let web = picker_row(&mut d, "Web Search");
     assert_eq!(web["checked"], false);
-    assert_eq!(tap_value_rect(&mut d, &web), "capability-toggle:webSearch:true");
+    assert_eq!(
+        tap_value_rect(&mut d, &web),
+        "capability-toggle:webSearch:true"
+    );
     assert_eq!(picker_row(&mut d, "Web Search")["checked"], true);
-    assert_ne!(picker(&mut d), Value::Null, "a toggle keeps the popover open");
+    assert_ne!(
+        picker(&mut d),
+        Value::Null,
+        "a toggle keeps the popover open"
+    );
     assert_eq!(
         state(&mut d)["composerSettings"]["capabilities"],
         json!({"webSearch": true})
@@ -27517,7 +27549,10 @@ fn tool_rows_toggle_the_session_capabilities_and_queue_reacts_store() {
     // Off again: enabledCapabilitiesOnly drops the key — `{}`, not null
     // (the pending settings differ from the defaults' null).
     let web = picker_row(&mut d, "Web Search");
-    assert_eq!(tap_value_rect(&mut d, &web), "capability-toggle:webSearch:false");
+    assert_eq!(
+        tap_value_rect(&mut d, &web),
+        "capability-toggle:webSearch:false"
+    );
     assert_eq!(state(&mut d)["composerSettings"]["capabilities"], json!({}));
     assert_eq!(
         composer_intents(&mut d),
@@ -27537,7 +27572,9 @@ fn tool_rows_toggle_the_session_capabilities_and_queue_reacts_store() {
         nodes.iter().any(|n| n["type"] == "rounded_rect"
             && n["color_rgba"] == json!([105, 154, 137, 255])
             && n["width"].as_f64() == Some(28.0)
-            && n["y"].as_f64().is_some_and(|y| y > row_y && y < row_y + 36.0)),
+            && n["y"]
+                .as_f64()
+                .is_some_and(|y| y > row_y && y < row_y + 36.0)),
         "the checked switch track paints bg-primary"
     );
 }
@@ -27574,10 +27611,27 @@ fn the_mcp_catalog_adopts_reacts_member_rows_in_groups() {
     assert_eq!(linear["authorizeLabel"], Value::Null);
     assert_eq!(picker_row(&mut d, "My tools")["group"], "yours");
     let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
-    for copy in ["Available MCPs", "Linear", "Reconnect", "Connect", "Your MCPs", "Add MCP"] {
+    for copy in [
+        "Available MCPs",
+        "Linear",
+        "Reconnect",
+        "Connect",
+        "Add MCP",
+    ] {
         assert!(texts.iter().any(|t| t == copy), "the popover paints {copy}");
     }
     assert!(!texts.iter().any(|t| t == "Jira" || t == "Asana"));
+    // The rest of the list sits below the fold (max-h 22rem) and paints
+    // once it scrolls into view.
+    assert_eq!(picker_row(&mut d, "Your MCPs")["visible"], false);
+    assert!(d.scroll_capabilities_picker(400.0));
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in ["Your MCPs", "My tools", "Slack"] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "the scrolled list paints {copy}"
+        );
+    }
 }
 #[test]
 fn malformed_catalogs_adopt_nothing() {
@@ -27663,7 +27717,10 @@ fn the_mcp_search_filters_by_name_or_slug() {
     d.set_text("my-t".to_string());
     let labels = picker_labels(&mut d);
     assert!(labels.iter().any(|l| l == "My tools"));
-    assert!(!labels.iter().any(|l| l == "Available MCPs"), "an empty group hides");
+    assert!(
+        !labels.iter().any(|l| l == "Available MCPs"),
+        "an empty group hides"
+    );
     d.set_text("zzz".to_string());
     assert_eq!(picker(&mut d)["notice"], "No MCPs match your search.");
     // Closing resets the query (React's onOpenChange(false) clears it).
@@ -27686,7 +27743,10 @@ fn mcp_rows_toggle_through_reacts_gates() {
     // A ready, installed MCP toggles straight on.
     let linear = picker_row(&mut d, "Linear");
     assert_eq!(tap_value_rect(&mut d, &linear), "mcp-toggle:linear:true");
-    assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!(["linear"]));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["linear"])
+    );
     assert_eq!(picker_row(&mut d, "Linear")["checked"], true);
     assert_eq!(
         composer_intents(&mut d),
@@ -27697,7 +27757,10 @@ fn mcp_rows_toggle_through_reacts_gates() {
     let github = picker_row(&mut d, "GitHub");
     let (x, y) = value_rect_center(&github);
     d.tap(x - 100.0, y);
-    assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!(["linear"]));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["linear"])
+    );
     assert!(composer_intents(&mut d).is_empty());
     let authorize = picker_row(&mut d, "GitHub")["authorize"].clone();
     assert_eq!(tap_value_rect(&mut d, &authorize), "mcp-authorize:github");
@@ -27707,8 +27770,7 @@ fn mcp_rows_toggle_through_reacts_gates() {
     );
     // An org-offered MCP not yet on the member's list activates first
     // (setUserMcpEnabled + refresh) and only then turns on.
-    let slack = picker_row(&mut d, "Slack");
-    assert_eq!(tap_value_rect(&mut d, &slack), "mcp-activate:slack");
+    assert_eq!(tap_picker_row(&mut d, "Slack"), "mcp-activate:slack");
     assert_eq!(picker_row(&mut d, "Slack")["activating"], true);
     assert_eq!(picker_row(&mut d, "Slack")["checked"], false);
     assert_eq!(
@@ -27716,8 +27778,7 @@ fn mcp_rows_toggle_through_reacts_gates() {
         vec![json!({"kind": "activateMcp", "slug": "slack"})]
     );
     // A tap while activating is ignored.
-    let slack = picker_row(&mut d, "Slack");
-    tap_value_rect(&mut d, &slack);
+    tap_picker_row(&mut d, "Slack");
     assert!(composer_intents(&mut d).is_empty());
     assert!(d.confirm_mcp_activation("slack".to_string(), true));
     assert_eq!(picker_row(&mut d, "Slack")["activating"], false);
@@ -27730,16 +27791,19 @@ fn mcp_rows_toggle_through_reacts_gates() {
         vec![json!({"kind": "storeMcpServer", "slug": "slack", "enabled": true})]
     );
     // Off again; a failed activation selects nothing.
-    let linear = picker_row(&mut d, "Linear");
-    assert_eq!(tap_value_rect(&mut d, &linear), "mcp-toggle:linear:false");
-    assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!(["slack"]));
-    let my = picker_row(&mut d, "My tools");
-    assert_eq!(tap_value_rect(&mut d, &my), "mcp-toggle:my-tools:true");
+    assert_eq!(tap_picker_row(&mut d, "Linear"), "mcp-toggle:linear:false");
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["slack"])
+    );
+    assert_eq!(
+        tap_picker_row(&mut d, "My tools"),
+        "mcp-toggle:my-tools:true"
+    );
     let mut d2 = picker_ready_desktop();
     assert!(d2.apply_composer_mcp_catalog(member_mcp_catalog()));
     tap(&mut d2, "integrations");
-    let slack = picker_row(&mut d2, "Slack");
-    tap_value_rect(&mut d2, &slack);
+    tap_picker_row(&mut d2, "Slack");
     composer_intents(&mut d2);
     assert!(d2.confirm_mcp_activation("slack".to_string(), false));
     assert_eq!(state(&mut d2)["composerSettings"]["mcpServers"], json!([]));
@@ -27756,7 +27820,10 @@ fn the_catalog_load_prunes_selected_mcps_that_are_not_ready() {
     ));
     composer_intents(&mut d);
     assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
-    assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!(["linear"]));
+    assert_eq!(
+        state(&mut d)["composerSettings"]["mcpServers"],
+        json!(["linear"])
+    );
     assert_eq!(
         composer_intents(&mut d),
         vec![
@@ -27774,7 +27841,10 @@ fn sticky_preferences_restore_through_reacts_gates() {
     assert!(!d.restore_sticky_composer(
         r#"{"capabilities": {"webSearch": true}, "mcpServers": ["linear"]}"#.to_string()
     ));
-    assert_eq!(state(&mut d)["composerSettings"]["capabilities"], Value::Null);
+    assert_eq!(
+        state(&mut d)["composerSettings"]["capabilities"],
+        Value::Null
+    );
 
     // applyStickyComposerPreferences: each stored capability the org
     // offers overlays; an unknown key never does; the MCP selection
@@ -27827,8 +27897,14 @@ fn sticky_preferences_restore_through_reacts_gates() {
         r#"{"capabilities": [true], "mcpServers": null}"#,
         r#"{"capabilities": null, "mcpServers": [1]}"#,
     ] {
-        assert!(!d.restore_sticky_composer(malformed.to_string()), "{malformed}");
-        assert_eq!(state(&mut d)["composerSettings"]["capabilities"], Value::Null);
+        assert!(
+            !d.restore_sticky_composer(malformed.to_string()),
+            "{malformed}"
+        );
+        assert_eq!(
+            state(&mut d)["composerSettings"]["capabilities"],
+            Value::Null
+        );
         assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!([]));
     }
 }
@@ -27937,7 +28013,10 @@ fn the_popover_flips_above_a_docked_composer() {
     assert!(ty > 800.0, "the composer docked");
     assert_eq!(d.tap(930.0, ty + 16.0).last_action(), "capabilities-open");
     let p = picker(&mut d);
-    assert_eq!(p["side"], "top", "less than 240px below and more room above");
+    assert_eq!(
+        p["side"], "top",
+        "less than 240px below and more room above"
+    );
     let bottom = p["box"]["y"].as_f64().unwrap() + p["box"]["height"].as_f64().unwrap();
     assert_eq!(bottom, ty - 8.0);
     assert_eq!(p["box"]["x"].as_f64(), Some(tx));
@@ -27996,26 +28075,46 @@ fn a_long_mcp_list_scrolls_inside_reacts_max_height() {
         .collect();
     assert!(d.apply_composer_mcp_catalog(format!("[{}]", plugins.join(","))));
     tap(&mut d, "integrations");
-    let labels = picker_labels(&mut d);
-    assert!(labels.iter().any(|l| l == "Server 00"));
-    assert!(!labels.iter().any(|l| l == "Server 13"), "below the window");
+    assert_eq!(picker_row(&mut d, "Server 00")["visible"], true);
+    let last = picker_row(&mut d, "Server 13");
+    assert_eq!(last["visible"], false, "below the window");
     let p = picker(&mut d);
     let by = p["box"]["y"].as_f64().unwrap();
     let bh = p["box"]["height"].as_f64().unwrap();
     for row in picker_rows(&mut d) {
+        if row["visible"] != true {
+            continue;
+        }
         let y = row["y"].as_f64().unwrap();
         let h = row["height"].as_f64().unwrap();
-        assert!(y >= by && y + h <= by + bh, "{} inside the box", row["label"]);
+        assert!(
+            y >= by && y + h <= by + bh,
+            "{} inside the box",
+            row["label"]
+        );
     }
+    // An out-of-view row answers no tap (its point lies past the box: the
+    // tap dismisses the popover instead).
+    let (x, y) = value_rect_center(&last);
+    d.tap(x, y.min(1079.0));
+    assert_eq!(state(&mut d)["composerSettings"]["mcpServers"], json!([]));
+    tap(&mut d, "integrations");
     assert!(d.scroll_capabilities_picker(2000.0));
-    let labels = picker_labels(&mut d);
-    assert!(labels.iter().any(|l| l == "Server 13"), "scrolled to the end");
-    assert!(!labels.iter().any(|l| l == "Tools"), "scrolled past the top");
+    assert_eq!(
+        picker_row(&mut d, "Server 13")["visible"],
+        true,
+        "scrolled to the end"
+    );
+    assert_eq!(
+        picker_row(&mut d, "Tools")["visible"],
+        false,
+        "scrolled past the top"
+    );
     let last = picker_row(&mut d, "Server 13");
     assert_eq!(tap_value_rect(&mut d, &last), "mcp-toggle:mcp-13:true");
     assert!(!d.scroll_capabilities_picker(500.0), "clamped at the end");
     assert!(d.scroll_capabilities_picker(-5000.0));
-    assert!(picker_labels(&mut d).iter().any(|l| l == "Tools"));
+    assert_eq!(picker_row(&mut d, "Tools")["visible"], true);
 }
 /// The proof driver (the house recipe, env-gated so CI stays a no-op):
 /// the picker's states compose into scene JSON under
