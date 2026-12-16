@@ -20795,7 +20795,6 @@ fn cad_pane_proof_frames_dump_when_the_proof_env_is_set() {
     write("cad-pane-unavailable.json", &unavailable_frame);
 }
 
-
 // ── Codes parity: the /codes destination joins the shell's screen chain ─────
 // React's /codes family is a standalone URL route group (`/codes`,
 // `/codes/jurisdictions`, `/codes/documents`, `/codes/model-codes`) sharing
