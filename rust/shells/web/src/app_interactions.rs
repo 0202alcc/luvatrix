@@ -38925,6 +38925,12 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-headset",
     "icon-question",
     "icon-user-minus",
+    // The codes area's register: the documents table's Link cell (React's
+    // LinkIcon in the primary ink) and the badges' Clock / FolderOpen
+    // state icons (h-3 w-3, white inside the colored pills).
+    "icon-link",
+    "icon-clock",
+    "icon-folder-open",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
@@ -47628,6 +47634,9 @@ struct CodesDocument {
     effective_date: Option<String>,
     url: String,
     affected_codes: Vec<(String, i64)>,
+    /// Whether the document carries a list at all — React's empty cell
+    /// reads `doc.affectedCodes ? 'None' : 'N/A'` (JS truthiness).
+    affected_codes_listed: bool,
 }
 /// One coverage entry (getLegislativeDocCoverage's record value).
 #[derive(Clone)]
@@ -47928,6 +47937,18 @@ fn parse_codes_explorer_page_data(json: &str) -> Result<CodesExplorerData, Strin
     })
 }
 
+/// JavaScript truthiness of a scanned prop (absent and null are falsy),
+/// for React's `value ? … : …` renders.
+fn js_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(_) => true,
+    }
+}
+
 /// Parse the scanned documents page (DocumentsFilter's props).
 fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, String> {
     let object = parse_json_object(json, "codes documents")?;
@@ -47991,6 +48012,7 @@ fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, Str
                                     .collect()
                             })
                             .unwrap_or_default(),
+                        affected_codes_listed: js_truthy(row.get("affectedCodes")),
                     })
                 })
                 .collect()
@@ -48174,6 +48196,7 @@ impl AppInteractions {
         self.codes_documents_select_open = false;
         self.codes_families_open = false;
         self.codes_family_search = None;
+        self.codes_family_selected.clear();
         self.codes_accordions_open.clear();
         self.codes_copy_seq = 0;
         self.codes_open_external = None;
@@ -48196,6 +48219,7 @@ impl AppInteractions {
         self.codes_documents_select_open = false;
         self.codes_families_open = false;
         self.codes_family_search = None;
+        self.codes_family_selected.clear();
         self.codes_accordions_open.clear();
         self.codes_copy_seq = 0;
         self.codes_open_external = None;
@@ -48332,6 +48356,18 @@ const CODES_JUR_ROW_PITCH: f64 = 44.0;
 const CODES_JUR_YEARS_X: f64 = 1240.0;
 const CODES_BADGE_HEIGHT: f64 = 22.0;
 const CODES_BADGE_GAP: f64 = 4.0;
+/// A badge icon: React's 12px glyph (`[&>svg]:size-3`); its slot adds
+/// the badge's gap-1 and the icon's own 4px margin (mr-1 / ml-1).
+const CODES_BADGE_ICON: f64 = 12.0;
+const CODES_BADGE_ICON_SLOT: f64 = 20.0;
+
+/// A badge's leading icon: a registered glyph, or the outlined-circle
+/// interim (in the given ink) for a glyph the register does not carry.
+#[derive(Clone, Copy)]
+enum CodesBadgeIcon {
+    Glyph(&'static str),
+    Interim(Rgba),
+}
 
 impl AppInteractions {
     /// The codes destination's published state block: the open page,
@@ -49034,6 +49070,7 @@ impl AppInteractions {
         self.codes_documents_select_open = false;
         self.codes_families_open = false;
         self.codes_family_search = None;
+        self.codes_family_selected.clear();
         self.codes_accordions_open.clear();
         self.last_action = format!("codes-page:{}", page.as_str());
     }
@@ -49192,6 +49229,11 @@ impl AppInteractions {
     /// The model-codes page's own taps: the family filter's trigger, the
     /// copy affordance, the linked year badges, the accordion triggers.
     fn codes_model_codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if self.codes_families_clear_hit(x, y) {
+            self.codes_family_selected.clear();
+            self.last_action = "codes-families-clear".to_string();
+            return Some(self.outcome(1));
+        }
         let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
         if x >= fx && x <= fx + fw && y >= fy && y <= fy + fh {
             self.codes_families_open = !self.codes_families_open;
@@ -49502,7 +49544,12 @@ impl AppInteractions {
         };
         let mut cards = Vec::new();
         let mut top = CODES_MODELS_CARDS_TOP;
-        for code in &page.codes {
+        // React's filteredCodes: the selected families' codes (an empty
+        // selection is every code).
+        for code in page.codes.iter().filter(|code| {
+            self.codes_family_selected.is_empty()
+                || self.codes_family_selected.contains(&code.family)
+        }) {
             // The code's adoptions grouped by version year (React's
             // adoptionsByCode; years sort descending, the self-published
             // null group last).
@@ -49574,30 +49621,52 @@ struct CodesYearBadge {
     href: Option<String>,
 }
 
+impl CodesYearBadge {
+    /// React's leading state icon: Check processed, FolderOpen for an
+    /// empty folder, X missing, Clock unprocessed (that precedence).
+    fn lead_icon(&self) -> &'static str {
+        match &self.info {
+            Some(info) if info.processed => "icon-check",
+            Some(info) if !info.has_pdfs => "icon-folder-open",
+            Some(_) => "icon-clock",
+            None => "icon-x",
+        }
+    }
+
+    /// React's trailing ArrowSquareOut rides every year whose folder
+    /// status exists (`!isMissing`).
+    fn trail_icon(&self) -> Option<&'static str> {
+        self.info.as_ref().map(|_| "icon-arrow-square-out")
+    }
+}
+
 impl AppInteractions {
-    /// One card's year badges in paint order (the scanned years; the
-    /// paint and the tap dispatch read this one geometry).
+    /// One card's year badges in paint order — React's
+    /// `code.years.sort((a, b) => b - a)` — with each pill's icon slots
+    /// (the paint and the tap dispatch read this one geometry).
     fn codes_year_badges(
         &mut self,
         page: &CodesModelCodesData,
         code: &CodesCode,
         card_top: f64,
     ) -> Vec<CodesYearBadge> {
+        let mut years = code.years.clone();
+        years.sort_by(|a, b| b.cmp(a));
         let mut x = CODES_PAGE_X + 16.0;
         let mut badges = Vec::new();
-        for year in &code.years {
+        for year in years {
             let info = page
                 .available_years
                 .iter()
                 .find(|(prefix, _)| *prefix == code.pub_prefix)
-                .and_then(|(_, years)| years.iter().find(|info| info.year == *year))
+                .and_then(|(_, years)| years.iter().find(|info| info.year == year))
                 .cloned();
-            let width = 16.0 + self.measure_width(&year.to_string()).max(8.0);
+            let width = self.codes_badge_width(&year.to_string(), true, info.is_some());
             let href = codes_year_href(info.as_ref());
             badges.push(CodesYearBadge {
-                year: *year,
+                year,
                 info,
-                rect: (x, card_top + 104.0, width, 22.0),
+                rect: (x, card_top + 104.0, width, CODES_BADGE_HEIGHT),
                 href,
             });
             x += width + 6.0;
@@ -49664,10 +49733,22 @@ const CODES_COPY_Y: f64 = 340.0;
 
 impl AppInteractions {
     /// The families filter's Clear link rect (React's beside-the-trigger
-    /// clear, shown only while selections exist).
+    /// clear — flex gap-4 after the trigger — shown only while selections
+    /// exist).
     fn codes_families_clear_rect() -> (f64, f64) {
-        let (_, fy, fw, _) = Self::codes_families_trigger_rect();
-        (fy + fw + 12.0, 708.0 + 8.0)
+        let (fx, fy, fw, _) = Self::codes_families_trigger_rect();
+        (fx + fw + 16.0, fy + 8.0)
+    }
+
+    /// The Clear link under a tap while selections exist (React's button
+    /// beside the trigger, independent of the dropdown).
+    fn codes_families_clear_hit(&self, x: f64, y: f64) -> bool {
+        let (clear_x, clear_y) = Self::codes_families_clear_rect();
+        !self.codes_family_selected.is_empty()
+            && x >= clear_x
+            && x <= clear_x + 48.0
+            && y >= clear_y
+            && y <= clear_y + 20.0
     }
 
     /// The codes destination's own chrome dispatch. Some(outcome) when
@@ -49723,13 +49804,10 @@ impl AppInteractions {
                 self.last_action = format!("codes-family-toggle:{family}");
                 return Some(self.outcome(1));
             }
-            if !self.codes_family_selected.is_empty() {
-                let (clear_x, clear_y) = Self::codes_families_clear_rect();
-                if x >= clear_x && x <= clear_x + 48.0 && y >= clear_y && y <= clear_y + 20.0 {
-                    self.codes_family_selected.clear();
-                    self.last_action = "codes-families-clear".to_string();
-                    return Some(self.outcome(1));
-                }
+            if self.codes_families_clear_hit(x, y) {
+                self.codes_family_selected.clear();
+                self.last_action = "codes-families-clear".to_string();
+                return Some(self.outcome(1));
             }
             self.codes_families_open = false;
             self.codes_family_search = None;
@@ -49767,7 +49845,45 @@ impl AppInteractions {
         border: Rgba,
         z: i64,
     ) -> f64 {
-        let width = 16.0 + self.measure_width(text).max(8.0);
+        self.paint_codes_icon_badge(
+            nodes,
+            text,
+            (x, y, height),
+            (fill, ink, border),
+            (None, None),
+            z,
+        )
+    }
+
+    /// One badge's width: the label's 8px side padding plus each icon
+    /// slot (the paint and the published tap rects share it).
+    fn codes_badge_width(&mut self, text: &str, lead: bool, trail: bool) -> f64 {
+        16.0 + self.measure_width(text).max(8.0) + Self::codes_badge_slots(lead, trail)
+    }
+
+    fn codes_badge_slots(lead: bool, trail: bool) -> f64 {
+        let slot = |present: bool| if present { CODES_BADGE_ICON_SLOT } else { 0.0 };
+        slot(lead) + slot(trail)
+    }
+
+    /// Paint one React badge with its icon slots — Badge's children: the
+    /// leading state icon, the label, the trailing glyph (each 12px,
+    /// `[&>svg]:size-3`) — and return its width. `at` is (x, y, height);
+    /// `colors` is (fill, ink, border); `icons` is (leading, trailing).
+    fn paint_codes_icon_badge(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        text: &str,
+        at: (f64, f64, f64),
+        colors: (Rgba, Rgba, Rgba),
+        icons: (Option<CodesBadgeIcon>, Option<&'static str>),
+        z: i64,
+    ) -> f64 {
+        let (x, y, height) = at;
+        let (fill, ink, border) = colors;
+        let (lead, trail) = icons;
+        let width = self.codes_badge_width(text, lead.is_some(), trail.is_some());
+        let lead_w = Self::codes_badge_slots(lead.is_some(), false);
         nodes.push(rounded(
             x,
             y,
@@ -49783,16 +49899,48 @@ impl AppInteractions {
             },
             z,
         ));
+        let icon_y = y + (height - CODES_BADGE_ICON) / 2.0;
+        match lead {
+            Some(CodesBadgeIcon::Glyph(id)) => nodes.push(SceneNode::Image {
+                image_id: id.to_string(),
+                x: x + 8.0,
+                y: icon_y,
+                width: CODES_BADGE_ICON,
+                height: CODES_BADGE_ICON,
+                z_index: z + 1,
+            }),
+            Some(CodesBadgeIcon::Interim(stroke)) => nodes.push(SceneNode::Circle {
+                cx: x + 8.0 + CODES_BADGE_ICON / 2.0,
+                cy: icon_y + CODES_BADGE_ICON / 2.0,
+                radius: 5.0,
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: stroke,
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z + 1,
+            }),
+            None => {}
+        }
         nodes.push(text_node_weighted(
             text,
-            x + 8.0,
+            x + 8.0 + lead_w,
             y + (height - 18.0) / 2.0,
             12.0,
             ink,
             z + 1,
-            Some(width - 16.0),
+            Some(width - 16.0 - Self::codes_badge_slots(lead.is_some(), trail.is_some())),
             500,
         ));
+        if let Some(id) = trail {
+            nodes.push(SceneNode::Image {
+                image_id: id.to_string(),
+                x: x + width - 8.0 - CODES_BADGE_ICON,
+                y: icon_y,
+                width: CODES_BADGE_ICON,
+                height: CODES_BADGE_ICON,
+                z_index: z + 1,
+            });
+        }
         width
     }
 
@@ -51011,19 +51159,34 @@ impl AppInteractions {
         for (row_index, doc_index) in visible.iter().enumerate() {
             let doc = &page.documents[*doc_index];
             let ry = Self::codes_document_row_y(row_index);
-            // The status badge: processed emerald, unprocessed amber,
-            // missing outline (React's own mapping).
+            // The status badge: processed emerald with Check, unprocessed
+            // amber with Clock, missing outline with WarningCircle (React's
+            // own mapping). Phosphor's WarningCircle is not in the icon
+            // register yet (the icon lane's), so that slot paints the
+            // outlined-circle interim.
             let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
-            let (fill, ink, border) = match entry {
-                Some(entry) if entry.processed => {
-                    (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
-                }
-                Some(entry) if entry.has_files => {
-                    (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT)
-                }
-                _ => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+            let (colors, icon) = match entry {
+                Some(entry) if entry.processed => (
+                    (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT),
+                    CodesBadgeIcon::Glyph("icon-check"),
+                ),
+                Some(entry) if entry.has_files => (
+                    (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
+                    CodesBadgeIcon::Glyph("icon-clock"),
+                ),
+                _ => (
+                    (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+                    CodesBadgeIcon::Interim(COLOR_MUTED),
+                ),
             };
-            self.paint_codes_badge(nodes, &doc.hash, 300.0, ry, 24.0, fill, ink, border, z + 1);
+            self.paint_codes_icon_badge(
+                nodes,
+                &doc.hash,
+                (300.0, ry, 24.0),
+                colors,
+                (Some(icon), None),
+                z + 1,
+            );
             nodes.push(text_node(
                 &doc.title,
                 560.0,
@@ -51104,21 +51267,28 @@ impl AppInteractions {
                     z + 1,
                 );
             }
+            if doc.affected_codes.is_empty() {
+                // React's empty cell: text-muted-foreground text-xs.
+                nodes.push(text_node(
+                    if doc.affected_codes_listed {
+                        "None"
+                    } else {
+                        "N/A"
+                    },
+                    1520.0,
+                    ry + 6.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
             // React's Link cell: the 16px LinkIcon in the primary ink.
-            // Phosphor's Link glyph is not in the icon register yet
-            // (icon-link, the icon lane's), so the slot paints the
-            // outlined-circle interim.
-            let (lx, ly, lw, lh) = Self::codes_document_link_slot(row_index);
-            nodes.push(SceneNode::Circle {
-                cx: lx + lw / 2.0,
-                cy: ly + lh / 2.0,
-                radius: 6.0,
-                fill_rgba: Rgba::TRANSPARENT,
-                stroke_rgba: COLOR_PRIMARY,
-                stroke_width: 1.5,
-                stroke_align: StrokeAlign::Inside,
-                z_index: z + 1,
-            });
+            nodes.push(icon_node(
+                "icon-link",
+                Self::codes_document_link_slot(row_index),
+                z + 1,
+            ));
         }
     }
 
@@ -51679,15 +51849,15 @@ impl AppInteractions {
                             None => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
                         };
                         let (bx, by, _, bh) = badge.rect;
-                        self.paint_codes_badge(
+                        self.paint_codes_icon_badge(
                             nodes,
                             &badge.year.to_string(),
-                            bx,
-                            by,
-                            bh,
-                            fill,
-                            ink,
-                            border,
+                            (bx, by, bh),
+                            (fill, ink, border),
+                            (
+                                Some(CodesBadgeIcon::Glyph(badge.lead_icon())),
+                                badge.trail_icon(),
+                            ),
                             z + 1,
                         );
                     }

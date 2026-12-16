@@ -27329,7 +27329,10 @@ fn the_documents_status_badges_carry_reacts_state_icons() {
     // the outlined-circle interim at the same geometry.
     let status_icon = |d: &mut AppInteractions, row: usize| -> (Vec<Value>, f64) {
         let link = codes_document_links(d)[row].clone();
-        (composed(d, &mapped_desktop_base()), link["y"].as_f64().unwrap())
+        (
+            composed(d, &mapped_desktop_base()),
+            link["y"].as_f64().unwrap(),
+        )
     };
     let mut d = codes_on_page("documents");
     let (nodes, y) = status_icon(&mut d, 0);
@@ -27403,10 +27406,7 @@ fn an_empty_affected_codes_cell_paints_reacts_none() {
 fn overlay_image_ids_carries_the_codes_glyphs() {
     let ids = desktop().overlay_image_ids();
     for id in ["icon-link", "icon-clock", "icon-folder-open"] {
-        assert!(
-            ids.contains(&id.to_string()),
-            "the {id} glyph is declared"
-        );
+        assert!(ids.contains(&id.to_string()), "the {id} glyph is declared");
     }
 }
 
