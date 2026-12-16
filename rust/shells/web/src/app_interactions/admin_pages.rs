@@ -24,15 +24,30 @@ pub(super) struct AdminPagesData {
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
+    /// The page's document scroll (React's admin pages scroll as
+    /// documents) and the scanned body's bottom from the last paint (the
+    /// wheel's clamp).
+    scroll: f64,
+    content_bottom: f64,
 }
 
 impl AdminPagesData {
     /// A page navigation remounts React's page: its local view state
-    /// (tabs, toggles) returns to the defaults.
+    /// (tabs, toggles, the document scroll) returns to the defaults.
     pub(super) fn reset_page_state(&mut self) {
         self.requests_history = false;
+        self.scroll = 0.0;
+    }
+
+    /// The paint's per-frame reset: only a scanned body records its
+    /// bottom (skeleton and fixed pages never scroll).
+    pub(super) fn begin_frame(&mut self) {
+        self.content_bottom = 0.0;
     }
 }
+
+/// The page's own bottom padding under its last block (React's page p-6).
+const ADMIN_PAGE_BOTTOM_PAD: f64 = 24.0;
 
 // ── shared formatting (React's admin-format-utils / Intl shapes) ────────────
 
@@ -544,6 +559,52 @@ fn center_text(height: f64, size: f64) -> f64 {
 }
 
 impl AppInteractions {
+    /// Whether a block at page y (pre-scroll) shows in the frame — rows
+    /// scrolled past either edge emit nothing.
+    fn admin_row_visible(&self, y: f64, h: f64) -> bool {
+        let scroll = self.admin_pages.scroll;
+        y - scroll < ADMIN_FRAME_BOTTOM && y + h - scroll > 0.0
+    }
+
+    /// The wheel's scroll over a scanned admin page: clamped at the top
+    /// and at the body's bottom (the last paint's); true when it moved.
+    pub(super) fn scroll_admin_core(&mut self, dy: f64) -> bool {
+        if !self.admin_screen {
+            return false;
+        }
+        let max = self.admin_scroll_max();
+        let next = (self.admin_pages.scroll + dy).clamp(0.0, max);
+        let changed = (next - self.admin_pages.scroll).abs() > f64::EPSILON;
+        if changed {
+            self.admin_pages.scroll = next;
+        }
+        changed
+    }
+
+    fn admin_scroll_max(&self) -> f64 {
+        if self.admin_pages.content_bottom <= 0.0 {
+            return 0.0;
+        }
+        (self.admin_pages.content_bottom + ADMIN_PAGE_BOTTOM_PAD - ADMIN_FRAME_BOTTOM).max(0.0)
+    }
+
+    /// The page body under the document scroll: the scroll re-clamps to
+    /// the freshly painted bottom (a smaller landing shortens the page)
+    /// and every body node rides it; the rail stays put.
+    pub(super) fn admin_scrolled_body(&mut self, mut body: Vec<SceneNode>) -> Vec<SceneNode> {
+        let max = self.admin_scroll_max();
+        if self.admin_pages.scroll > max {
+            self.admin_pages.scroll = max;
+        }
+        let scroll = self.admin_pages.scroll;
+        if scroll > 0.0 {
+            for node in &mut body {
+                shift_node(node, 0.0, -scroll);
+            }
+        }
+        body
+    }
+
     /// React's Badge: the rounded pill with its variant's fill/stroke/ink.
     /// Returns the painted width.
     fn admin_badge(
@@ -1237,7 +1298,7 @@ impl AppInteractions {
         match &page.list {
             MembersList::Members(rows) => {
                 for user in rows {
-                    if y < ADMIN_FRAME_BOTTOM {
+                    if self.admin_row_visible(y, ROW_H) {
                         self.admin_member_row(&mut body, &columns, lead, page, user, y, ROW_H);
                     }
                     y += ROW_H;
@@ -1245,7 +1306,7 @@ impl AppInteractions {
             }
             MembersList::Invites(rows) => {
                 for invite in rows {
-                    if y < ADMIN_FRAME_BOTTOM {
+                    if self.admin_row_visible(y, ROW_H) {
                         self.admin_invite_row(&mut body, &columns, page, invite, y, ROW_H);
                     }
                     y += ROW_H;
@@ -1265,6 +1326,7 @@ impl AppInteractions {
         let card_h = footer_bottom + 16.0 - top;
         nodes.push(rounded(card_x, top, card_w, card_h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
         nodes.extend(body);
+        self.admin_pages.content_bottom = top + card_h;
     }
 
     /// The selection column's checkbox square.
@@ -1693,7 +1755,7 @@ impl AppInteractions {
             y += 41.0;
             const ROW_H: f64 = 60.0;
             for request in rows {
-                if y < ADMIN_FRAME_BOTTOM {
+                if self.admin_row_visible(y, ROW_H) {
                     self.admin_request_row(&mut body, &columns, request, history, y, ROW_H);
                 }
                 y += ROW_H;
@@ -1702,6 +1764,7 @@ impl AppInteractions {
         let card_h = y + 20.0 - top;
         nodes.push(rounded(card_x, top, card_w, card_h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
         nodes.extend(body);
+        self.admin_pages.content_bottom = top + card_h;
         nodes
     }
 
@@ -1765,6 +1828,7 @@ impl AppInteractions {
     /// The admin pages' own tap zones (React's page-local controls). None
     /// when the tap lands on no page control.
     pub(super) fn dispatch_admin_page_tap(&mut self, nav: &str, x: f64, y: f64) -> Option<TapOutcome> {
+        let y = y + self.admin_pages.scroll;
         if nav == "action-requests" {
             let rects = self.admin_requests_tab_rects()?;
             for (index, (tx, ty, tw, th)) in rects.iter().enumerate() {
@@ -2068,7 +2132,7 @@ impl AppInteractions {
             ty += 41.0;
             const ROW_H: f64 = 56.0;
             for request in &page.top_ups {
-                if ty < ADMIN_FRAME_BOTTOM {
+                if self.admin_row_visible(ty, ROW_H) {
                     let text_y = ty + center_text(ROW_H, 14.0);
                     body.push(text_node_weighted(&request.pool_name, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[0].w - 16.0), 500));
                     self.admin_cell(&mut body, &columns[1], &request.requested_by_email, text_y, 14.0, COLOR_MUTED, z_admin(3));
@@ -2111,6 +2175,7 @@ impl AppInteractions {
                     COLOR_MUTED,
                     400,
                 );
+                y += 96.0;
             } else {
                 Self::admin_search(&mut nodes, "Search projects", x + 16.0, y, 384.0, z_admin(3));
                 y += 36.0 + 12.0;
@@ -2133,7 +2198,7 @@ impl AppInteractions {
                 y += 41.0;
                 const ROW_H: f64 = 56.0;
                 for (name, number, pool) in &page.rows {
-                    if y < ADMIN_FRAME_BOTTOM {
+                    if self.admin_row_visible(y, ROW_H) {
                         let project = &columns[0];
                         match number {
                             Some(number) => {
@@ -2193,9 +2258,11 @@ impl AppInteractions {
             let label = "Enable project budget management";
             let bw = self.admin_button_width(label);
             self.admin_button(&mut body, label, ix + iw - bw, row_y, true, z_admin(3));
-            nodes.push(rounded(x, top, w, row_y + 32.0 + ADMIN_UI_CARD_INSET - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+            y = row_y + 32.0 + ADMIN_UI_CARD_INSET;
+            nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
             nodes.extend(body);
         }
+        self.admin_pages.content_bottom = y;
         nodes
     }
 }
@@ -2485,7 +2552,7 @@ impl AppInteractions {
             y += 41.0;
             const ROW_H: f64 = 60.0;
             for row in &page.rows {
-                if y < ADMIN_FRAME_BOTTOM {
+                if self.admin_row_visible(y, ROW_H) {
                     let name_col = &columns[0];
                     match &row.description {
                         Some(description) => {
@@ -2539,6 +2606,7 @@ impl AppInteractions {
         y += ADMIN_UI_CARD_INSET;
         nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
         nodes.extend(body);
+        self.admin_pages.content_bottom = y;
         nodes
     }
 }
@@ -2696,7 +2764,7 @@ impl AppInteractions {
         y += 41.0;
         const ROW_H: f64 = 52.0;
         for row in &page.rows {
-            if y < ADMIN_FRAME_BOTTOM {
+            if self.admin_row_visible(y, ROW_H) {
                 let text_y = y + center_text(ROW_H, 14.0);
                 body.push(text_node_weighted(&row.name, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[0].w - 16.0), 500));
                 match &row.project_number {
@@ -2729,6 +2797,7 @@ impl AppInteractions {
         y += ADMIN_UI_CARD_INSET;
         nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
         nodes.extend(body);
+        self.admin_pages.content_bottom = y;
         nodes
     }
 }

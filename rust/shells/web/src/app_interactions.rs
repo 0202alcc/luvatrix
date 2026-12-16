@@ -8905,6 +8905,14 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: the wheel's scroll over a scanned admin page
+    /// (React's document scroll; the /dev page's lane): clamped at the
+    /// body's bottom and the top; true when the offset changed (the glue
+    /// re-presents only then).
+    pub fn scroll_admin(&mut self, dy: f64) -> bool {
+        self.scroll_admin_core(dy)
+    }
+
     /// Admin data lanes: adopt /admin/members' server-rendered page data
     /// (the bridge's getAdminMembersPageData() output — the SeatsPanel's
     /// and the MembersManagementCard's props). Returns the listed rows; a
@@ -10848,6 +10856,11 @@ impl AppInteractions {
     /// fail-closed twin).
     pub fn apply_admin_members_data_native(&mut self, page_json: &str) -> Result<u32, String> {
         self.apply_admin_members_data_core(page_json)
+    }
+
+    /// Admin data lanes: the page scroll's native twin.
+    pub fn scroll_admin_native(&mut self, dy: f64) -> bool {
+        self.scroll_admin_core(dy)
     }
 
     /// Admin data lanes: the requests page's native adopt.
@@ -17270,6 +17283,7 @@ impl AppInteractions {
         // the admin seam (React leaves the gate routes for /admin).
         self.misc_screen = None;
         self.admin_nav = Some("overview".to_string());
+        self.admin_pages.reset_page_state();
         self.admin_banner_dismissed = false;
         self.admin_selected_step = None;
         // The destinations are exclusive (React navigates away): opening
@@ -33291,6 +33305,7 @@ impl AppInteractions {
             }
         }
         // ── the active page's body ──
+        self.admin_pages.begin_frame();
         let body = match self.admin_nav.as_deref().unwrap_or("overview") {
             "overview" => self.admin_overview_body(),
             "settings" => self.admin_settings_body(),
@@ -33321,6 +33336,7 @@ impl AppInteractions {
                 Vec::new()
             }
         };
+        let body = self.admin_scrolled_body(body);
         nodes.extend(body);
         nodes
     }
