@@ -3108,10 +3108,12 @@ def test_streaming_reveal_ships_react_s_pacing_with_the_throttled_present():
 
 
 def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
-    """The four shipped shell JS modules (the boot, the scene runtime, the
+    """The shipped shell JS modules (the boot, the scene runtime, the
     interaction glue, the data bridge) — the files a browser loads as ES
-    modules, in their boot order."""
+    modules, in their boot order — plus the standalone 2D viewer's boot
+    (Alec's Dec 16 direction: the same viewer runnable on its own)."""
     js_dir = ROOT / "rust" / "shells" / "web" / "js"
+    standalone_dir = ROOT / "rust" / "shells" / "web" / "standalone"
     return [
         (name, js_dir / name)
         for name in (
@@ -3120,6 +3122,9 @@ def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
             "luvatrix-app-interactions.js",
             "luvatrix-nomic-data.js",
         )
+    ] + [
+        (name, standalone_dir / name)
+        for name in ("luvatrix-viewer-main.js",)
     ]
 
 
@@ -4098,6 +4103,46 @@ def test_data_bridge_marks_a_versionless_drawing_not_ready():
         r"apply_cad_not_ready\([^)]*\);\s*await presentComposed\(\)",
         bridge,
     ), "the adopt re-presents so the file page repaints with the copy"
+
+
+def test_standalone_2d_viewer_boots_the_same_viewer_code():
+    """The standalone 2D viewer (Alec's Dec 16 direction: the same viewer
+    runnable on its own, outside the full Nomic shell) boots the SAME
+    viewer code — one wasm module, the same interaction glue, the
+    "viewer" frame (the pane IS the window), the same document lanes
+    (apply_file_info → apply_dxf_source; the drive PDF rides the shared
+    fetchPdfPages lane). The start surface is the boot's base scene; the
+    file picker is the browser's own primitive (the canvas never hosts
+    DOM), and the local-PDF lane is the honest blocked notice naming the
+    render service the rasters need."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "standalone" / "luvatrix-viewer-main.js"
+    ).read_text(encoding="utf-8")
+    page = (
+        ROOT / "rust" / "shells" / "web" / "standalone" / "viewer.html"
+    ).read_text(encoding="utf-8")
+    # The same wasm + glue, on the viewer frame — not a second viewer.
+    assert 'attachAppInteractions({' in boot, "the boot rides the shared glue"
+    assert 'frame: VIEWER_FRAME' in boot and 'VIEWER_FRAME = "viewer"' in boot, (
+        "the boot constructs the viewer frame (the pane IS the window)"
+    )
+    assert "apply_file_info" in boot and "apply_dxf_source" in boot, (
+        "the local DXF drives the same document lanes the app's bridge drives"
+    )
+    assert "new Uint8Array(bytes)" in boot or "new Uint8Array(" in boot, (
+        "the drawing's bytes pass typed to the wasm parse"
+    )
+    assert "fetchPdfPages" in boot, (
+        "a drive PDF reuses the shared render-pages lane (no second fetch flow)"
+    )
+    assert "image/vnd.dxf" in page, "the page's picker accepts the 2D viewer's formats"
+    assert 'src="./luvatrix-viewer-main.js"' in page, "the page boots the shipped module"
+    assert "render-pages" in boot or "render service" in boot, (
+        "the blocked-PDF notice names what the render needs"
+    )
+    assert "Pyodide" not in boot and "pyodide" not in boot, (
+        "the standalone is the Rust/wasm app — no Pyodide anywhere"
+    )
 
 
 def test_data_bridge_carries_the_dxf_2d_viewer_lane():

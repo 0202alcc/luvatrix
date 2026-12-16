@@ -25572,8 +25572,7 @@ fn the_dxf_sheet_paints_its_real_geometry() {
     let circle = nodes
         .iter()
         .find(|n| {
-            n["type"] == "circle"
-                && (n["radius"].as_f64().unwrap() - expected_radius).abs() < 1.0
+            n["type"] == "circle" && (n["radius"].as_f64().unwrap() - expected_radius).abs() < 1.0
         })
         .expect("the fixture's circle paints");
     let expected_cx = bx + 50.0 * geo.scale;
@@ -25609,12 +25608,13 @@ fn the_dxf_sheet_paints_an_empty_drawing_as_a_real_sheet() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let card = nodes
         .iter()
-        .find(|n| {
-            n["type"] == "rounded_rect"
-                && (n["width"].as_f64().unwrap() - 560.0).abs() < 1.0
-        })
+        .find(|n| n["type"] == "rounded_rect" && (n["width"].as_f64().unwrap() - 560.0).abs() < 1.0)
         .expect("the empty drawing's sheet card paints");
-    assert_eq!(card["height"].as_f64().unwrap(), 560.0, "the 1:1 default extent's square card");
+    assert_eq!(
+        card["height"].as_f64().unwrap(),
+        560.0,
+        "the 1:1 default extent's square card"
+    );
 }
 
 #[test]
@@ -25626,7 +25626,10 @@ fn the_dxf_sheet_carries_the_markup_pipeline() {
     // the same markup machinery a pdf page carries).
     d.pdf_tool_native("rectangle");
     assert!(d.pdf_markup_begin_native(900.0, 150.0), "the draw begins");
-    assert!(d.pdf_markup_extend_native(1100.0, 250.0), "the draw extends");
+    assert!(
+        d.pdf_markup_extend_native(1100.0, 250.0),
+        "the draw extends"
+    );
     assert!(d.pdf_markup_end_native(), "the draw completes");
     let s = state(&mut d);
     let markups = s["pdf"]["markups"].as_array().unwrap();
@@ -25637,7 +25640,10 @@ fn the_dxf_sheet_carries_the_markup_pipeline() {
         "the markup's geometry is sheet-relative (the card's box)"
     );
     // The style bar + delete ride too (the selection's own rules).
-    assert!(s["pdf"]["markup"]["selected"].is_u64(), "the draw auto-selects");
+    assert!(
+        s["pdf"]["markup"]["selected"].is_u64(),
+        "the draw auto-selects"
+    );
     assert!(d.pdf_delete_selected_native(), "the delete removes");
     assert_eq!(
         state(&mut d)["pdf"]["markups"].as_array().unwrap().len(),
@@ -25703,6 +25709,69 @@ fn the_dxf_thumbs_rail_paints_the_sheet_mini() {
     assert!(
         mini_ink["y"].as_f64().unwrap() > 36.0,
         "the mini sits under the header band"
+    );
+}
+
+// ── The standalone 2D viewer (Alec's Dec 16 direction) ──────────────────────
+// The same viewer runs on its own, outside the full Nomic app shell: a
+// "viewer" frame — a window with no sidebar whose pane IS the window —
+// and a standalone boot page that drives the same wasm surface (the same
+// apply_file_info / apply_dxf_source lanes the app's bridge drives). The
+// start surface is the boot's base scene; the pane covers it while a
+// document is open and yields to it on Close.
+
+/// The standalone boot's base scene: a minimal start card at the viewer
+/// frame's dims (the same document the boot's getBaseJson carries).
+fn viewer_standalone_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 1280,
+        "logical_height": 800,
+        "display_width": 1280,
+        "display_height": 800,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [241, 241, 234, 255]},
+          {"type": "rounded_rect", "x": 340, "y": 300, "width": 600, "height": 200, "radius": 16, "color_rgba": [255, 255, 255, 255], "z_index": 1},
+          {"type": "text", "text": "2D viewer", "x": 590, "y": 340, "font_family": "Switzer", "font_size_px": 22, "color_rgba": [38, 43, 39, 255], "z_index": 2},
+          {"type": "text", "text": "Open a PDF or DXF to view and annotate it.", "x": 545, "y": 386, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 3}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_viewer_frame_builds_and_the_pane_fills_the_window() {
+    let mut v = AppInteractions::new_native("viewer").expect("the viewer frame builds");
+    register_test_font(&mut v);
+    open_fixture_dxf(&mut v);
+    let s = state(&mut v);
+    assert_eq!(s["geometry"]["frame"]["width"], 1280.0);
+    assert_eq!(s["geometry"]["frame"]["height"], 800.0);
+    let nodes = composed_nodes(&v.compose(viewer_standalone_base()).expect("compose"));
+    let pane = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .expect("the viewer's pane paints");
+    assert_eq!(pane["x"].as_f64().unwrap(), 0.0, "the pane IS the window");
+    assert_eq!(pane["width"].as_f64().unwrap(), 1280.0);
+    assert_eq!(pane["height"].as_f64().unwrap(), 800.0);
+    // The drawing paints inside the full-window pane.
+    assert!(
+        node_texts(&nodes).iter().any(|t| t.contains("Kitchen")),
+        "the drawing's text paints in the standalone viewer"
+    );
+}
+
+#[test]
+fn the_viewer_frame_still_fails_closed_on_unknown_names() {
+    assert!(AppInteractions::new_native("nonsense").is_err());
+    assert!(
+        AppInteractions::new_native("Viewer").is_err(),
+        "the frame names are case-sensitive"
     );
 }
 

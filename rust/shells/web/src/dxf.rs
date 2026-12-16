@@ -24,9 +24,9 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneNode, StrokeAlign};
 use dxf::entities::{Entity, EntityType};
 use dxf::Drawing;
+use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneNode, StrokeAlign};
 
 /// One sheet's element budget: the most strokes + circles + texts a sheet
 /// carries (each flattened arc segment rides inside its stroke's point
@@ -165,10 +165,6 @@ impl SheetBuilder {
         }
     }
 
-    fn has_budget(&self) -> bool {
-        self.budget > 0
-    }
-
     fn push_stroke(&mut self, mut points: Vec<(f64, f64)>, closed: bool, color: (u8, u8, u8)) {
         // A stroke needs at least two distinct points to draw.
         points.retain(|point| point.0.is_finite() && point.1.is_finite());
@@ -192,7 +188,11 @@ impl SheetBuilder {
     }
 
     fn push_text(&mut self, text: DxfText) {
-        if !text.value.is_empty() && text.height.is_finite() && text.x.is_finite() && text.y.is_finite() {
+        if !text.value.is_empty()
+            && text.height.is_finite()
+            && text.x.is_finite()
+            && text.y.is_finite()
+        {
             if self.budget == 0 {
                 return;
             }
@@ -290,10 +290,8 @@ pub(crate) fn sheet_nodes(
     'stroke_loop: for stroke in &sheet.strokes {
         let rgba = Rgba(stroke.color.0, stroke.color.1, stroke.color.2, 255);
         let pts: Vec<(f64, f64)> = stroke.points.iter().map(|(x, y)| map(*x, *y)).collect();
-        let mut pairs: Vec<((f64, f64), (f64, f64))> = pts
-            .windows(2)
-            .map(|pair| (pair[0], pair[1]))
-            .collect();
+        let mut pairs: Vec<((f64, f64), (f64, f64))> =
+            pts.windows(2).map(|pair| (pair[0], pair[1])).collect();
         if stroke.closed {
             if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
                 if (first.0 - last.0).abs() > f64::EPSILON
@@ -359,19 +357,13 @@ pub(crate) fn sheet_nodes(
 
 /// The flattened arc's sampled points from `center` between the two
 /// angles (degrees, CCW positive sweep).
-fn arc_points(
-    cx: f64,
-    cy: f64,
-    r: f64,
-    start_deg: f64,
-    sweep_deg: f64,
-) -> Vec<(f64, f64)> {
+fn arc_points(cx: f64, cy: f64, r: f64, start_deg: f64, sweep_deg: f64) -> Vec<(f64, f64)> {
     let sweep = sweep_deg.abs();
-    if !(r.is_finite() && r > 0.0) || !sweep.is_finite() || sweep <= f64::EPSILON {
+    if !(r.is_finite() && r > 0.0 && sweep.is_finite()) || sweep <= f64::EPSILON {
         return Vec::new();
     }
-    let segments = ((sweep / 11.25).ceil() as usize)
-        .clamp(DXF_MIN_ARC_SEGMENTS, DXF_MAX_ARC_SEGMENTS);
+    let segments =
+        ((sweep / 11.25).ceil() as usize).clamp(DXF_MIN_ARC_SEGMENTS, DXF_MAX_ARC_SEGMENTS);
     let start = start_deg.to_radians();
     let step = sweep_deg.to_radians() / segments as f64;
     (0..=segments)
@@ -460,7 +452,7 @@ fn strip_mtext_codes(text: &str) -> String {
                     chars.next();
                     match chars.next() {
                         Some('d') => out.push('°'),
-                        Some('p') => out.push_str("±"),
+                        Some('p') => out.push('±'),
                         Some('c') => out.push('⌀'),
                         Some(other) => {
                             out.push_str("%%");
@@ -519,10 +511,7 @@ impl GeometryPass<'_> {
                     points.push(current);
                     if vertex.bulge != 0.0 {
                         let next = if index + 1 < count {
-                            (
-                                poly.vertices[index + 1].x,
-                                poly.vertices[index + 1].y,
-                            )
+                            (poly.vertices[index + 1].x, poly.vertices[index + 1].y)
                         } else if closed && count > 1 {
                             (poly.vertices[0].x, poly.vertices[0].y)
                         } else {
@@ -542,7 +531,13 @@ impl GeometryPass<'_> {
                 self.emit_stroke(points, closed, color, paper_space);
             }
             EntityType::Circle(circle) => {
-                self.emit_circle(circle.center.x, circle.center.y, circle.radius, color, paper_space);
+                self.emit_circle(
+                    circle.center.x,
+                    circle.center.y,
+                    circle.radius,
+                    color,
+                    paper_space,
+                );
             }
             EntityType::Arc(arc) => {
                 let sweep = arc.end_angle - arc.start_angle;
@@ -572,9 +567,13 @@ impl GeometryPass<'_> {
                 let start = ellipse.start_parameter;
                 let end = ellipse.end_parameter;
                 let sweep = (end - start).abs();
-                let sweep = if sweep <= f64::EPSILON { 2.0 * std::f64::consts::PI } else { sweep };
-                let segments = ((sweep / (2.0 * std::f64::consts::PI) * 64.0).ceil() as usize)
-                    .clamp(8, 96);
+                let sweep = if sweep <= f64::EPSILON {
+                    2.0 * std::f64::consts::PI
+                } else {
+                    sweep
+                };
+                let segments =
+                    ((sweep / (2.0 * std::f64::consts::PI) * 64.0).ceil() as usize).clamp(8, 96);
                 let mut points = Vec::with_capacity(segments + 1);
                 for index in 0..=segments {
                     let t = start + (end - start) * index as f64 / segments as f64;
@@ -607,23 +606,27 @@ impl GeometryPass<'_> {
             }
             EntityType::Text(text) => {
                 self.emit_text(
-                    text.location.x,
-                    text.location.y,
-                    text.text_height,
-                    text.rotation,
-                    strip_mtext_codes(&text.value),
-                    color,
+                    DxfText {
+                        x: text.location.x,
+                        y: text.location.y,
+                        height: text.text_height,
+                        rotation_deg: text.rotation,
+                        value: strip_mtext_codes(&text.value),
+                        color,
+                    },
                     paper_space,
                 );
             }
             EntityType::MText(mtext) => {
                 self.emit_text(
-                    mtext.insertion_point.x,
-                    mtext.insertion_point.y,
-                    mtext.initial_text_height,
-                    mtext.rotation_angle,
-                    strip_mtext_codes(&mtext.text),
-                    color,
+                    DxfText {
+                        x: mtext.insertion_point.x,
+                        y: mtext.insertion_point.y,
+                        height: mtext.initial_text_height,
+                        rotation_deg: mtext.rotation_angle,
+                        value: strip_mtext_codes(&mtext.text),
+                        color,
+                    },
                     paper_space,
                 );
             }
@@ -680,14 +683,7 @@ impl GeometryPass<'_> {
         }
     }
 
-    fn emit_circle(
-        &mut self,
-        cx: f64,
-        cy: f64,
-        r: f64,
-        color: (u8, u8, u8),
-        paper_space: bool,
-    ) {
+    fn emit_circle(&mut self, cx: f64, cy: f64, r: f64, color: (u8, u8, u8), paper_space: bool) {
         if paper_space {
             if let Some(layout) = self.layout.as_deref_mut() {
                 layout.push_circle(cx, cy, r, color);
@@ -697,24 +693,7 @@ impl GeometryPass<'_> {
         }
     }
 
-    fn emit_text(
-        &mut self,
-        x: f64,
-        y: f64,
-        height: f64,
-        rotation_deg: f64,
-        value: String,
-        color: (u8, u8, u8),
-        paper_space: bool,
-    ) {
-        let text = DxfText {
-            x,
-            y,
-            height,
-            rotation_deg,
-            value,
-            color,
-        };
+    fn emit_text(&mut self, text: DxfText, paper_space: bool) {
         if paper_space {
             if let Some(layout) = self.layout.as_deref_mut() {
                 layout.push_text(text);

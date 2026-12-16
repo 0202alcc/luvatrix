@@ -878,6 +878,23 @@ const MOBILE_SPEC: FrameSpec = FrameSpec {
     expand_rect: (4.0, 12.0, 26.0, 26.0),
     controls: MOBILE_CONTROLS,
 };
+/// The standalone 2D viewer's window spec (Alec's Dec 16 direction: the
+/// same viewer runnable on its own, outside the full Nomic shell). No
+/// sidebar, no chat controls — the viewer pane IS the window; the boot
+/// page owns the start surface (the base scene) and the file picker.
+const VIEWER_SPEC: FrameSpec = FrameSpec {
+    name: "viewer",
+    width: 1280.0,
+    height: 800.0,
+    sidebar_width: 0.0,
+    header_bottom: 56.0,
+    dock_bottom_margin: 96.0,
+    card: (240.0, 640.0, 800.0, 92.0),
+    placeholder: (252.0, 652.0),
+    chip_rect: (1040.0, 700.0, 82.0, 24.0),
+    expand_rect: (4.0, 12.0, 26.0, 26.0),
+    controls: &[],
+};
 const DESKTOP_SPEC: FrameSpec = FrameSpec {
     name: "desktop",
     width: 1920.0,
@@ -9734,9 +9751,10 @@ impl AppInteractions {
         let spec = match frame {
             "mobile" => &MOBILE_SPEC,
             "desktop" => &DESKTOP_SPEC,
+            "viewer" => &VIEWER_SPEC,
             other => {
                 return Err(format!(
-                    "unknown frame `{other}`: expected 'mobile' or 'desktop'"
+                    "unknown frame `{other}`: expected 'mobile', 'desktop', or 'viewer'"
                 ))
             }
         };
@@ -12904,7 +12922,11 @@ impl AppInteractions {
     /// bounded 2D geometry (the sheets) that replace the document's
     /// pages, the way the render route's results replace a PDF's. The
     /// parse failure is the pipeline's failed state (the retry card).
-    fn apply_dxf_source_core(&mut self, file_version_id: &str, bytes: &[u8]) -> Result<u32, String> {
+    fn apply_dxf_source_core(
+        &mut self,
+        file_version_id: &str,
+        bytes: &[u8],
+    ) -> Result<u32, String> {
         let document = self
             .pdf
             .as_mut()
@@ -13562,10 +13584,7 @@ impl AppInteractions {
                 .map(|raster| raster.width / raster.height)
                 // The 2D viewer's drawing sheets: the card takes the
                 // drawing extents' aspect when no raster binds.
-                .or_else(|| {
-                    page.sheet
-                        .map(|(width, height)| width / height)
-                })
+                .or_else(|| page.sheet.map(|(width, height)| width / height))
                 .unwrap_or(PDF_PAGE_ASPECT);
             let height = card_w / aspect;
             cards.push((
@@ -19077,8 +19096,7 @@ impl AppInteractions {
                             // the sheet's shape); a raster-less pdf
                             // page keeps its page label.
                             let sheet = pdf.dxf.as_ref().and_then(|sheets| {
-                                sheets
-                                    .get((*page - 1).min(sheets.len() as u64) as usize)
+                                sheets.get((*page - 1).min(sheets.len() as u64) as usize)
                             });
                             match sheet {
                                 Some(sheet) => {
@@ -19532,15 +19550,14 @@ impl AppInteractions {
                                 ));
                             }
                             None => {
-                                let label =
-                                    match page_data.map(|candidate| candidate.status.as_str()) {
-                                        Some("error") => page_data
-                                            .and_then(|candidate| candidate.desc.clone())
-                                            .unwrap_or_else(|| {
-                                                format!("Page {page} failed to render")
-                                            }),
-                                        _ => format!("Page {page}"),
-                                    };
+                                let label = match page_data
+                                    .map(|candidate| candidate.status.as_str())
+                                {
+                                    Some("error") => page_data
+                                        .and_then(|candidate| candidate.desc.clone())
+                                        .unwrap_or_else(|| format!("Page {page} failed to render")),
+                                    _ => format!("Page {page}"),
+                                };
                                 nodes.push(centered_text(
                                     &label,
                                     *cx,
@@ -19584,7 +19601,11 @@ impl AppInteractions {
                     // A drawing sheet's "page width" is its drawing-unit
                     // extent: the markup's pt width scales against the
                     // sheet the way it scales against a pdf page.
-                    .or_else(|| page_row.and_then(|candidate| candidate.sheet).map(|(w, _)| w))
+                    .or_else(|| {
+                        page_row
+                            .and_then(|candidate| candidate.sheet)
+                            .map(|(w, _)| w)
+                    })
                     .unwrap_or(612.0);
                 let px_per_pt = bw / page_pt_w;
                 let stroke_px = (markup.width * px_per_pt).max(1.0);
