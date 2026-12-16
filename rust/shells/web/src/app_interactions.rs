@@ -3551,6 +3551,15 @@ impl AppInteractions {
             self.row_menu = None;
             dismissed = true;
         }
+        // The drive row menu routes the same way.
+        if self.drive_row_menu.is_some() {
+            if let Some(option) = self.drive_menu_option_at(x, y) {
+                self.execute_drive_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_row_menu = None;
+            dismissed = true;
+        }
         // The project row menu routes the same way.
         if self.project_row_menu.is_some() {
             if let Some(option) = self.project_row_menu_option_at(x, y) {
@@ -11398,9 +11407,13 @@ impl AppInteractions {
     /// behavior.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
         // Projects slice 1: the region's truth follows its owner — while
-        // the projects screen is open the compiled region answers project
-        // taps, never session ones.
-        if self.projects_screen {
+        // the projects screen or a drive surface is open the compiled
+        // region answers its own rows, never session ones.
+        if self.projects_screen
+            || self.drive_screen
+            || self.share_panel.is_some()
+            || self.move_picker.is_some()
+        {
             return None;
         }
         let control = self.rows_control()?;
@@ -17706,7 +17719,8 @@ impl AppInteractions {
     /// The drive row index under a point, when the drive screen owns the
     /// region and a row is there.
     fn drive_row_index_at(&self, x: f64, y: f64) -> Option<usize> {
-        if !self.drive_screen || self.drive_file.is_some() {
+        // The search hits replace the list rows while the capture is open.
+        if !self.drive_screen || self.drive_file.is_some() || self.drive_search.is_some() {
             return None;
         }
         let control = self.rows_control()?;
