@@ -27923,3 +27923,110 @@ fn the_admin_workflows_page_streams_its_blocks_independently() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "No workflows found"), "the last landing stays");
 }
+
+const ADMIN_ROW_PROJECTS: f64 = 522.0;
+
+/// The /admin/projects page's scanned props (ProjectsAnalyticsCard's
+/// `projects` + the current search/sort/period).
+fn admin_projects_envelope() -> String {
+    r#"{
+      "projects": [
+        {"id": "p1", "name": "Bridge Project", "project_number": "BP-001", "created_at": "2026-02-03T12:00:00.000Z",
+         "members": [
+           {"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co", "image": null, "permission": "OWNER"},
+           {"id": "u2", "name": "Bob Ray", "email": "bob@acme.co", "image": null, "permission": "ADMIN"},
+           {"id": "u3", "name": null, "email": "cy@acme.co", "image": null, "permission": "WRITE"},
+           {"id": "u4", "name": "Dee Fox", "email": "dee@acme.co", "image": null, "permission": "READ"}
+         ],
+         "attached_file_count": 1204, "workflow_count": 3, "workflow_run_count": 15400, "assistant_session_count": 820,
+         "ai_session_spend_usd": 1234.5, "last_used_at": "2026-12-12T03:20:00.000Z"},
+        {"id": "p2", "name": "Tower Retrofit", "project_number": null, "created_at": "2026-08-10T12:00:00.000Z", "members": [],
+         "attached_file_count": 0, "workflow_count": 0, "workflow_run_count": 0, "assistant_session_count": 0,
+         "ai_session_spend_usd": 0.004, "last_used_at": null}
+      ],
+      "currentSearch": null,
+      "currentSort": null,
+      "currentPeriod": "30d"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_projects_page_paints_the_scanned_table() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PROJECTS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_PROJECTS_BLOCK), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_projects_data_native(&admin_projects_envelope(), NOW_MS)
+        .expect("the projects page adopts");
+    assert_eq!(adopted, 2);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_PROJECTS_BLOCK), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Projects",
+        "All projects",
+        "Project activity, owned workflows, and metadata.",
+        "Export CSV",
+        "Search by name, project number, or owner...",
+        "Highest AI session spend",
+        "1d",
+        "7d",
+        "30d",
+        "All",
+        "Name",
+        "Project number",
+        "Members",
+        "Created on",
+        "Last used",
+        "Attached files",
+        "Workflows",
+        "Workflow runs",
+        "Assistant sessions",
+        "AI session spend",
+        "Bridge Project",
+        "BP-001",
+        "+1",
+        "Feb 3, 12:00 PM",
+        "2 days ago",
+        "1,204",
+        "15.4K",
+        "820",
+        "$1,234.50",
+        "Tower Retrofit",
+        "Never",
+        "$<0.01",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the projects page carries '{expected}': {texts:?}"
+        );
+    }
+    // The memberless row's stack and the numberless row's project number
+    // both render React's muted dash.
+    assert!(texts.iter().filter(|t| *t == "—").count() >= 2, "{texts:?}");
+}
+
+#[test]
+fn the_admin_projects_page_paints_the_empty_copy_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_PROJECTS);
+    d.apply_admin_projects_data_native(r#"{"projects": [], "currentSearch": "zed"}"#, NOW_MS)
+        .expect("the filtered empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects match your filters"), "{texts:?}");
+    d.apply_admin_projects_data_native(r#"{"projects": []}"#, NOW_MS)
+        .expect("the empty table adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects found."), "{texts:?}");
+    for malformed in ["{}", r#"{"projects": "x"}"#, "true"] {
+        assert!(d.apply_admin_projects_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No projects found."), "the last landing stays");
+}

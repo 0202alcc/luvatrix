@@ -2292,6 +2292,7 @@ ADMIN_DATA_LANES = [
         "getAdminWorkflowsPageData",
         "apply_admin_workflows_data",
     ),
+    ("projects", "fetchAdminProjectsData", "getAdminProjectsPageData", "apply_admin_projects_data"),
 ]
 
 
