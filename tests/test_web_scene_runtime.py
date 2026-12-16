@@ -4530,6 +4530,56 @@ console.log(JSON.stringify({{ opened, afterFirst, afterStale, afterFresh, afterS
     assert result["afterScript"] == 2, "a non-http href never opens"
 
 
+def _overlay_image_ids() -> list[str]:
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    block = re.search(r"const OVERLAY_IMAGE_IDS: &\[&str\] = &\[([\s\S]*?)\];", source)
+    assert block, "the overlay glyph register exists"
+    return re.findall(r'"(icon-[a-z0-9-]+)"', block.group(1))
+
+
+def test_every_declared_overlay_glyph_ships_its_asset():
+    """The icon-asset lane's boot fetches ``runtime/icons/<id>.svg`` for
+    every id the interactions layer declares; a declared id without its
+    asset drops silently at runtime (the paint loses the glyph with every
+    text gate green). Each asset is one Phosphor path on the 256 viewBox
+    with its ink baked (the lane's capture convention)."""
+    icons = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    ids = _overlay_image_ids()
+    assert ids, "the register declares glyphs"
+    for glyph in ids:
+        path = icons / f"{glyph}.svg"
+        assert path.exists(), f"{glyph} is declared but ships no asset"
+        svg = path.read_text(encoding="utf-8")
+        assert 'viewBox="0 0 256 256"' in svg, f"{glyph}: Phosphor's 256 viewBox"
+        assert re.search(r'fill="#[0-9a-f]{6}"', svg), f"{glyph}: the ink is baked"
+        assert re.search(r'<path d="M[^"]+"/>', svg), f"{glyph}: one Phosphor path"
+
+
+def test_codes_glyph_assets_carry_reacts_phosphor_icons_at_reacts_size_and_ink():
+    """Codes parity: the three glyphs the codes lane registers, captured
+    from @phosphor-icons/core's regular set (MIT) — Link for the documents
+    table's Link cell (React's LinkIcon h-4 w-4 text-primary: the app's
+    primary #699a89), and Clock / FolderOpen for the badges' leading icons
+    (h-3 w-3 inside the colored pills: text-primary-foreground white)."""
+    icons = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    expected = {
+        "icon-link": ("16", "#699a89", "M240,88.23a54.43,54.43,0,0,1-16,37L189.25,160"),
+        "icon-clock": ("12", "#ffffff", "M128,24A104,104,0,1,0,232,128"),
+        "icon-folder-open": ("12", "#ffffff", "M245,110.64A16,16,0,0,0,232,104H216V88"),
+    }
+    ids = _overlay_image_ids()
+    for glyph, (size, ink, path_prefix) in expected.items():
+        assert glyph in ids, f"{glyph} is declared in OVERLAY_IMAGE_IDS"
+        path = icons / f"{glyph}.svg"
+        assert path.exists(), f"{glyph} ships its asset"
+        svg = path.read_text(encoding="utf-8")
+        assert f'width="{size}" height="{size}"' in svg, f"{glyph}: React's rendered size"
+        assert f'fill="{ink}"' in svg, f"{glyph}: React's ink baked"
+        assert f'<path d="{path_prefix}' in svg, f"{glyph}: Phosphor's regular path"
+
+
 def test_data_bridge_carries_the_misc_page_lanes():
     """Misc parity: the full-frame pages' lanes — the invoker's
     get*PageData scans feed the wasm state's apply_misc_page_data, each

@@ -26756,8 +26756,8 @@ fn the_published_year_badges_sit_on_the_painted_pills() {
         assert!(
             styled_text_nodes(&nodes, &year)
                 .iter()
-                .any(|n| n["x"].as_f64() == Some(x + 8.0)),
-            "the {year} label paints inside its pill"
+                .any(|n| n["x"].as_f64() == Some(x + 8.0 + CODES_BADGE_ICON_SLOT)),
+            "the {year} label paints inside its pill, after the leading icon"
         );
     }
 }
@@ -26811,9 +26811,8 @@ fn the_documents_link_cells_follow_the_filtered_rows() {
 #[test]
 fn the_documents_table_paints_reacts_link_column() {
     // React's last column: the "Link" header and a per-row LinkIcon
-    // (h-4 w-4, text-primary). Phosphor's Link glyph is not in the icon
-    // register yet, so the cell paints the outlined-circle icon-slot
-    // interim in the primary ink.
+    // (h-4 w-4, text-primary) — Phosphor's Link glyph, centered in the
+    // cell's tap slot.
     let mut d = codes_on_page("documents");
     let nodes = composed(&mut d, &mapped_desktop_base());
     assert!(
@@ -26823,13 +26822,20 @@ fn the_documents_table_paints_reacts_link_column() {
     for link in codes_document_links(&mut d) {
         let (x, y, w, h) = rect_of(&link);
         assert!(
-            nodes.iter().any(|n| {
-                n["type"] == "circle"
-                    && n["cx"].as_f64().is_some_and(|cx| cx > x && cx < x + w)
-                    && n["cy"].as_f64().is_some_and(|cy| cy > y && cy < y + h)
-            }),
-            "the {} row's link icon slot paints inside its cell",
+            nodes.iter().any(|n| n["type"] == "image"
+                && n["image_id"] == "icon-link"
+                && n["x"].as_f64() == Some(x + (w - 16.0) / 2.0)
+                && n["y"].as_f64() == Some(y + (h - 16.0) / 2.0)
+                && n["width"].as_f64() == Some(16.0)
+                && n["height"].as_f64() == Some(16.0)),
+            "the {} row's LinkIcon paints centered in its cell",
             link["hash"]
+        );
+        assert!(
+            !nodes.iter().any(|n| n["type"] == "circle"
+                && n["cx"].as_f64().is_some_and(|cx| cx > x && cx < x + w)
+                && n["cy"].as_f64().is_some_and(|cy| cy > y && cy < y + h)),
+            "the interim icon slot left with the registered glyph"
         );
     }
 }
@@ -27096,6 +27102,286 @@ fn malformed_codes_scans_publish_no_links() {
         Value::Null,
         "a numeric fileId opens nothing"
     );
+}
+
+// ── Codes parity: the model-codes list's own behaviors and React's icons ────
+// model-codes-list.tsx: the family multi-select filters the cards list
+// (React's filteredCodes — an empty selection is every code) and its Clear
+// button, beside the trigger whenever selections exist, resets it; each
+// card's Years row sorts descending (`code.years.sort((a, b) => b - a)`),
+// and every badge leads with its state icon (Check processed, FolderOpen
+// empty folder, X missing, Clock unprocessed — h-3 w-3 mr-1) and, on a year
+// whose folder status exists, trails ArrowSquareOut (h-3 w-3 ml-1).
+// documents-filter.tsx: the Status badge leads with its state icon, and an
+// empty Affected Codes cell reads "None" ("N/A" when the document carries
+// no list at all).
+
+/// One badge icon slot: React's 12px glyph (`[&>svg]:size-3`) plus the
+/// badge's gap-1 and the icon's own 4px margin.
+const CODES_BADGE_ICON_SLOT: f64 = 20.0;
+
+fn codes_card_titles(d: &mut AppInteractions) -> Vec<String> {
+    state(d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .expect("the model-code cards publish")
+        .iter()
+        .map(|c| c["shortTitle"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// Check one family in the multi-select, then close the dropdown with an
+/// outside tap (React's popover closes on an outside click).
+fn pick_codes_family(d: &mut AppInteractions, family: &str) {
+    let families = state(d)["codes"]["modelCodes"]["families"].clone();
+    tap_rect_center(d, &families["trigger"]);
+    let option = state(d)["codes"]["modelCodes"]["familiesOptions"]
+        .as_array()
+        .expect("the open dropdown publishes its options")
+        .iter()
+        .find(|o| o["label"] == family)
+        .unwrap_or_else(|| panic!("the {family} option"))
+        .clone();
+    d.tap(
+        option["x"].as_f64().unwrap() + 60.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(d.tap(1700.0, 160.0).last_action(), "codes-families-close");
+}
+
+fn image_at(nodes: &[Value], id: &str, rect: (f64, f64, f64, f64)) -> bool {
+    nodes.iter().any(|n| {
+        n["type"] == "image"
+            && n["image_id"] == id
+            && n["x"].as_f64() == Some(rect.0)
+            && n["y"].as_f64() == Some(rect.1)
+            && n["width"].as_f64() == Some(rect.2)
+            && n["height"].as_f64() == Some(rect.3)
+    })
+}
+
+#[test]
+fn the_family_filter_filters_the_model_code_cards() {
+    let mut d = codes_on_page("model-codes");
+    assert_eq!(
+        codes_card_titles(&mut d),
+        ["IBC", "IFC"],
+        "an empty selection lists every code"
+    );
+    let first_top = state(&mut d)["codes"]["modelCodes"]["cards"][0]["top"].clone();
+    let ibc_2024 = codes_year_badge(&mut d, "IBC", 2024);
+    pick_codes_family(&mut d, "Fire Code");
+    assert_eq!(
+        codes_card_titles(&mut d),
+        ["IFC"],
+        "React's filteredCodes: only the selected family's cards"
+    );
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["cards"][0]["top"],
+        first_top,
+        "the remaining card takes the list's top"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "IBC").is_empty(),
+        "the filtered-out card does not paint"
+    );
+    assert!(
+        !styled_text_nodes(&nodes, "IFC").is_empty(),
+        "the selected family's card paints"
+    );
+    let action = tap_rect_center(&mut d, &ibc_2024);
+    assert_no_external_intent(&mut d, &action, "the filtered-out card's badge");
+}
+
+#[test]
+fn the_family_filters_clear_resets_with_the_dropdown_closed() {
+    // React's Clear button sits beside the trigger (flex gap-4) whenever
+    // selections exist, independent of the popover.
+    let mut d = codes_on_page("model-codes");
+    pick_codes_family(&mut d, "Fire Code");
+    let s = state(&mut d);
+    assert_eq!(s["codes"]["modelCodes"]["familiesOpen"], false);
+    let families = &s["codes"]["modelCodes"]["families"];
+    let (tx, _, tw, _) = rect_of(&families["trigger"]);
+    let clear = families["clear"].clone();
+    assert_eq!(
+        clear["x"].as_f64(),
+        Some(tx + tw + 16.0),
+        "the Clear button follows the trigger at React's gap-4"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "Clear")
+            .iter()
+            .any(|n| n["x"].as_f64() == clear["x"].as_f64()),
+        "the Clear label paints at its rect"
+    );
+    assert_eq!(tap_rect_center(&mut d, &clear), "codes-families-clear");
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["families"]["selected"],
+        json!([])
+    );
+    assert_eq!(codes_card_titles(&mut d), ["IBC", "IFC"]);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "Clear").is_empty(),
+        "no selections, no Clear"
+    );
+}
+
+#[test]
+fn the_year_badges_sort_descending_like_react() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_link_data().replace(
+        "[2024, 2021, 2018, 2015, 2012]",
+        "[2018, 2012, 2024, 2015, 2021]",
+    ))
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let badges = codes_year_badges(&mut d, "IBC");
+    let years: Vec<i64> = badges.iter().map(|b| b["year"].as_i64().unwrap()).collect();
+    assert_eq!(
+        years,
+        [2024, 2021, 2018, 2015, 2012],
+        "React's code.years.sort((a, b) => b - a)"
+    );
+    assert!(
+        badges
+            .windows(2)
+            .all(|pair| pair[0]["x"].as_f64() < pair[1]["x"].as_f64()),
+        "the row paints left to right in that order"
+    );
+    assert_eq!(
+        tap_rect_center(&mut d, &badges[0]),
+        format!("codes-open-external:{CODES_INDEX_DRIVE}f-24")
+    );
+}
+
+#[test]
+fn the_year_badges_carry_reacts_state_and_link_icons() {
+    let mut d = codes_on_page("model-codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for (year, lead, trails) in [
+        (2024, "icon-check", true),
+        (2021, "icon-clock", true),
+        (2018, "icon-folder-open", true),
+        (2015, "icon-x", false),
+        (2012, "icon-clock", true),
+    ] {
+        let badge = codes_year_badge(&mut d, "IBC", year);
+        let (x, y, w, h) = rect_of(&badge);
+        assert!(
+            image_at(&nodes, lead, (x + 8.0, y + (h - 12.0) / 2.0, 12.0, 12.0)),
+            "the {year} badge leads with {lead}"
+        );
+        let trail = (x + w - 8.0 - 12.0, y + (h - 12.0) / 2.0, 12.0, 12.0);
+        assert_eq!(
+            image_at(&nodes, "icon-arrow-square-out", trail),
+            trails,
+            "the {year} badge's ArrowSquareOut follows React's !isMissing"
+        );
+        let label = styled_text_nodes(&nodes, &year.to_string())
+            .into_iter()
+            .find(|n| n["x"].as_f64() == Some(x + 8.0 + CODES_BADGE_ICON_SLOT))
+            .unwrap_or_else(|| panic!("the {year} label paints after its icon"));
+        let slots = if trails { 2.0 } else { 1.0 } * CODES_BADGE_ICON_SLOT;
+        assert_eq!(
+            label["max_width_px"].as_f64(),
+            Some(w - 16.0 - slots),
+            "the {year} pill widens by its icon slots"
+        );
+    }
+}
+
+#[test]
+fn the_documents_status_badges_carry_reacts_state_icons() {
+    // React's Status badge leads with Check (processed), Clock
+    // (unprocessed), or WarningCircle (missing). Phosphor's WarningCircle
+    // is not in the icon register (the icon lane's), so that slot paints
+    // the outlined-circle interim at the same geometry.
+    let status_icon = |d: &mut AppInteractions, row: usize| -> (Vec<Value>, f64) {
+        let link = codes_document_links(d)[row].clone();
+        (composed(d, &mapped_desktop_base()), link["y"].as_f64().unwrap())
+    };
+    let mut d = codes_on_page("documents");
+    let (nodes, y) = status_icon(&mut d, 0);
+    assert!(
+        image_at(&nodes, "icon-check", (308.0, y + 6.0, 12.0, 12.0)),
+        "the processed row leads with Check"
+    );
+    assert!(
+        styled_text_nodes(&nodes, "abc123def456789a")
+            .iter()
+            .any(|n| n["x"].as_f64() == Some(308.0 + CODES_BADGE_ICON_SLOT)),
+        "the hash follows the icon"
+    );
+    let (nodes, y) = status_icon(&mut d, 1);
+    assert!(
+        nodes.iter().any(|n| n["type"] == "circle"
+            && n["cx"].as_f64() == Some(314.0)
+            && n["cy"].as_f64() == Some(y + 12.0)),
+        "the missing row's WarningCircle slot paints the interim"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data().replace(
+        r#""coverage": {"abc123def456789a""#,
+        r#""coverage": {"ffffffffffffffff": {"hasFiles": true, "processed": false}, "abc123def456789a""#,
+    ))
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let (nodes, y) = status_icon(&mut d, 1);
+    assert!(
+        image_at(&nodes, "icon-clock", (308.0, y + 6.0, 12.0, 12.0)),
+        "the unprocessed row leads with Clock"
+    );
+}
+
+#[test]
+fn an_empty_affected_codes_cell_paints_reacts_none() {
+    let mut d = codes_on_page("documents");
+    let errata_y = codes_document_links(&mut d)[1]["y"].as_f64().unwrap();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "None").iter().any(|n| {
+            n["x"].as_f64() == Some(1520.0)
+                && n["y"].as_f64() == Some(errata_y + 6.0)
+                && n["font_size_px"].as_f64() == Some(12.0)
+        }),
+        "the empty list reads React's muted None"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(
+        &codes_documents_page_data().replace(r#""affectedCodes": []"#, r#""affectedCodes": null"#),
+    )
+    .expect("the scan adopts");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "N/A")
+            .iter()
+            .any(|n| n["x"].as_f64() == Some(1520.0)),
+        "a document without a list reads N/A"
+    );
+    assert!(styled_text_nodes(&nodes, "None").is_empty());
+}
+
+#[test]
+fn overlay_image_ids_carries_the_codes_glyphs() {
+    let ids = desktop().overlay_image_ids();
+    for id in ["icon-link", "icon-clock", "icon-folder-open"] {
+        assert!(
+            ids.contains(&id.to_string()),
+            "the {id} glyph is declared"
+        );
+    }
 }
 
 // ── Admin parity (LPM-15): the admin surface — the destinations entry, the
