@@ -28243,3 +28243,152 @@ fn the_admin_analytics_leaderboard_streams_and_rejects_malformed() {
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(texts.iter().any(|t| t == "Top 0 of 0 Members"), "the last landing stays");
 }
+
+const ADMIN_ROW_USAGE: f64 = 432.0;
+
+/// The /admin/usage page's scanned props: the bare organization name the
+/// server renders first, UsageSummaryCards' `data`, UsageRangeControls'
+/// `dateRange`, DailyUsageChart's series, UsageByUserCard's rows (the
+/// business-plan gate), and UsageEventsTable's first page.
+fn admin_usage_envelope() -> String {
+    r#"{
+      "organizationName": "Acme Builders",
+      "summary": {
+        "userUsage": {"used": 0, "includedAmount": 0},
+        "orgUsage": {"used": 1480.5, "includedAmount": 5000},
+        "billingFrequency": "Annual",
+        "periodStart": "2026-01-01T00:00:00.000Z",
+        "periodEnd": "2027-01-01T00:00:00.000Z",
+        "periodBoundary": "utc_day",
+        "resetDate": "2027-01-01T00:00:00.000Z"
+      },
+      "dateRange": {"from": "2026-11-14T03:20:00.000Z", "to": "2026-12-14T03:20:00.000Z"},
+      "daily": {
+        "data": [
+          {"date": "2026-12-10", "model": "claude-sonnet-4-5", "vendor": "anthropic", "cost": 12.5, "tokens": 100000, "usageType": "litellm"},
+          {"date": "2026-12-11", "model": "nomic-parse-v2", "vendor": null, "cost": 3.25, "tokens": null, "usageType": "parse"}
+        ],
+        "periodStart": "2026-11-14T03:20:00.000Z",
+        "periodEnd": "2026-12-14T03:20:00.000Z"
+      },
+      "usageByUser": {
+        "rows": [{"userEmail": "bob@acme.co", "cost": 120}, {"userEmail": "ada@acme.co", "cost": 800.25}],
+        "periodStart": "2026-11-14",
+        "periodEnd": "2026-12-14"
+      },
+      "events": {
+        "initialEvents": [
+          {"transaction_id": "t1", "usage_type": "litellm", "timestamp": "2026-12-10T09:05:00.000Z", "user_email": "ada@acme.co", "model": "claude-sonnet-4-5", "pages": null, "tokens": 15400, "prompt_tokens": 15000, "completion_tokens": 400, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "cost": 0.123},
+          {"transaction_id": "t2", "usage_type": "parse", "timestamp": "2026-12-03T17:30:00.000Z", "user_email": null, "model": "nomic-parse-v2", "pages": 12, "tokens": null, "prompt_tokens": null, "completion_tokens": null, "cache_creation_input_tokens": null, "cache_read_input_tokens": null, "cost": 0.004}
+        ],
+        "initialNextCursor": null
+      }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_usage_page_paints_the_scanned_summary_chart_and_tables() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_USAGE);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_USAGE_SUMMARY), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_usage_data_native(&admin_usage_envelope(), NOW_MS)
+        .expect("the usage page adopts");
+    assert_eq!(adopted, 2, "the adopt reports the event rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_USAGE_SUMMARY), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Usage",
+        "Acme Builders",
+        // UsageSummaryCards.
+        "Billing Period:",
+        "Annual",
+        "Jan 1, 2026 – Jan 1, 2027",
+        "Organization included usage",
+        "$1,480.50",
+        "/",
+        "$5,000.00",
+        "Resets Jan 1, 2027",
+        // UsageRangeControls (the 30-day range ending today).
+        "Nov 14 – Dec 14",
+        "1d",
+        "7d",
+        "30d",
+        // DailyUsageChart's header and legend.
+        "Daily Usage",
+        "Usage per day (UTC) across the selected range",
+        "By Model",
+        "Spend",
+        "claude-sonnet-4-5",
+        "nomic-parse-v2",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the usage page carries '{expected}': {texts:?}"
+        );
+    }
+    assert!(d.scroll_admin_native(3000.0), "the usage page scrolls");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        // UsageByUserCard (sorted by cost, the Total row).
+        "By User",
+        "Nov 14, 2026 - Dec 14, 2026",
+        "Cost",
+        "$800.25",
+        "$120.00",
+        "Total",
+        "$920.25",
+        // UsageEventsTable.
+        "Export CSV",
+        "Date",
+        "Type",
+        "Model",
+        "Tokens",
+        "Dec 10, 9:05 AM",
+        "Assistant",
+        "15.4K",
+        "$0.12",
+        "Dec 03, 5:30 PM",
+        "Indexing",
+        "$<0.01",
+        "2 events total",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the usage page's lower blocks carry '{expected}': {texts:?}"
+        );
+    }
+    let ada = texts.iter().position(|t| t == "$800.25").unwrap();
+    let bob = texts.iter().position(|t| t == "$120.00").unwrap();
+    assert!(ada < bob, "the by-user rows sort by cost");
+}
+
+#[test]
+fn the_admin_usage_page_paints_the_empty_states_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_USAGE);
+    let mut value: Value = serde_json::from_str(&admin_usage_envelope()).unwrap();
+    value["daily"]["data"] = json!([]);
+    value["events"]["initialEvents"] = json!([]);
+    value.as_object_mut().unwrap().remove("usageByUser");
+    d.apply_admin_usage_data_native(&value.to_string(), NOW_MS)
+        .expect("the empty usage page adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No usage data for this range"), "{texts:?}");
+    d.scroll_admin_native(3000.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No usage events found"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "By User"), "the business-plan gate hides the card");
+    for malformed in ["{}", r#"{"summary": {"billingFrequency": "Annual"}}"#, r#"{"summary": []}"#] {
+        assert!(d.apply_admin_usage_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No usage events found"), "the last landing stays");
+}
