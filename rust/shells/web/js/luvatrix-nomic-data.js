@@ -244,6 +244,112 @@ async function resyncConversation(sessionId, interactions, presentComposed) {
   }
 }
 
+// Round 21: the streaming reveal — React's useStreamingText algorithm
+// (EMA-paced rAF reveal with the brake zone, the reveal-rate floor, and
+// word-boundary snapping), with THE REDUCED-RATE DEVIATION: React
+// re-renders per rAF frame; the shell's present rasterizes the whole
+// scene, so the reveal keeps React's pacing but re-presents at most
+// every REVEAL_PRESENT_MS.
+const REVEAL_EMA_ALPHA = 0.3;
+const REVEAL_DEFAULT_INTERVAL_MS = 150;
+const REVEAL_DEFAULT_BATCH_SIZE = 30;
+const REVEAL_MAX_INTERVAL_MS = 1000;
+const REVEAL_MIN_CHARS_PER_MS = 0.03;
+const REVEAL_PRESENT_MS = 100;
+
+function snapToWordBoundary(text, pos) {
+  if (pos >= text.length) return text.length;
+  if (pos <= 0) return 0;
+  if (text[pos] === " " || text[pos] === "\n" || text[pos] === "\t") return pos;
+  for (let i = pos - 1; i >= 0; i--) {
+    const c = text[i];
+    if (c === " " || c === "\n" || c === "\t") return i + 1;
+  }
+  return pos;
+}
+
+class StreamingReveal {
+  constructor(interactions, presentComposed) {
+    this.interactions = interactions;
+    this.presentComposed = presentComposed;
+    this.target = "";
+    this.cursor = 0;
+    this.streaming = false;
+    this.raf = 0;
+    this.lastTime = 0;
+    this.lastPresent = 0;
+    this.avgInterval = REVEAL_DEFAULT_INTERVAL_MS;
+    this.avgBatch = REVEAL_DEFAULT_BATCH_SIZE;
+    this.lastBatchTime = 0;
+    this.revealRate = REVEAL_DEFAULT_BATCH_SIZE / REVEAL_DEFAULT_INTERVAL_MS;
+  }
+
+  start() {
+    this.target = "";
+    this.cursor = 0;
+    this.streaming = true;
+    this.raf = 0;
+    this.lastTime = 0;
+    this.avgInterval = REVEAL_DEFAULT_INTERVAL_MS;
+    this.avgBatch = REVEAL_DEFAULT_BATCH_SIZE;
+    this.lastBatchTime = 0;
+    this.revealRate = REVEAL_DEFAULT_BATCH_SIZE / REVEAL_DEFAULT_INTERVAL_MS;
+  }
+
+  push(delta) {
+    if (!this.streaming) this.start();
+    this.target += delta;
+    if (this.raf === 0) {
+      this.lastTime = 0;
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    }
+  }
+
+  finish() {
+    if (!this.streaming) return;
+    this.streaming = false;
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+    this.interactions.set_streaming_text(this.target);
+    void this.presentComposed();
+  }
+
+  tick(timestamp) {
+    if (!this.streaming) {
+      this.raf = 0;
+      return;
+    }
+    if (this.lastTime === 0) {
+      this.lastTime = timestamp;
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+      return;
+    }
+    const deltaMs = timestamp - this.lastTime;
+    this.lastTime = timestamp;
+    const target = this.target.length;
+    if (this.cursor < target) {
+      const gap = target - this.cursor;
+      const rate = Math.max(this.revealRate, REVEAL_MIN_CHARS_PER_MS);
+      const brakeZone = this.avgBatch * 0.5;
+      const dampen = brakeZone > 0 ? Math.min(gap / brakeZone, 1.0) : 1.0;
+      this.cursor = Math.min(this.cursor + rate * deltaMs * dampen, target);
+      const snapped = snapToWordBoundary(this.target, Math.floor(this.cursor));
+      this.interactions.set_streaming_text(this.target.slice(0, snapped));
+      const now = performance.now();
+      if (now - this.lastPresent >= REVEAL_PRESENT_MS) {
+        this.lastPresent = now;
+        void this.presentComposed();
+      }
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    } else {
+      this.raf = 0;
+      this.lastTime = 0;
+    }
+  }
+}
+
 class SessionWatch {
   constructor(sessionId, interactions, presentComposed, onFallback) {
     this.sessionId = sessionId;
@@ -252,6 +358,7 @@ class SessionWatch {
     this.onFallback = onFallback;
     this.closed = false;
     this.usingSse = false;
+    this.reveal = new StreamingReveal(interactions, presentComposed);
     this.openWebSocket();
   }
 
@@ -289,6 +396,13 @@ class SessionWatch {
       "session.live",
       "session.status",
       "session.title",
+      // Round 20: the queued-list panel mirrors the server's queue —
+      // the canonical state rides the session stream's queue events.
+      "queue.added",
+      "queue.updated",
+      "queue.cancelled",
+      "queue.reordered",
+      "queue.reserved",
     ]) {
       source.addEventListener(name, (event) => this.ingest(event.data, name));
     }
@@ -309,6 +423,22 @@ class SessionWatch {
     }
     const event = parsed.event || fallbackName;
     if (parsed.event === "heartbeat" || parsed.event === undefined) return;
+    // Round 21: the streaming reveal holds session.live deltas while the
+    // stream runs; any other event ends the reveal (everything shows)
+    // and then applies as before.
+    if (event === "session.live") {
+      const delta = parsed.data?.msg;
+      if (
+        delta?.type === "agent.response.delta" &&
+        typeof delta.delta === "string"
+      ) {
+        this.reveal.push(delta.delta);
+        publish(this.interactions);
+        return;
+      }
+    } else {
+      this.reveal.finish();
+    }
     try {
       const changed = this.interactions.apply_watch_frame(
         event,
@@ -500,6 +630,12 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     onboardingTaskStarted: null,
     searchSubmit: null,
     searchRequest: null,
+    paletteRequest: null,
+    paletteTimer: null,
+    paletteGeneration: 0,
+    statusWatch: null,
+    searchCreate: null,
+    searchHeaderSession: null,
     driveIntegrations: null,
     searchSuggestions: null,
     searchOpenSession: null,
@@ -518,6 +654,17 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     workflowDelete: null,
     workflowsArchivedView: null,
     workflowUnarchive: null,
+// Settings parity's keys (LPM-14):
+    settingsScreen: null,
+    settingsPage: null,
+    settingsUsagePreset: null,
+    settingsEmailCommit: null,
+    settingsResetCommit: null,
+    settingsTheme: null,
+    settingsGuideSidebar: null,
+    settingsLogOut: null,
+    settingsGuideOpen: null,
+    workflowsGalleryTab: null,
     driveNav: null,
     driveMenu: null,
     driveRename: null,
@@ -552,9 +699,13 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     shareFile: null,
     userId: null,
     model: null,
+    queueSteer: null,
+    queueCancel: null,
+    queueCommit: null,
     pdfOpenFull: null,
     pdfRequest: null,
     pdfEnsure: null,
+    cadRequest: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -580,6 +731,24 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions,
         presentComposed,
       );
+      // Round 20: the session's pending queue — the queued-list panel's
+      // data, read once on open; the stream's queue events keep it live.
+      try {
+        const queueResponse = await fetch(
+          `/api/assistant/${encodeURIComponent(sessionId)}/queue`,
+          { credentials: "same-origin" },
+        );
+        if (queueResponse.ok) {
+          const queue = await queueResponse.json().catch(() => null);
+          if (interactions.apply_queue_snapshot(JSON.stringify(queue ?? {})) > 0) {
+            await presentComposed();
+          } else {
+            publish(interactions);
+          }
+        }
+      } catch {
+        stats().errors += 1;
+      }
     } catch (error) {
       console.warn(`open session failed: ${error}`);
       stats().errors += 1;
@@ -1225,6 +1394,24 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         );
       }
     }
+    // CAD viewers parity: the Drive file row's drawing request — the
+    // pdfRequest seq pattern. The dedup keys on fileId:seq: a re-tap of
+    // the same file bumps the seq, so a repeat re-fetches after a Close.
+    // A failed fetch leaves the request published (the pdf rule), and the
+    // pane opens when the document's data lands.
+    const cadRequest = state.cadRequest;
+    if (cadRequest?.fileId) {
+      const cadKey = `${cadRequest.fileId}:${cadRequest.seq}`;
+      if (cadKey !== seen.cadRequest) {
+        seen.cadRequest = cadKey;
+        void fetchCadDrawing(
+          cadRequest.fileId,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
+    }
     // PDF viewer second pass: the page comparison's overlay fetch — the
     // citation lane's producer names the comparison (the apply contract
     // carries the React shape); the bridge renders the OVERLAY page
@@ -1424,6 +1611,100 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
       return;
     }
+    // Round 20: the queued panel's actions ride the session's private
+    // queue endpoints (the server owns the state; each action's
+    // authoritative state returns through the same call).
+    if (lastAction.startsWith("queue-steer:") && lastAction !== seen.queueSteer) {
+      seen.queueSteer = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-steer:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/steer`,
+              { method: "POST", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-cancel:") && lastAction !== seen.queueCancel) {
+      seen.queueCancel = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-cancel:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              { method: "DELETE", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-commit:") && lastAction !== seen.queueCommit) {
+      seen.queueCommit = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-commit:".length);
+      const commit = state.queueEditCommitted;
+      if (sessionId && commit && commit.id === itemId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ text: commit.draft, rowVersion: commit.rowVersion }),
+              },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (response.ok) {
+              const data = await response.json().catch(() => null);
+              const item = data?.item ?? data;
+              if (item) {
+                interactions.apply_queue_frame(
+                  "queue.updated",
+                  JSON.stringify({ item }),
+                );
+                presentComposed();
+              }
+            } else {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
     // Round 12: the Add-to-project card's selection — moveAssistantSession,
     // then the authoritative refreshes (the moved chat leaves the home
     // list; React drives the same sidebar refresh).
@@ -1520,6 +1801,60 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions.apply_search_integrations(integrationsKey);
         presentComposed();
       }
+    }
+    // Global-search second pass: the ⌘K palette's typeahead (React's
+    // GlobalFileSearchDialog): the 250ms debounce with the generation
+    // discard, the limit-10 query-only read, the hits landing in the
+    // palette's list.
+    const paletteState = state.filePalette;
+    if (paletteState?.open && paletteState.request && paletteState.request.seq != null) {
+      const paletteKey = `${paletteState.request.query}:${paletteState.request.seq}`;
+      if (paletteKey !== seen.paletteRequest) {
+        seen.paletteRequest = paletteKey;
+        if (paletteTimer) clearTimeout(paletteTimer);
+        const generation = ++paletteGeneration;
+        paletteTimer = setTimeout(() => {
+          void fetchPaletteResults(
+            paletteState.request.query,
+            generation,
+            interactions,
+            presentComposed,
+          );
+        }, 250);
+      }
+    }
+    // The live indexing watch (React's useFileIndexingWatch on the search
+    // page): the SSE over the visible ids' scope; the file.status events
+    // merge last-writer-wins and the rows repaint live.
+    const statusWatch = state.searchPage?.statusWatch;
+    if (statusWatch !== seen.statusWatch) {
+      seen.statusWatch = statusWatch;
+      reopenFileStatusWatch(statusWatch, interactions, presentComposed);
+    }
+    // The band's create-folder commit: createFolder under the drive root,
+    // then the page refetches (React's dialog's refresh).
+    const searchCreate = state.searchPage?.createCommitted;
+    if (
+      searchCreate?.name &&
+      `${searchCreate.parentFileId}:${searchCreate.name}` !== seen.searchCreate
+    ) {
+      seen.searchCreate = `${searchCreate.parentFileId}:${searchCreate.name}`;
+      void searchCreateFolder(searchCreate.parentFileId, searchCreate.name, interactions, presentComposed);
+      return;
+    }
+    // The header's Start session: createAssistantSession with the uploads
+    // root attached (the Drive slice's Start-session mapping).
+    if (
+      lastAction.startsWith("search-header-start-session:") &&
+      lastAction !== seen.searchHeaderSession
+    ) {
+      seen.searchHeaderSession = lastAction;
+      void searchStartSession(
+        lastAction.slice("search-header-start-session:".length),
+        interactions,
+        presentComposed,
+      );
+      return;
     }
     // The results fetch trigger (React's performSearch parameters); the
     // dedup keys on the whole contract plus the seq, so a re-toggle or a
@@ -1906,13 +2241,13 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     // create-and-bind, the row-menu lane's own shape).
     const driveCreateState = state.driveCreateCommitted;
     if (
-      driveCreateState?.parentId &&
-      driveCreateState.name &&
-      `${driveCreateState.parentId}:${driveCreateState.name}` !== seen.driveCreate
+      driveCreateState?.name &&
+      `${driveCreateState.parentId ?? ""}:${driveCreateState.name}` !==
+        seen.driveCreate
     ) {
-      seen.driveCreate = `${driveCreateState.parentId}:${driveCreateState.name}`;
+      seen.driveCreate = `${driveCreateState.parentId ?? ""}:${driveCreateState.name}`;
       void driveHeaderCreateFolder(
-        driveCreateState.parentId,
+        driveCreateState.parentId ?? null,
         driveCreateState.name,
         interactions,
         presentComposed,
@@ -1961,16 +2296,23 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         state.screen === "projects" && seen.screen !== "projects";
       const enteredOnboarding =
         state.screen === "onboarding" && seen.screen !== "onboarding";
+      const enteredAdmin =
+        state.screen === "admin" && seen.screen !== "admin";
       seen.screen = state.screen;
       if (enteredProjects) {
         stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
         void fetchProjects(interactions, presentComposed);
       }
-      // Onboarding parity: entering the hub fetches the settings (the
-      // fresh truth on every entry, the projects precedent).
       if (enteredOnboarding) {
         stats().onboardingFetches = (stats().onboardingFetches ?? 0) + 1;
         void fetchGettingStartedSettings(interactions, presentComposed);
+      }
+      // Admin parity (LPM-15): entering the admin surface fetches the
+      // /admin Overview's server-rendered page (the fresh truth on every
+      // entry, the projects precedent); the cards paint when it lands.
+      if (enteredAdmin) {
+        stats().adminFetches = (stats().adminFetches ?? 0) + 1;
+        void fetchAdminOverview(interactions, presentComposed);
       }
     }
     // Projects slice 1: a tapped project row fetches its detail — the
@@ -2023,6 +2365,28 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
           });
           stats().projectCreatesOk = (stats().projectCreatesOk ?? 0) + 1;
           const newId = created?.id;
+          // Projects second pass: React's wizard second step — the
+          // carried files MOVE into the created project's root folder
+          // (the wizard's own move classification rode the bar's gate:
+          // every carried id qualified). A failed step degrades to
+          // React's filesFailed path: the project IS created and the
+          // redirect still happens.
+          const carriedFiles = Array.isArray(state.projectCreateFiles)
+            ? state.projectCreateFiles.filter(
+                (id) => typeof id === "string" && id.length > 0,
+              )
+            : [];
+          if (newId && carriedFiles.length > 0) {
+            const moved = await createProjectFilesStep(
+              newId,
+              carriedFiles,
+              actions,
+            );
+            if (!moved) {
+              stats().projectCreateFilesFailed =
+                (stats().projectCreateFilesFailed ?? 0) + 1;
+            }
+          }
           if (newId) {
             await fetchProjects(interactions, presentComposed);
             if (interactions.open_project_detail(newId)) {
@@ -2068,6 +2432,36 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       })();
     }
 
+    // Developer parity: entering the dev screen fetches the /dev
+    // landing's scan — the cards' counts ride the page's own render
+    // (the fresh truth on every entry, like the projects entry);
+    // leaving the screen resets the watch so a return refetches too.
+    if (state.screen === "dev" && seen.devScreen !== "dev") {
+      seen.devScreen = "dev";
+      void fetchDevPageData(interactions, presentComposed);
+    } else if (state.screen !== "dev" && seen.devScreen !== null) {
+      seen.devScreen = null;
+    }
+    // Workflows parity: the gallery tab's activation fetches the seeded
+    // templates (the cards' content and their same-origin catalog
+    // images); every tab-(re)open refetches (the React page refetches on
+    // navigation); leaving the tab or the screen resets the watch so a
+    // return refetches too.
+    if (
+      state.screen === "workflows" &&
+      state.workflowsVisibility === "nomic" &&
+      seen.workflowsGalleryTab !== "nomic"
+    ) {
+      seen.workflowsGalleryTab = "nomic";
+      void fetchNomicWorkflows(interactions, presentComposed, insertImageAsset);
+    } else if (
+      (state.screen !== "workflows" ||
+        state.workflowsVisibility !== "nomic") &&
+      seen.workflowsGalleryTab !== null
+    ) {
+      seen.workflowsGalleryTab = null;
+    }
+
     // Workflows parity: opening the workflows screen fetches the scanned
     // list — the rows feed the wasm state's apply_workflows_page_data
     // and the paint follows. Every (re)open refetches (the React page
@@ -2094,6 +2488,58 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       seen.workflowsArchivedView !== null
     ) {
       seen.workflowsArchivedView = null;
+    }
+
+    // Codes parity: the /codes destination's fetches ride the screen and
+    // page watches — the destination opens the explorer page's scan
+    // (React's /codes route data), the layout's tab switches fetch their
+    // own routes' scans, and a selection request refetches the explorer
+    // with the URL params (React's router.push flow: the server re-runs
+    // the agent's search and the adopt replaces the optimistic selection
+    // with the server's own truth).
+    if (state.screen === "codes") {
+      const page = state.codes?.page ?? "explorer";
+      const request = state.codes?.explorer?.selectionRequest ?? null;
+      const requestSeq = request?.seq ?? null;
+      if (seen.codesScreen !== "codes" || seen.codesPage !== page) {
+        seen.codesScreen = "codes";
+        seen.codesPage = page;
+        if (page === "documents") {
+          void fetchCodesDocumentsPage(interactions, presentComposed);
+        } else if (page === "model-codes") {
+          void fetchCodesModelCodesPage(interactions, presentComposed);
+        } else if (requestSeq !== null && requestSeq !== seen.codesSelectionSeq) {
+          seen.codesSelectionSeq = requestSeq;
+          void fetchCodesExplorerPage(request, interactions, presentComposed);
+        } else {
+          void fetchCodesExplorerPage(null, interactions, presentComposed);
+        }
+      } else if (requestSeq !== null && requestSeq !== seen.codesSelectionSeq) {
+        seen.codesSelectionSeq = requestSeq;
+        void fetchCodesExplorerPage(request, interactions, presentComposed);
+      }
+      // The Copy affordance's one-shot: the clipboard payload is the
+      // published docs JSON (React's navigator.clipboard.writeText).
+      const copySeq = state.codes?.modelCodes?.copySeq ?? null;
+      if (copySeq !== null && copySeq !== seen.codesCopySeq) {
+        seen.codesCopySeq = copySeq;
+        const payload = state.codes?.modelCodes?.processedJson;
+        if (typeof payload === "string") {
+          void (async () => {
+            try {
+              await navigator.clipboard.writeText(payload);
+              stats().codesCopies = (stats().codesCopies ?? 0) + 1;
+            } catch {
+              stats().errors += 1;
+            }
+          })();
+        }
+      }
+    } else if (seen.codesScreen !== null) {
+      seen.codesScreen = null;
+      seen.codesPage = null;
+      seen.codesSelectionSeq = null;
+      seen.codesCopySeq = null;
     }
 
     // Workflows parity: the confirmed unarchive — the one-shot
@@ -2123,6 +2569,180 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         }
         void fetchArchivedWorkflows(interactions, presentComposed);
         void fetchWorkflows(interactions, presentComposed);
+      })();
+    }
+
+    // Settings parity: entering the settings area fetches the open page's
+    // scan (the fresh truth on every entry, like the projects list); the
+    // page switches fetch their pages (React's per-route data). Leaving
+    // resets the watches so a return refetches too.
+    if (state.screen === "settings" && seen.settingsScreen !== "settings") {
+      seen.settingsScreen = "settings";
+      seen.settingsPage = null;
+      seen.settingsUsagePreset = null;
+      void fetchSettingsPage(
+        String(state.settings?.page ?? "overview"),
+        interactions,
+        presentComposed,
+      );
+      void feedSettingsIdentity(interactions);
+      feedSettingsAppearance(interactions);
+      presentComposed();
+    } else if (
+      state.screen !== "settings" &&
+      seen.settingsScreen !== null
+    ) {
+      seen.settingsScreen = null;
+      seen.settingsPage = null;
+      seen.settingsUsagePreset = null;
+    }
+    // The rail's page switch (and the overview cards' route links) refetch
+    // the destination page's scan.
+    if (
+      state.screen === "settings" &&
+      lastAction.startsWith("settings-page:") &&
+      lastAction !== seen.settingsPage
+    ) {
+      seen.settingsPage = lastAction;
+      void fetchSettingsPage(
+        lastAction.slice("settings-page:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // The usage preset chip republishes the preset first (the wasm state's
+    // optimistic ?range=) and the refetch rides it.
+    if (
+      state.screen === "settings" &&
+      lastAction.startsWith("settings-usage-preset:") &&
+      lastAction !== seen.settingsUsagePreset
+    ) {
+      seen.settingsUsagePreset = lastAction;
+      void fetchSettingsPage("usage", interactions, presentComposed);
+    }
+    // The email preference's optimistic flip commits: the one-shot invokes
+    // setEmailPreference and the refetch's truth lands after (React's
+    // optimistic + revert shape — a failed write still refetches).
+    const emailCommit = state.settings?.emailCommitted;
+    if (emailCommit && emailCommit !== seen.settingsEmailCommit) {
+      seen.settingsEmailCommit = JSON.stringify(emailCommit);
+      stats().settingsEmailWrites = (stats().settingsEmailWrites ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().settingsEmailSkipped = (stats().settingsEmailSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("setEmailPreference", {
+            group: emailCommit.group,
+            enabled: emailCommit.enabled,
+          });
+          stats().settingsEmailOk = (stats().settingsEmailOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`set email preference via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+        void fetchSettingsPage("notifications", interactions, presentComposed);
+      })();
+    }
+    // The confirmed reset commits: the one-shot invokes
+    // resetGettingStartedProgress and the returned shape is the truth the
+    // page adopts (React's handleReset sets settings from the action).
+    const resetCommit = state.settings?.onboardingResetCommitted;
+    if (resetCommit && resetCommit !== seen.settingsResetCommit) {
+      seen.settingsResetCommit = JSON.stringify(resetCommit);
+      stats().settingsResets = (stats().settingsResets ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().settingsResetSkipped = (stats().settingsResetSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          const next = await actions.invoke("resetGettingStartedProgress", {});
+          interactions.apply_settings_onboarding(JSON.stringify(next));
+          stats().settingsResetOk = (stats().settingsResetOk ?? 0) + 1;
+          await presentComposed();
+        } catch (error) {
+          console.warn(`reset getting started via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+      })();
+    }
+
+    // The General page's appearance writes: the theme pick and the guide
+    // sidebar's switch publish their observables and the bridge binds
+    // them to the same localStorage keys React does (next-themes' theme,
+    // readShowGuideInSidebar's key + the visibility event).
+    if (
+      lastAction.startsWith("settings-theme:") &&
+      lastAction !== seen.settingsTheme
+    ) {
+      seen.settingsTheme = lastAction;
+      const theme = lastAction.slice("settings-theme:".length);
+      if (theme === "light" || theme === "dark" || theme === "system") {
+        try {
+          globalThis.localStorage.setItem("theme", theme);
+        } catch {
+          stats().errors += 1;
+        }
+      }
+    }
+    if (
+      lastAction.startsWith("settings-guide-sidebar:") &&
+      lastAction !== seen.settingsGuideSidebar
+    ) {
+      seen.settingsGuideSidebar = lastAction;
+      const shown = lastAction.endsWith(":true");
+      try {
+        globalThis.localStorage.setItem(
+          "getting-started-sidebar-visible",
+          String(shown),
+        );
+        globalThis.dispatchEvent(
+          new Event("getting-started-sidebar-visible-change"),
+        );
+      } catch {
+        stats().errors += 1;
+      }
+    }
+    // The General page's Log out ghost: the same sign-out POST the
+    // hamburger's menu item rides (the reload ends the wasm session).
+    if (lastAction.startsWith("settings-log-out:") && lastAction !== seen.settingsLogOut) {
+      seen.settingsLogOut = lastAction;
+      void signOut();
+    }
+
+    // The onboarding page's Open guide: the one-shot ensures the guide is
+    // enabled (React's handleOpenGuide invokes setGettingStartedEnabled
+    // when the scanned settings say disabled, adopting the returned
+    // shape), then opens the guide. The shell does not rebuild the
+    // onboarding checklist screen (the parity-onboarding lane's surface):
+    // the guide opens in a new tab, the pdf-open-full precedent — the
+    // shell's session keeps running behind it.
+    const guideOpen = state.settings?.guideOpenCommitted;
+    if (guideOpen && guideOpen !== seen.settingsGuideOpen) {
+      seen.settingsGuideOpen = JSON.stringify(guideOpen);
+      stats().settingsGuideOpens = (stats().settingsGuideOpens ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        const enabled = readState()?.settings?.onboarding?.enabled;
+        if (!enabled && actions) {
+          try {
+            const next = await actions.invoke("setGettingStartedEnabled", {
+              enabled: true,
+            });
+            interactions.apply_settings_onboarding(JSON.stringify(next));
+            stats().settingsGuideEnables =
+              (stats().settingsGuideEnables ?? 0) + 1;
+            await presentComposed();
+          } catch (error) {
+            console.warn(`enable getting started via invoker failed: ${error}`);
+            stats().errors += 1;
+          }
+        }
+        globalThis.open("/onboarding", "_blank", "noopener");
       })();
     }
 
@@ -2226,6 +2846,142 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   }, 200);
 }
 
+// ── Settings parity: the /settings pages' wiring (LPM-14) ───────────────────
+// The settings area reads its drive-next page scans through the invoker
+// (getNomicSettingsOverview / getNomicNotificationPreferences /
+// getNomicOnboardingSettings / getNomicMcpCatalog / getNomicIntegrationsPage
+// / getNomicUsagePage) and feeds the wasm state's apply_settings_* dials;
+// the write lanes invoke setEmailPreference / resetGettingStartedProgress
+// (the one-shot observables' consumers). Soft-degrading like every lane: a
+// missing invoker or a failed scan leaves the painted surface alive.
+const SETTINGS_PAGE_ACTIONS = {
+  overview: "getNomicSettingsOverview",
+  notifications: "getNomicNotificationPreferences",
+  onboarding: "getNomicOnboardingSettings",
+  mcps: "getNomicMcpCatalog",
+  integrations: "getNomicIntegrationsPage",
+  usage: "getNomicUsagePage",
+};
+
+export async function fetchSettingsPage(page, interactions, presentComposed) {  presentComposed = makePresentComposed(interactions, presentComposed);
+  const action = SETTINGS_PAGE_ACTIONS[page];
+  if (!action) return;
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.[action]) {
+      stats().settingsSkipped = (stats().settingsSkipped ?? 0) + 1;
+      return;
+    }
+    let data;
+    if (page === "usage") {
+      // The preset rides the scan's URL (?range=) exactly as React's own
+      // links do — the wasm state's optimistic preset is the source.
+      let preset = "30d";
+      try {
+        preset =
+          JSON.parse(interactions.ui_state_json()).settings?.usage?.preset ||
+          "30d";
+      } catch {
+        // The state read never blocks the scan (the default answers).
+      }
+      data = await actions.getNomicUsagePage(preset);
+    } else if (page === "overview") {
+      data = await actions.getNomicSettingsOverview();
+    } else if (page === "notifications") {
+      data = await actions.getNomicNotificationPreferences();
+    } else if (page === "onboarding") {
+      data = await actions.getNomicOnboardingSettings();
+    } else if (page === "mcps") {
+      data = await actions.getNomicMcpCatalog();
+    } else {
+      data = await actions.getNomicIntegrationsPage();
+    }
+    if (data == null) {
+      stats().settingsSkipped = (stats().settingsSkipped ?? 0) + 1;
+      return;
+    }
+    stats().settingsFetches = (stats().settingsFetches ?? 0) + 1;
+    // The dials name themselves literally (the seam gate reads the call
+    // sites) — each page's scan adopts through its own dial.
+    let adopted = 0;
+    if (page === "overview") {
+      adopted = interactions.apply_settings_overview(JSON.stringify(data));
+    } else if (page === "notifications") {
+      adopted = interactions.apply_settings_notifications(JSON.stringify(data));
+    } else if (page === "onboarding") {
+      adopted = interactions.apply_settings_onboarding(JSON.stringify(data));
+    } else if (page === "mcps") {
+      adopted = interactions.apply_settings_mcp_catalog(JSON.stringify(data));
+    } else if (page === "integrations") {
+      adopted = interactions.apply_settings_integrations(JSON.stringify(data));
+    } else {
+      adopted = interactions.apply_settings_usage(JSON.stringify(data));
+    }
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`settings scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The General page's identity lane: the /api/docs-session read (the
+// greeting lane's own endpoint — React's ProfileCard rides the client
+// auth context, whose shell equivalent this is) feeds the wasm state's
+// set_profile_identity. Soft-degrading: a failed read leaves the card's
+// Loading… state alive.
+export async function feedSettingsIdentity(interactions) {
+  try {
+    const response = await fetch("/api/docs-session", {
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      stats().settingsIdentitySkipped =
+        (stats().settingsIdentitySkipped ?? 0) + 1;
+      return;
+    }
+    const docs = await response.json();
+    interactions.set_profile_identity(
+      String(docs?.name ?? ""),
+      String(docs?.email ?? ""),
+    );
+    stats().settingsIdentityFeeds = (stats().settingsIdentityFeeds ?? 0) + 1;
+  } catch (error) {
+    console.warn(`settings identity feed failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The appearance boot feed: the localStorage keys React binds adopt into
+// the wasm state before the page's first paint — the theme (next-themes'
+// `theme` key; anything unpersisted answers system) and the getting
+// started guide's sidebar visibility (readShowGuideInSidebar's exact
+// semantics: the absent key defaults ON and writes 'true' back).
+export function feedSettingsAppearance(interactions) {
+  try {
+    const stored = globalThis.localStorage.getItem("theme");
+    interactions.set_settings_theme(
+      stored === "light" || stored === "dark" || stored === "system"
+        ? stored
+        : "system",
+    );
+    let shown = globalThis.localStorage.getItem(
+      "getting-started-sidebar-visible",
+    );
+    if (shown === null) {
+      globalThis.localStorage.setItem("getting-started-sidebar-visible", "true");
+      shown = "true";
+    }
+    interactions.set_settings_guide_sidebar(shown !== "false");
+  } catch (error) {
+    console.warn(`settings appearance feed failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 // ── Global-search parity: the /search page's reads ──────────────────────────
 // The same-origin /api/files/search read React's SearchResults and
 // FileSearchBar drive (the results page at React's page size 20, the
@@ -2235,6 +2991,103 @@ const SEARCH_PAGE_SIZE = 20;
 const SEARCH_SUGGESTIONS_LIMIT = 10;
 let searchSuggestionsTimer = null;
 let searchSuggestionsGeneration = 0;
+
+const PALETTE_DEBOUNCE_MS = 250;
+const PALETTE_RESULT_LIMIT = 10;
+let paletteTimer = null;
+let paletteGeneration = 0;
+let fileStatusWatch = null;
+
+/** The ⌘K palette's read: React's GlobalFileSearchDialog — the debounced
+ * limit-10, query-only read; a stale generation's response is discarded. */
+async function fetchPaletteResults(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: String(PALETTE_RESULT_LIMIT),
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== paletteGeneration) return;
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      interactions.palette_fetch_failed();
+      publish(interactions);
+      return;
+    }
+    const data = await response.json();
+    stats().paletteSearches = (stats().paletteSearches ?? 0) + 1;
+    interactions.apply_palette_results(JSON.stringify(data), Date.now());
+    await presentComposed();
+  } catch (error) {
+    console.warn(`file palette failed: ${error}`);
+    stats().errors += 1;
+    interactions.palette_fetch_failed();
+    publish(interactions);
+  }
+}
+
+/** The live indexing watch (React's useFileIndexingWatch): the SSE over
+ * the visible ids' scope; each file.status envelope merges
+ * last-writer-wins and the rows repaint. A null scope closes the stream. */
+function reopenFileStatusWatch(scope, interactions, presentComposed) {
+  if (fileStatusWatch) {
+    fileStatusWatch.close();
+    fileStatusWatch = null;
+  }
+  if (!scope) return;
+  try {
+    const source = new EventSource(
+      `/api/files/watch?ids=${encodeURIComponent(scope)}`,
+    );
+    source.addEventListener("file.status", (event) => {
+      try {
+        const envelope = JSON.parse(event.data);
+        interactions.apply_search_status_envelope(JSON.stringify(envelope));
+        presentComposed();
+      } catch {
+        // Ignore malformed payloads (React's safeParse rule).
+      }
+    });
+    source.onerror = () => {
+      stats().errors += 1; // EventSource reconnects on its own.
+    };
+    fileStatusWatch = source;
+    stats().statusWatches = (stats().statusWatches ?? 0) + 1;
+  } catch (error) {
+    console.warn(`file status watch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The band's create-folder commit: createFolder under the drive root, then
+ * the page refetches so the paint returns to the truth. */
+async function searchCreateFolder(parentFileId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+      interactions.refresh_search();
+      publish(interactions);
+      return;
+    }
+    await actions.createFolder(parentFileId || null, name);
+    stats().searchCreates = (stats().searchCreates ?? 0) + 1;
+    interactions.refresh_search();
+    publish(interactions);
+  } catch (error) {
+    console.warn(`search create folder failed: ${error}`);
+    stats().errors += 1;
+    interactions.refresh_search();
+    publish(interactions);
+  }
+}
 
 /** The results page's fetch: React's performSearch parameters — the empty
  * `query` is omitted (the API schema is min(1).optional(); `query=` 422s). */
@@ -2605,6 +3458,279 @@ async function ensurePdfPages(
   }
 }
 
+// ── CAD viewers parity: the drawing pane's lanes ────────────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId); the shell cannot run
+// the mlightcad embed (React's own client-side parse+render), and there is
+// NO server-side raster route for CAD (render-pages excludes CAD mimes and
+// pdfium cannot read raw DWG). The pane paints the drawing's OWN embedded
+// preview image instead — what AutoCAD saved into the file — parsed from
+// the same raw source bytes React's embed downloads
+// (operations/src/cad/dwg-preview-image.ts, ported below).
+
+const DWG_PREVIEW_SENTINEL = [
+  0x1f, 0x25, 0x6d, 0x07, 0xd4, 0x36, 0x28, 0x28, 0x9d, 0x57, 0xca, 0x3f, 0x9d,
+  0x44, 0x10, 0x2b,
+];
+const DWG_PREVIEW_ADDRESS_OFFSET = 0x0d;
+const DWG_PREVIEW_HEADER_BYTES = 16 + 4 + 1;
+const DWG_PREVIEW_ENTRY_BYTES = 9;
+const DWG_PREVIEW_CODE_BMP = 2;
+const DWG_PREVIEW_CODE_PNG = 6;
+const DWG_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const DIB_BITMAPINFOHEADER_BYTES = 40;
+
+function dwgBytesStartWith(bytes, prefix) {
+  return prefix.every((byte, index) => bytes[index] === byte);
+}
+
+function dwgDataView(bytes) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/**
+ * The drawing's embedded preview, PNG when the file has one (2013 and
+ * later), else the DIB. Null when the bytes are not a DWG or saved no
+ * preview, as files written by most non-Autodesk tools do (and DXF
+ * carries none at all). The port of readDwgPreviewImage.
+ */
+export async function readDwgPreviewImage(read) {
+  const head = await read(0, DWG_PREVIEW_ADDRESS_OFFSET + 4);
+  if (
+    head.length < DWG_PREVIEW_ADDRESS_OFFSET + 4 ||
+    String.fromCharCode(...head.subarray(0, 4)) !== "AC10"
+  ) {
+    return null;
+  }
+  const address = dwgDataView(head).getUint32(DWG_PREVIEW_ADDRESS_OFFSET, true);
+  if (address === 0) return null;
+
+  const directory = await read(
+    address,
+    address + DWG_PREVIEW_HEADER_BYTES + 255 * DWG_PREVIEW_ENTRY_BYTES,
+  );
+  if (
+    directory.length < DWG_PREVIEW_HEADER_BYTES ||
+    !dwgBytesStartWith(directory, DWG_PREVIEW_SENTINEL)
+  ) {
+    return null;
+  }
+  const entryCount = directory[DWG_PREVIEW_HEADER_BYTES - 1];
+  const entries = dwgDataView(directory);
+  const images = new Map();
+  for (let index = 0; index < entryCount; index++) {
+    const offset = DWG_PREVIEW_HEADER_BYTES + index * DWG_PREVIEW_ENTRY_BYTES;
+    if (offset + DWG_PREVIEW_ENTRY_BYTES > directory.length) break;
+    images.set(directory[offset], {
+      start: entries.getUint32(offset + 1, true),
+      size: entries.getUint32(offset + 5, true),
+    });
+  }
+
+  const readImage = async (code) => {
+    const image = images.get(code);
+    if (!image || image.size === 0 || image.size > DWG_PREVIEW_MAX_BYTES) {
+      return null;
+    }
+    const bytes = await read(image.start, image.start + image.size);
+    return bytes.length === image.size ? bytes : null;
+  };
+
+  const png = await readImage(DWG_PREVIEW_CODE_PNG);
+  if (png && dwgBytesStartWith(png, PNG_SIGNATURE)) {
+    return { format: "png", bytes: png };
+  }
+  const dib = await readImage(DWG_PREVIEW_CODE_BMP);
+  if (
+    dib &&
+    dib.length >= DIB_BITMAPINFOHEADER_BYTES &&
+    dwgDataView(dib).getUint32(0, true) >= DIB_BITMAPINFOHEADER_BYTES
+  ) {
+    return { format: "dib", bytes: dib };
+  }
+  return null;
+}
+
+/**
+ * Re-head a DIB (a BITMAPINFOHEADER and pixels, without the BMP file
+ * header) into a BMP file so the browser's decode lane can read it
+ * through the boot's asset seam. Uncompressed (BI_RGB) DIBs of 1, 4, 8,
+ * 24 or 32 bpp are the forms AutoCAD writes.
+ */
+export function dibToBmp(dib) {
+  const headerSize = dwgDataView(dib).getUint32(0, true);
+  const bitCount = dwgDataView(dib).getUint16(14, true);
+  const colorsUsed = dwgDataView(dib).getUint32(32, true);
+  const paletteSize = bitCount <= 8 ? colorsUsed || 1 << bitCount : 0;
+  const pixelOffset = 14 + headerSize + paletteSize * 4;
+  const bmp = new Uint8Array(14 + dib.length);
+  bmp[0] = 0x42; // "B"
+  bmp[1] = 0x4d; // "M"
+  const view = dwgDataView(bmp);
+  view.setUint32(2, bmp.length, true);
+  view.setUint32(10, pixelOffset, true);
+  bmp.set(dib, 14);
+  return bmp;
+}
+
+// The drawing fetch: the document (file-info), the source url (the
+// invoker's getDwgSourceUrl — the presigned url to the RAW drawing bytes,
+// NOT a converted PDF), the raw bytes, the embedded preview, the decode,
+// the bind. React's load states map: a null url → unavailable, a thrown
+// fetch → error, a resolved source → ready.
+export async function fetchCadDrawing(
+  fileId,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      stats().cadSkipped = (stats().cadSkipped ?? 0) + 1;
+      return;
+    }
+    // 1. The document: the version id the source lane keys on, the name
+    // the chrome paints.
+    const infoResponse = await fetch(
+      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      { credentials: "same-origin" },
+    );
+    if (infoResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!infoResponse.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const info = await infoResponse.json();
+    const versionId = String(info?.fileVersion?.id ?? "").trim();
+    if (!versionId) {
+      // React's versionless mount (file-explorer-view.tsx's else-branch):
+      // the file page paints "This file is not ready to view yet" — the
+      // still-indexing upload's state. No pane opens; the copy is the
+      // surface.
+      interactions.apply_cad_not_ready(id);
+      await presentComposed();
+      return;
+    }
+    const opened = interactions.apply_cad_info(id, JSON.stringify(info));
+    if (opened > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+
+    // 2. The save gate rides its own lane (the drawing's own read).
+    void fetchCadCanSave(id, interactions);
+
+    // 3. The source: the presigned url to the raw bytes. A missing
+    // invoker degrades soft — the pane stays open on its empty viewport
+    // (the url is the embed's input, and the shell has no embed).
+    const actions = await loadServerActions();
+    if (!actions?.getDwgSourceUrl) {
+      stats().cadSourceSkipped = (stats().cadSourceSkipped ?? 0) + 1;
+      return;
+    }
+    let sourceUrl;
+    try {
+      sourceUrl = await actions.getDwgSourceUrl({
+        fileId: id,
+        fileVersionId: versionId,
+      });
+    } catch {
+      await interactions.apply_cad_source(versionId, "error");
+      await presentComposed();
+      return;
+    }
+    if (!sourceUrl) {
+      await interactions.apply_cad_source(versionId, "unavailable");
+      await presentComposed();
+      return;
+    }
+
+    // 4. The raw bytes (the url's own signature authenticates).
+    const sourceResponse = await fetch(sourceUrl, { credentials: "omit" });
+    if (sourceResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!sourceResponse.ok) {
+      stats().cadSourceFailures = (stats().cadSourceFailures ?? 0) + 1;
+      await interactions.apply_cad_source(versionId, "error");
+      await presentComposed();
+      return;
+    }
+    const sourceBytes = await sourceResponse.arrayBuffer();
+    const preview = await readDwgPreviewImage((start, end) =>
+      Promise.resolve(new Uint8Array(sourceBytes.slice(start, end))),
+    );
+    if (!preview) {
+      // No embedded preview (DXF carries none; most non-Autodesk tools
+      // save none): the drawing still opened — the pane stays on its
+      // empty viewport (reported).
+      await interactions.apply_cad_source(versionId, "ready");
+      await presentComposed();
+      return;
+    }
+    const imageBytes =
+      preview.format === "png" ? preview.bytes : dibToBmp(preview.bytes);
+    if (typeof insertImageAsset !== "function") {
+      // A boot without the asset seam degrades soft (the pdf rule).
+      await interactions.apply_cad_source(versionId, "ready");
+      await presentComposed();
+      return;
+    }
+    let raster = null;
+    try {
+      raster = await insertImageAsset(imageBytes, `cad-${versionId}-preview`);
+    } catch (error) {
+      console.warn(`cad preview decode failed: ${error}`);
+      stats().cadRasterFailures = (stats().cadRasterFailures ?? 0) + 1;
+    }
+    if (raster) {
+      interactions.bind_cad_preview(
+        versionId,
+        raster.synthetic,
+        raster.width,
+        raster.height,
+      );
+      stats().cadDrawings = (stats().cadDrawings ?? 0) + 1;
+    } else {
+      stats().cadRasterFailures = (stats().cadRasterFailures ?? 0) + 1;
+    }
+    await interactions.apply_cad_source(versionId, "ready");
+    await presentComposed();
+  } catch (error) {
+    console.warn(`cad drawing fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The save gate: the drawing's own canWrite read (getCadCanSave), keyed
+// to the open file; the Save button renders only when it grants.
+export async function fetchCadCanSave(fileId, interactions) {
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      return;
+    }
+    const actions = await loadServerActions();
+    if (!actions?.getCadCanSave) {
+      return;
+    }
+    const allowed = await actions.getCadCanSave({ fileId: id });
+    interactions.apply_cad_can_save(id, Boolean(allowed));
+    publish(interactions);
+  } catch (error) {
+    console.warn(`cad canSave failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 export async function attachNomicData({
   interactions,
   presentComposed,
@@ -2624,6 +3750,22 @@ export async function attachNomicData({
       }
     } catch (error) {
       console.warn(`personal uploads id failed: ${error}`);
+      stats().errors += 1;
+    }
+  })();
+  // Projects second pass: the viewer's user id (React's auth context's
+  // userId — the Create-project-from-files gate's owner comparisons read
+  // it). A null read keeps the gates fail-closed.
+  (async () => {
+    const actions = await loadServerActions();
+    if (!actions?.getViewerId) return;
+    try {
+      const id = await actions.getViewerId();
+      if (id && interactions.set_viewer_id(String(id))) {
+        presentComposed();
+      }
+    } catch (error) {
+      console.warn(`viewer id failed: ${error}`);
       stats().errors += 1;
     }
   })();
@@ -2875,6 +4017,38 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Developer parity: the /dev tools landing's scan lane ────────────────────
+// The landing (apps/drive-next/src/app/dev/(tools)/page.tsx) is
+// sysadmin-gated and renders its stats INLINE — the component's own
+// getStats() prisma counts, no named flight prop, no list action, no API
+// route. The invoker's getDevPageData() reads the page's own flight scan
+// (extractDevPageData) and this lane feeds the wasm state's
+// apply_dev_page_data; the paint follows (the chrome paints React's own
+// loading shape until the scan lands). Soft-degrading like every lane: a
+// missing invoker or a failed scan leaves the surface alive, and the
+// shared reAuth handles an expired session.
+export async function fetchDevPageData(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getDevPageData) {
+      stats().devSkipped = (stats().devSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getDevPageData();
+    stats().devFetches = (stats().devFetches ?? 0) + 1;
+    const adopted = interactions.apply_dev_page_data(JSON.stringify(page));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`dev landing scan failed: ${error}`);
     stats().errors += 1;
   }
 }
@@ -3242,6 +4416,36 @@ async function driveCreateFolder(parentId, name, interactions, presentComposed) 
 function refetchMoveDirectory(interactions, presentComposed) {
   if (!lastMoveFetch) return;
   void fetchMoveDirectory(lastMoveFetch, interactions, presentComposed);
+}
+
+/** Projects second pass: the create wizard's second step — the carried
+ * files MOVE into the new project's root folder. ensureProjectRootFolder
+ * resolves (or creates) the folder first; moveFiles carries the whole
+ * batch (the same actions React's handleSubmit calls, in the same
+ * order). Returns whether every step landed — a failure leaves the
+ * caller on React's filesFailed path (the project is created, the
+ * redirect still happens). */
+async function createProjectFilesStep(projectId, fileIds, actions) {
+  if (!actions?.ensureProjectRootFolder || !actions?.moveFiles) {
+    return false;
+  }
+  try {
+    const ensured = await actions.ensureProjectRootFolder(projectId);
+    const folderId = ensured?.folderId;
+    if (!folderId) {
+      return false;
+    }
+    const moved = await actions.moveFiles(fileIds, folderId);
+    if (moved?.success === false) {
+      return false;
+    }
+    stats().projectCreateFilesMoved =
+      (stats().projectCreateFilesMoved ?? 0) + fileIds.length;
+    return true;
+  } catch (error) {
+    console.warn(`create-project files move failed: ${error}`);
+    return false;
+  }
 }
 
 /** The Move-here commit: moveFiles with the item and the destination
@@ -3813,6 +5017,38 @@ export async function fetchProjectDetail(projectId, interactions, presentCompose
   }
 }
 
+// ── Admin parity (LPM-15): the admin Overview lane ──────────────────────────
+// The admin surface reads the /admin route group's Overview through the
+// invoker's getAdminOverviewPageData() (the /admin page's server-rendered
+// flight scan — the setup steps, the usage metrics, the active-users chart
+// block, the pending-requests banner count, and the nav gates) and feeds
+// the wasm state's apply_admin_overview_data; the cards paint when the
+// data lands. Soft-degrading like every lane: a missing invoker or a
+// failed scan leaves the painted surface alive.
+export async function fetchAdminOverview(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getAdminOverviewPageData) {
+      stats().adminSkipped = (stats().adminSkipped ?? 0) + 1;
+      return;
+    }
+    const overview = await actions.getAdminOverviewPageData();
+    stats().adminFetches = (stats().adminFetches ?? 0) + 1;
+    const adopted = interactions.apply_admin_overview_data(
+      JSON.stringify(overview),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`admin overview scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 // ── Workflows parity: the workflows lanes ──────────────────────────────
 
 
@@ -3826,6 +5062,79 @@ export async function fetchProjectDetail(projectId, interactions, presentCompose
 // lastActivityAt, projectId}) and feeds the wasm state's
 // apply_workflows_page_data. Soft-degrading like every lane: a missing
 // invoker or a failed scan leaves the painted surface alive.
+// The card image per Nomic workflow id, from the shell's copy of the
+// static catalog (NOMIC_WORKFLOW_IMAGE_BY_SLUG + the id→slug pairs):
+// same-origin paths under /nomic-workflows, with React's own default for
+// anything unlisted.
+const NOMIC_IMAGE_BY_ID = {
+  "019e6b0e-fad9-77b5-a872-6ff377369cc3": "/nomic-workflows/rfi-anticipator.png",
+  "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d": "/nomic-workflows/submittal-log-generator.png",
+  "019ddaf1-23b4-760f-9252-e66aa29cfc4d": "/nomic-workflows/drawing-revision-analysis.png",
+  "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e": "/nomic-workflows/rfp-response-drafter.png",
+  "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d": "/nomic-workflows/invoice-processing-automation.jpg",
+  "53ed1aca-f8d3-4e41-9e18-edd1fd5b73c7": "/nomic-workflows/submittal-review.png",
+  "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f": "/nomic-workflows/rfi-response.png",
+  "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f80": "/nomic-workflows/drawing-standards-creation.png",
+  "ac91467a-0da4-4c1b-883f-d418fd9764b2": "/nomic-workflows/drawing-standards-review.png",
+  "ada3a8ca-a75f-4fec-a77f-b619282c8072": "/nomic-workflows/drawing-review.jpg",
+  "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8091": "/nomic-workflows/document-extractor.jpg",
+};
+const DEFAULT_NOMIC_IMAGE = "/onboarding/specsanddrawings.png";
+function nomicImageUrl(templateId) {
+  return NOMIC_IMAGE_BY_ID[templateId] ?? DEFAULT_NOMIC_IMAGE;
+}
+
+export async function fetchNomicWorkflows(
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getNomicWorkflows) {
+      stats().workflowsSkipped = (stats().workflowsSkipped ?? 0) + 1;
+      return;
+    }
+    const rows = await actions.getNomicWorkflows();
+    stats().workflowsFetches = (stats().workflowsFetches ?? 0) + 1;
+    const adopted = interactions.apply_nomic_workflows_page_data(
+      JSON.stringify(rows),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+    // The cards' images: the static catalog's same-origin paths, fetched
+    // and registered through the boot's asset seam so the paint's image
+    // nodes find their bytes. A failed fetch counts an error and leaves
+    // the muted block; the lane itself never throws.
+    if (typeof insertImageAsset === "function") {
+      for (const row of rows) {
+        try {
+          const response = await fetch(nomicImageUrl(row.id), {
+            credentials: "same-origin",
+          });
+          if (!response.ok) {
+            stats().errors += 1;
+            continue;
+          }
+          const bytes = await response.arrayBuffer();
+          await insertImageAsset(bytes, `nomic-${row.id}`);
+        } catch (error) {
+          console.warn(`nomic gallery image failed: ${error}`);
+          stats().errors += 1;
+        }
+      }
+    }
+  } catch (error) {
+    console.warn(`nomic gallery scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 export async function fetchWorkflows(interactions, presentComposed) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
@@ -3910,6 +5219,106 @@ export async function fetchTagDetail(tagId, interactions, presentComposed) {
   }
 }
 
+// ── Codes parity: the /codes pages' scans ───────────────────────────────────
+// React's /codes route group reads its data through the same page loads the
+// browser makes (the layout's nav tabs are Links; the query explorer's
+// selections ride the URL and the server re-renders). The invoker scans the
+// served pages' flight streams (the CodesQueryExplorer / DocumentsFilter /
+// ModelCodesList client components' own named props) and these lanes feed
+// the wasm state's apply_codes_*_page_data. Soft-degrading like every lane.
+
+/** The explorer page's URL, built exactly as React's updateParams builds
+ * it (the null keys drop out of the query string). */
+function codesExplorerRoute(request) {
+  const params = new URLSearchParams();
+  if (request?.jurisdiction) params.set("jurisdiction", request.jurisdiction);
+  if (request?.codeYear != null) params.set("codeYear", String(request.codeYear));
+  if (request?.codeFamily) params.set("codeFamily", request.codeFamily);
+  const query = params.toString();
+  return query ? `/codes?${query}` : "/codes";
+}
+
+/** The explorer page's scan: the stats, the dropdown seeds, and — when the
+ * params select a jurisdiction — the agent view's own result. */
+export async function fetchCodesExplorerPage(request, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getCodesExplorerPageData) {
+      stats().codesExplorerSkipped = (stats().codesExplorerSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getCodesExplorerPageData({
+      jurisdiction: request?.jurisdiction ?? null,
+      codeYear: request?.codeYear ?? null,
+      codeFamily: request?.codeFamily ?? null,
+      route: codesExplorerRoute(request),
+    });
+    stats().codesExplorerFetches = (stats().codesExplorerFetches ?? 0) + 1;
+    const adopted = interactions.apply_codes_explorer_page_data(
+      JSON.stringify(page),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`codes explorer scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The documents page's scan (the filter's seeds and the coverage map). */
+export async function fetchCodesDocumentsPage(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getCodesDocumentsPageData) {
+      stats().codesDocumentsSkipped = (stats().codesDocumentsSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getCodesDocumentsPageData();
+    stats().codesDocumentsFetches = (stats().codesDocumentsFetches ?? 0) + 1;
+    const adopted = interactions.apply_codes_documents_page_data(
+      JSON.stringify(page),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`codes documents scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The model-codes page's scan (the codes, the adoptions, the folder
+ * statuses). */
+export async function fetchCodesModelCodesPage(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getCodesModelCodesPageData) {
+      stats().codesModelCodesSkipped = (stats().codesModelCodesSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getCodesModelCodesPageData();
+    stats().codesModelCodesFetches = (stats().codesModelCodesFetches ?? 0) + 1;
+    const adopted = interactions.apply_codes_model_codes_page_data(
+      JSON.stringify(page),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`codes model-codes scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
 // ── Parse parity: the /developer/parse playground's lanes ───────────────────
 // The parse tool's endpoints are PLAIN same-origin API routes (no server
 // action, no invoker — the render-pages precedent): POST /api/parse (the
