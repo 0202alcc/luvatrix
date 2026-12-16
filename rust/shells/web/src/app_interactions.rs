@@ -2370,6 +2370,20 @@ pub struct AppInteractions {
     /// Tags slice 3: the adopted tag detail — Some while the detail
     /// sub-screen is open (the screen opens when its data lands).
     tag_detail: Option<TagDetail>,
+    /// The detail's painted rows and their bands, captured at compose so
+    /// the taps follow the paint (reset every compose: a detail that stops
+    /// painting leaves no live targets behind).
+    tag_detail_targets: Vec<(TagDetailRow, (f64, f64, f64, f64))>,
+    /// The indexed-status switch's painted rect (captured at compose, the
+    /// targets' rule).
+    tag_index_switch_rect: Option<(f64, f64, f64, f64)>,
+    /// The in-flight toggleTagIndexed write (React's isLoading): the tag
+    /// and its pre-flip flag, restored if the write fails.
+    tag_index_pending: Option<(String, bool)>,
+    /// The toggle's one-shot observable for the bridge: (tagId, indexed,
+    /// seq) — React's toggleTagIndexed input.
+    tag_index_committed: Option<(String, bool, u64)>,
+    tag_index_seq: u64,
     /// Codes parity: the shell's screen — the home-pill's Codes
     /// destination opens the codes family (the four /codes pages
     /// React serves under one layout); Home and a new session return
@@ -7714,7 +7728,64 @@ impl AppInteractions {
                             "mimeType": f.mime_type,
                         }))
                         .collect::<Vec<_>>(),
+                    // React's learnFileRequests — null while the envelope
+                    // does not carry them (absence, never a guessed []).
+                    "indexRequests": detail.index_requests.as_ref().map(|requests| {
+                        requests
+                            .iter()
+                            .map(|r| json!({
+                                "id": r.id,
+                                "requestedAt": r.requested_at,
+                                "user": {"name": r.user_name, "email": r.user_email},
+                            }))
+                            .collect::<Vec<_>>()
+                    }),
+                    // The switch's in-flight write (React's isLoading).
+                    "indexPending": self
+                        .tag_index_pending
+                        .as_ref()
+                        .is_some_and(|(tag_id, _)| *tag_id == detail.id),
                 }),
+                None => Value::Null,
+            },
+            // The open detail's painted rows (the publish-the-rects
+            // contract): each row's kind, its entity id, and its band —
+            // the targets the detail's taps hit-test (empty while no
+            // detail paints).
+            "tagDetailRows": if self.tags_screen && self.tag_detail.is_some() {
+                self.tag_detail_targets
+                    .iter()
+                    .map(|(row, (x, y, w, h))| {
+                        let mut target = json!({
+                            "kind": row.kind(),
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        });
+                        if let Some(id) = self.tag_detail_row_id(*row) {
+                            target["id"] = Value::from(id);
+                        }
+                        target
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            },
+            // The indexed-status switch's painted rect (null while no
+            // detail paints it).
+            "tagDetailSwitch": match self.tag_index_switch_rect {
+                Some((x, y, w, h)) if self.tags_screen && self.tag_detail.is_some() => {
+                    json!({"x": x, "y": y, "width": w, "height": h})
+                }
+                _ => Value::Null,
+            },
+            // The switch's one-shot commit (the bridge invokes
+            // toggleTagIndexed, settles the flip, then refetches getTag).
+            "tagIndexCommitted": match &self.tag_index_committed {
+                Some((tag_id, indexed, seq)) => {
+                    json!({"tagId": tag_id, "indexed": indexed, "seq": seq})
+                }
                 None => Value::Null,
             },
             // Tags slice 3: the open tag-create capture (the fourth input
@@ -8125,6 +8196,26 @@ impl AppInteractions {
     pub fn apply_tag_detail(&mut self, detail_json: String) -> Result<u32, JsValue> {
         self.apply_tag_detail_core(&detail_json)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Settle the in-flight indexed-status toggle (the bridge's answer to
+    /// the tagIndexCommitted one-shot): success keeps the flip (React's
+    /// setIndexed(checked)), failure — or an unserved invoker — restores
+    /// the pre-flip flag (React's catch path never moved the switch); the
+    /// switch re-enables either way. False when no write for that tag is
+    /// in flight.
+    pub fn settle_tag_indexed(&mut self, tag_id: String, ok: bool) -> bool {
+        let previous = match &self.tag_index_pending {
+            Some((pending, previous)) if *pending == tag_id => *previous,
+            _ => return false,
+        };
+        self.tag_index_pending = None;
+        if !ok {
+            if let Some(detail) = self.tag_detail.as_mut().filter(|d| d.id == tag_id) {
+                detail.indexed = Some(previous);
+            }
+        }
+        true
     }
 
     /// Replace the drive area's directory page from the bridge's
@@ -9952,12 +10043,9 @@ impl AppInteractions {
             && self.tag_detail.is_none()
             && !self.tags.is_empty()
             && self.spec.name == "desktop";
-        let tag_detail_owns = self.tag_detail.is_some()
-            && self
-                .tag_detail
-                .as_ref()
-                .is_some_and(|detail| !detail.files.is_empty())
-            && self.spec.name == "desktop";
+        // The detail always paints rows (the status row, the files or
+        // their empty copy), so it owns the region whenever it is open.
+        let tag_detail_owns = self.tag_detail.is_some() && self.spec.name == "desktop";
         let tags_area_owns_rows = tags_list_owns || tag_detail_owns;
         // Projects slice 1: the projects area owns the compiled row region
         // while its screen is open with rows loaded (desktop) — the
@@ -10232,11 +10320,10 @@ impl AppInteractions {
             {
                 continue;
             }
-            if tags_area_owns_rows
-                || drive_area_owns_rows
-                    && session_donors
-                        .as_ref()
-                        .is_some_and(|donors| same_node(node, &donors.label))
+            if (tags_area_owns_rows || drive_area_owns_rows)
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| same_node(node, &donors.label))
             {
                 continue;
             }
@@ -10321,6 +10408,11 @@ impl AppInteractions {
             tags_screen: false,
             selected_tag: None,
             tag_detail: None,
+            tag_detail_targets: Vec::new(),
+            tag_index_switch_rect: None,
+            tag_index_pending: None,
+            tag_index_committed: None,
+            tag_index_seq: 0,
             tag_create: None,
             tag_create_committed: None,
             codes_screen: false,
@@ -12480,9 +12572,151 @@ impl AppInteractions {
     /// The portable core behind `apply_tag_detail` (String errors).
     fn apply_tag_detail_core(&mut self, detail_json: &str) -> Result<u32, String> {
         let detail = parse_tag_detail(detail_json)?;
+        // The detail opens data-driven, so one landing after the viewer
+        // left the tags area adopts nothing (no phantom tag-detail).
+        if !self.tags_screen {
+            return Ok(0);
+        }
         let count = detail.files.len() as u32;
+        // An in-flight toggle belongs to its own tag: another tag's detail
+        // drops it; the same tag's fresh truth becomes the revert point.
+        self.tag_index_pending = match self.tag_index_pending.take() {
+            Some((tag_id, previous)) if tag_id == detail.id => {
+                Some((tag_id, detail.indexed.unwrap_or(previous)))
+            }
+            _ => None,
+        };
         self.tag_detail = Some(detail);
         Ok(count)
+    }
+
+    /// Flip the indexed-status switch (React's IndexedToggle): the flip
+    /// paints first, the switch disables while the write is in flight,
+    /// and the one-shot commit carries toggleTagIndexed's input for the
+    /// bridge. A disabled switch, or a detail without the flag, is inert.
+    fn toggle_tag_indexed(&mut self) -> bool {
+        if self.tag_index_pending.is_some() {
+            return false;
+        }
+        let Some(detail) = self.tag_detail.as_mut() else {
+            return false;
+        };
+        let Some(previous) = detail.indexed else {
+            return false;
+        };
+        let next = !previous;
+        detail.indexed = Some(next);
+        let tag_id = detail.id.clone();
+        self.tag_index_pending = Some((tag_id.clone(), previous));
+        self.tag_index_seq += 1;
+        self.tag_index_committed = Some((tag_id.clone(), next, self.tag_index_seq));
+        self.last_action = format!("tag-index-toggle:{tag_id}:{next}");
+        true
+    }
+
+    /// The open detail's rows in React's page order: the header card's
+    /// status row and caption (while the flag is known), the files table
+    /// (or its empty copy), then the requests card.
+    fn tag_detail_rows(&self) -> Vec<TagDetailRow> {
+        let Some(detail) = &self.tag_detail else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        if detail.indexed.is_some() {
+            rows.push(TagDetailRow::IndexStatus);
+            rows.push(TagDetailRow::IndexCaption);
+        }
+        if detail.files.is_empty() {
+            rows.push(TagDetailRow::NoFiles);
+        }
+        rows.extend((0..detail.files.len()).map(TagDetailRow::File));
+        // React renders the requests card only while the list is non-empty.
+        if let Some(requests) = detail.index_requests.as_ref().filter(|r| !r.is_empty()) {
+            rows.push(TagDetailRow::RequestsLabel);
+            rows.extend((0..requests.len()).map(TagDetailRow::Request));
+        }
+        rows
+    }
+
+    /// The entity a detail row stands for (a file's or a request's id),
+    /// when it has one.
+    fn tag_detail_row_id(&self, row: TagDetailRow) -> Option<String> {
+        let detail = self.tag_detail.as_ref()?;
+        match row {
+            TagDetailRow::File(index) => detail.files.get(index).map(|file| file.id.clone()),
+            TagDetailRow::Request(index) => detail
+                .index_requests
+                .as_ref()?
+                .get(index)
+                .map(|request| request.id.clone()),
+            TagDetailRow::IndexStatus
+            | TagDetailRow::IndexCaption
+            | TagDetailRow::NoFiles
+            | TagDetailRow::RequestsLabel => None,
+        }
+    }
+
+    /// The detail's tap: the painted targets answer (the switch toggles, a
+    /// file row is React's Link); every other tap in the region is dead —
+    /// the masked sessions rows never answer through the detail.
+    fn dispatch_tag_detail_tap(&mut self, x: f64, y: f64) {
+        if let Some((sx, sy, sw, sh)) = self.tag_index_switch_rect {
+            if x >= sx - 4.0 && x <= sx + sw + 4.0 && y >= sy && y <= sy + sh {
+                self.toggle_tag_indexed();
+                return;
+            }
+        }
+        let hit = self
+            .tag_detail_targets
+            .iter()
+            .find(|(_, (tx, ty, tw, th))| x >= *tx && x <= tx + tw && y >= *ty && y < ty + th)
+            .map(|(row, _)| *row);
+        if let Some(TagDetailRow::File(index)) = hit {
+            self.open_tag_file(index);
+        }
+    }
+
+    /// Follow a file row's link (React's /dev/drive/{file.id} — the
+    /// sysadmin explorer at that entry, mapped onto the drive chain the
+    /// search lanes already route into): a folder navigates the drive list
+    /// into it, any other entry opens its file page. React's explorer page
+    /// for a document mounts no viewer, so no viewer request fires. The
+    /// destinations are exclusive: the tags area leaves with the link.
+    fn open_tag_file(&mut self, index: usize) {
+        let Some(file) = self
+            .tag_detail
+            .as_ref()
+            .and_then(|detail| detail.files.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.tag_detail_targets.clear();
+        self.tag_index_switch_rect = None;
+        self.drive_search = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_screen = true;
+        let entry = drive_row_from_tag_file(&file);
+        if entry.kind == DriveKind::Directory {
+            self.drive_file = None;
+            self.drive_seq += 1;
+            self.drive_nav = Some(DriveNav {
+                path: None,
+                id: Some(entry.id),
+                seq: self.drive_seq,
+            });
+        } else {
+            let listed = self
+                .drive_rows
+                .iter()
+                .find(|row| row.id == entry.id)
+                .cloned();
+            self.drive_file = Some(listed.unwrap_or(entry));
+        }
+        self.last_action = format!("tag-file-open:{}", file.id);
     }
     /// The portable core behind `apply_drive_directory` (String errors).
     fn apply_drive_directory_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
@@ -16789,12 +17023,32 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    if self.tags_screen && self.tag_detail.is_none() {
+                    if self.tags_screen && self.tag_detail.is_some() {
+                        self.dispatch_tag_detail_tap(x, y);
+                    } else if self.tags_screen && self.tag_detail.is_none() {
                         // Tags slice 3: the tags LIST's rows select the
                         // tapped tag — the selection carries the tag's id
                         // (the detail surface's affordance). The slot
                         // AFTER the tags is the create affordance; slots
-                        // beyond it are dead.
+                        // beyond it are dead. The rows paint one label
+                        // band below the rows control's grid, so once
+                        // compose captured the donors the taps follow the
+                        // painted grid; the label band and the slots past
+                        // the compiled capacity paint nothing and answer
+                        // nothing.
+                        let row = match self.painted_rows_grid() {
+                            Some((origin, painted_pitch)) => {
+                                ((y - origin) / painted_pitch).floor() as i64
+                            }
+                            None => row,
+                        };
+                        let beyond_capacity = self
+                            .session_donors
+                            .as_ref()
+                            .is_some_and(|donors| row >= donors.capacity as i64);
+                        if row < 0 || beyond_capacity {
+                            return;
+                        }
                         if row == self.tags.len() as i64 {
                             // The create affordance opens the name
                             // capture (the fourth input context) — the
@@ -22043,7 +22297,12 @@ impl AppInteractions {
         // Tags slice 3: the DETAIL screen — the region label weaves the
         // tag's own name, and the tag's files render through the row
         // donors (name in the title slot, the file's type in the stamp
-        // slot — the fields the React detail table renders).
+        // slot — the fields the React detail table renders). Each file
+        // row is React's Link: the Folder/File glyph (h-4 w-4), gap-2,
+        // then the name. The painted rows' bands are captured for the
+        // taps (the sessions rows' painted grid).
+        self.tag_detail_targets.clear();
+        self.tag_index_switch_rect = None;
         if let (Some(donors), Some(detail)) = (self.session_donors.clone(), self.tag_detail.clone())
         {
             nodes.push(clone_text_node(
@@ -22054,13 +22313,6 @@ impl AppInteractions {
                 None,
                 Z_OVERLAY + 40,
             ));
-            let rows_to_paint: Vec<(usize, TagFile)> = detail
-                .files
-                .clone()
-                .into_iter()
-                .enumerate()
-                .take(donors.capacity)
-                .collect();
             let stamp_donor_text = match &donors.stamp {
                 SceneNode::Text { text, .. } => text.clone(),
                 _ => String::new(),
@@ -22070,25 +22322,197 @@ impl AppInteractions {
                 _ => 18.0,
             };
             let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
-            for (index, file) in rows_to_paint {
-                let row_y = donors.first_title_y + index as f64 * donors.pitch;
-                nodes.push(clone_text_node(
-                    &donors.title,
-                    file.name.clone(),
-                    None,
-                    Some(row_y),
-                    Some((donors.dot_center.0 - 26.0).max(40.0)),
-                    Z_OVERLAY + 41,
-                ));
-                let stamp_width = self.measure_width(&file.file_type).max(1.0);
-                nodes.push(clone_text_node(
-                    &donors.stamp,
-                    file.file_type.clone(),
-                    Some((stamp_right_x - stamp_width).max(18.0)),
-                    Some(row_y),
-                    None,
-                    Z_OVERLAY + 42,
-                ));
+            let title_x = match &donors.title {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let (control_x, control_w) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| matches!(c.kind, Kind::Rows(_)))
+                .map(|c| (c.x, c.w))
+                .unwrap_or((0.0, self.spec.sidebar_width));
+            let rows = self.tag_detail_rows();
+            for (slot, row) in rows.into_iter().enumerate().take(donors.capacity) {
+                let row_y = donors.first_title_y + slot as f64 * donors.pitch;
+                match row {
+                    TagDetailRow::IndexStatus => {
+                        let Some(indexed) = detail.indexed else {
+                            continue;
+                        };
+                        let mut label = clone_text_node(
+                            &donors.title,
+                            "Indexed Status:".to_string(),
+                            Some(title_x),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 41,
+                        );
+                        if let SceneNode::Text { font_weight, .. } = &mut label {
+                            *font_weight = 500;
+                        }
+                        nodes.push(label);
+                        // React's Switch at scale-125, right-aligned on the
+                        // row and centered on its band; disabled (the write
+                        // in flight) paints at opacity-50.
+                        let (sw, sh) = TAG_INDEX_SWITCH_SIZE;
+                        let (sx, sy) = (stamp_right_x - sw, row_y + donors.dot_center.1 - sh / 2.0);
+                        let disabled = self
+                            .tag_index_pending
+                            .as_ref()
+                            .is_some_and(|(tag_id, _)| *tag_id == detail.id);
+                        let ink = |color: Rgba| {
+                            if disabled {
+                                Rgba(color.0, color.1, color.2, 128)
+                            } else {
+                                color
+                            }
+                        };
+                        let inset = 2.5;
+                        let thumb = sh - 2.0 * inset;
+                        nodes.push(rounded(
+                            sx,
+                            sy,
+                            sw,
+                            sh,
+                            sh / 2.0,
+                            ink(if indexed {
+                                COLOR_PRIMARY
+                            } else {
+                                COLOR_GRAY_300
+                            }),
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 42,
+                        ));
+                        nodes.push(rounded(
+                            if indexed {
+                                sx + sw - inset - thumb
+                            } else {
+                                sx + inset
+                            },
+                            sy + inset,
+                            thumb,
+                            thumb,
+                            thumb / 2.0,
+                            ink(COLOR_WHITE),
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 43,
+                        ));
+                        self.tag_index_switch_rect = Some((sx, sy, sw, sh));
+                    }
+                    TagDetailRow::IndexCaption => {
+                        let Some(indexed) = detail.indexed else {
+                            continue;
+                        };
+                        let caption = if indexed {
+                            "Files in this tag will be auto-indexed"
+                        } else {
+                            "Files in this tag are not auto-indexed"
+                        };
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            caption.to_string(),
+                            Some(title_x),
+                            Some(row_y),
+                            Some((stamp_right_x - title_x).max(40.0)),
+                            Z_OVERLAY + 41,
+                        ));
+                    }
+                    TagDetailRow::NoFiles => {
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            "No files in this tag yet".to_string(),
+                            Some(title_x),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 41,
+                        ));
+                    }
+                    TagDetailRow::File(index) => {
+                        let Some(file) = detail.files.get(index) else {
+                            continue;
+                        };
+                        let glyph = if file.file_type == "FOLDER" {
+                            "icon-folder"
+                        } else {
+                            "icon-file"
+                        };
+                        nodes.push(SceneNode::Image {
+                            image_id: glyph.to_string(),
+                            x: title_x,
+                            y: row_y + donors.dot_center.1 - 8.0,
+                            width: 16.0,
+                            height: 16.0,
+                            z_index: Z_OVERLAY + 41,
+                        });
+                        nodes.push(clone_text_node(
+                            &donors.title,
+                            file.name.clone(),
+                            Some(title_x + 24.0),
+                            Some(row_y),
+                            Some((donors.dot_center.0 - 26.0 - 24.0).max(40.0)),
+                            Z_OVERLAY + 41,
+                        ));
+                        let stamp_width = self.measure_width(&file.file_type).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            file.file_type.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                    TagDetailRow::RequestsLabel => {
+                        // The card's title in the compiled section-label
+                        // style, centered on its row's band.
+                        let label_x = match &donors.label {
+                            SceneNode::Text { x, .. } => *x,
+                            _ => title_x,
+                        };
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Index File Requests".to_string(),
+                            Some(label_x),
+                            Some(row_y + 1.0),
+                            None,
+                            Z_OVERLAY + 41,
+                        ));
+                    }
+                    TagDetailRow::Request(index) => {
+                        let Some(request) = detail
+                            .index_requests
+                            .as_ref()
+                            .and_then(|requests| requests.get(index))
+                        else {
+                            continue;
+                        };
+                        let stamp = en_us_locale_string(&request.requested_at).unwrap_or_default();
+                        let stamp_width = self.measure_width(&stamp).max(1.0);
+                        let stamp_x = (stamp_right_x - stamp_width).max(18.0);
+                        nodes.push(clone_text_node(
+                            &donors.title,
+                            request.display_name(),
+                            Some(title_x),
+                            Some(row_y),
+                            Some((stamp_x - 8.0 - title_x).max(40.0)),
+                            Z_OVERLAY + 41,
+                        ));
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            stamp,
+                            Some(stamp_x),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                }
+                self.tag_detail_targets
+                    .push((row, (control_x, row_y, control_w, donors.pitch)));
             }
         }
 
@@ -30481,6 +30905,177 @@ struct TagDetail {
     created_at: Option<String>,
     modified_at: Option<String>,
     files: Vec<TagFile>,
+    /// React's `tag.learnFileRequests` (the Index File Requests card's
+    /// rows). None when the envelope does not carry them — the getTag
+    /// action on dev-alec queries the requests but does not return them
+    /// yet — so absence stays absence.
+    index_requests: Option<Vec<TagIndexRequest>>,
+}
+
+/// One index request (React's card row reads `request.user.name ||
+/// request.user.email` and `request.requestedAt`).
+#[derive(Clone)]
+struct TagIndexRequest {
+    id: String,
+    requested_at: String,
+    user_name: Option<String>,
+    user_email: Option<String>,
+}
+
+impl TagIndexRequest {
+    /// React's `request.user.name || request.user.email`.
+    fn display_name(&self) -> String {
+        self.user_name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.user_email.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// One painted row of the open tag detail, in paint order — the layout
+/// the paint and the tap dispatch share so they never drift.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagDetailRow {
+    /// The header card's "Indexed Status:" label + the IndexedToggle.
+    IndexStatus,
+    /// The header card's auto-index caption.
+    IndexCaption,
+    /// A files-table row: React's Link to /dev/drive/{file.id}.
+    File(usize),
+    /// The files card's empty description.
+    NoFiles,
+    /// The Index File Requests card's title.
+    RequestsLabel,
+    /// One of the card's request rows (plain cells, not links).
+    Request(usize),
+}
+
+impl TagDetailRow {
+    fn kind(self) -> &'static str {
+        match self {
+            TagDetailRow::IndexStatus => "index-status",
+            TagDetailRow::IndexCaption => "index-caption",
+            TagDetailRow::File(_) => "file",
+            TagDetailRow::NoFiles => "no-files",
+            TagDetailRow::RequestsLabel => "requests-label",
+            TagDetailRow::Request(_) => "request",
+        }
+    }
+}
+
+/// React's IndexedToggle Switch: the default h-6 w-11 track at scale-125.
+const TAG_INDEX_SWITCH_SIZE: (f64, f64) = (55.0, 30.0);
+/// The toggle's unchecked track (React's data-[state=unchecked]:bg-gray-300 —
+/// drive-next keeps Tailwind v4's default gray, oklch(87.2% 0.01 258.338)).
+const COLOR_GRAY_300: Rgba = Rgba(209, 213, 220, 255);
+
+/// React's `new Date(iso).toLocaleString()` for an en-US server render
+/// ("12/1/2026, 10:05:00 AM"), read in UTC — the server-rendered page's
+/// locale and zone are the shell's one documented assumption here. None
+/// when the timestamp is not an ISO instant.
+fn en_us_locale_string(iso: &str) -> Option<String> {
+    let field = |range: std::ops::Range<usize>| -> Option<u32> {
+        let text = iso.get(range)?;
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    };
+    let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if separators
+        .iter()
+        .any(|(index, byte)| iso.as_bytes().get(*index) != Some(byte))
+    {
+        return None;
+    }
+    let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
+    let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let (hour12, suffix) = match hour {
+        0 => (12, "AM"),
+        1..=11 => (hour, "AM"),
+        12 => (12, "PM"),
+        _ => (hour - 12, "PM"),
+    };
+    Some(format!(
+        "{month}/{day}/{year}, {hour12}:{minute:02}:{second:02} {suffix}"
+    ))
+}
+
+/// Parse the detail envelope's optional `learnFileRequests` (React's own
+/// field name). Absent is None; anything but an array is not the page's
+/// contract and rejects the envelope; rows without an id, an ISO
+/// timestamp, or a name/email to render are skipped.
+fn parse_tag_index_requests(
+    object: &serde_json::Map<String, Value>,
+) -> Result<Option<Vec<TagIndexRequest>>, String> {
+    let Some(value) = object.get("learnFileRequests") else {
+        return Ok(None);
+    };
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "tag detail's learnFileRequests is not an array".to_string())?;
+    let requests = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())?;
+            let requested_at = row.get("requestedAt").and_then(Value::as_str)?;
+            en_us_locale_string(requested_at)?;
+            let user = row.get("user")?.as_object()?;
+            let text = |key: &str| user.get(key).and_then(Value::as_str).map(str::to_string);
+            let request = TagIndexRequest {
+                id: id.to_string(),
+                requested_at: requested_at.to_string(),
+                user_name: text("name"),
+                user_email: text("email"),
+            };
+            (!request.display_name().is_empty()).then_some(request)
+        })
+        .collect();
+    Ok(Some(requests))
+}
+
+/// The DriveRow a tag's file opens as — the getTag files fields only. The
+/// capability inputs fail closed (the envelope carries none), the way the
+/// search hit's missing ownership does.
+fn drive_row_from_tag_file(file: &TagFile) -> DriveRow {
+    DriveRow {
+        id: file.id.clone(),
+        name: file.name.clone(),
+        kind: if file.file_type == "FOLDER" {
+            DriveKind::Directory
+        } else {
+            DriveKind::File
+        },
+        mime_type: Some(file.mime_type.clone()),
+        size: None,
+        updated_at: None,
+        stamp: String::new(),
+        path: None,
+        parent_id: None,
+        can_write: false,
+        can_admin: false,
+        download: None,
+        creator: None,
+        source_service: None,
+        source_url: None,
+        status: None,
+        indexing_failed: false,
+        owner_id: None,
+        session_id: None,
+    }
 }
 
 /// Parse the scanned tags-page array (a bare JSON array — the bridge
@@ -30594,6 +31189,7 @@ fn parse_tag_detail(json: &str) -> Result<TagDetail, String> {
         .get("fileCount")
         .and_then(Value::as_i64)
         .unwrap_or(files.len() as i64);
+    let index_requests = parse_tag_index_requests(object)?;
     Ok(TagDetail {
         id: id.to_string(),
         name: name.to_string(),
@@ -30613,6 +31209,7 @@ fn parse_tag_detail(json: &str) -> Result<TagDetail, String> {
             .and_then(Value::as_str)
             .map(str::to_string),
         files,
+        index_requests,
     })
 }
 

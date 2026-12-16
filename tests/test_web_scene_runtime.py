@@ -5635,3 +5635,88 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl_welcome_step_lane():
         "the stepper lanes dial methods the generated glue never exports "
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
+
+
+def _bridge_function_body(bridge: str, name: str) -> str:
+    """One exported bridge function's source, from its declaration to the
+    closing brace at column 0 (the module's own formatting)."""
+    start = bridge.index(f"export async function {name}(")
+    end = bridge.index("\n}\n", start)
+    return bridge[start : end + 2]
+
+
+def test_data_bridge_carries_the_tag_index_toggle_lane():
+    """Tags detail: the indexed-status switch's write lane — the one-shot
+    tagIndexCommitted observable invokes the already-bridged
+    toggleTagIndexed (React's IndexedToggle input), settles the shell's
+    optimistic flip through settle_tag_indexed (kept on success, reverted
+    on failure or an unserved invoker), and only then refetches the
+    detail (React's router.refresh) so the authoritative getTag shape
+    re-adopts (grep gate over the shipped source; the flip/settle
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "tagIndexCommitted" in bridge, "the one-shot commit is observed"
+    assert (
+        "export async function commitTagIndexed" in bridge
+    ), "the write lane is exported"
+    body = _bridge_function_body(bridge, "commitTagIndexed")
+    assert re.search(
+        r"actions\.toggleTagIndexed\(\s*commit\.tagId,\s*commit\.indexed\s*\)", body
+    ), "the commit carries React's toggleTagIndexed({tagId, indexed}) input"
+    assert re.search(
+        r"if\s*\(!actions\?\.toggleTagIndexed\b", body
+    ), "an unserved invoker soft-degrades instead of throwing"
+    assert re.search(
+        r"interactions\.settle_tag_indexed\(\s*commit\.tagId,\s*ok\s*\)", body
+    ), "the lane settles the optimistic flip with the write's outcome"
+    assert re.search(
+        r"settle_tag_indexed\([\s\S]*?fetchTagDetail\(\s*commit\.tagId", body
+    ), "the authoritative refetch rides after the settle"
+    assert re.search(
+        r"tagIndexCommitted[\s\S]{0,400}?commitTagIndexed\(", bridge
+    ), "the observer drives the write lane"
+
+
+def test_tag_detail_lane_presents_even_an_empty_tag():
+    """Tags detail: the detail paints its header row (the indexed status)
+    and React's "No files in this tag yet" copy for an empty tag, so the
+    detail lane presents after every successful adopt — the zero-files
+    adopt is a painted state, not a state-only publish."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    body = _bridge_function_body(bridge, "fetchTagDetail")
+    assert "interactions.apply_tag_detail(" in body, "the detail adopts"
+    assert re.search(
+        r"apply_tag_detail\([^;]*\);\s*await presentComposed\(\);", body
+    ), "every adopted detail presents"
+    assert "adopted > 0" not in body, "a zero-file detail is not a skip"
+
+
+def test_tags_detail_dials_live_in_the_wasm_bindgen_impl():
+    """Tags detail's seam gate (the wound class the canonical gate names):
+    every ``interactions.`` dial the shipped JS points at a tags method
+    must be exported by the generated glue — a dial in a plain impl block
+    throws (swallowed) and the write lane silently never settles."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    dialed: set[str] = set()
+    for js_name in ("luvatrix-nomic-data.js", "luvatrix-app-interactions.js"):
+        js = (ROOT / "rust" / "shells" / "web" / "js" / js_name).read_text(
+            encoding="utf-8"
+        )
+        dialed.update(
+            name for name in re.findall(r"interactions\.(\w+)\(", js) if "tag" in name
+        )
+    assert "settle_tag_indexed" in dialed, "the write lane dials the settle"
+    span = _wasm_bindgen_impl_span(src)
+    missing = sorted(
+        name for name in dialed if not re.search(rf"pub fn {name}\(", span)
+    )
+    assert not missing, (
+        "the bridge dials tags methods the generated glue never exports "
+        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
