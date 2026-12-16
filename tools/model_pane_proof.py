@@ -153,6 +153,29 @@ process.exit(0);
 # ── the composed frames (the Rust proof test's dumps) ───────────────────────
 
 
+def _rust_proof_command() -> list[str]:
+    """The cargo invocation that runs the proof dump.
+
+    The workspace needs the pinned toolchain: a machine default older than the
+    lockfile's `edition2024` crates fails before compiling, which made the proof
+    pass only when the pin was exported by hand. So the pin is named here, the
+    way the sibling wasm gate names `+1.95.0`, rather than inherited from
+    whatever `cargo` happens to resolve to.
+    """
+    return [
+        "cargo",
+        "+1.95.0",
+        "test",
+        "--manifest-path",
+        str(ROOT / "rust" / "Cargo.toml"),
+        "-p",
+        "luvatrix-web",
+        "--test",
+        "app_interactions",
+        "model_pane_proof",
+    ]
+
+
 def _dump_composed_frames(out_dir: Path) -> dict[str, dict]:
     """Run the Rust proof test with its env set and read the dumps.
 
@@ -166,17 +189,7 @@ def _dump_composed_frames(out_dir: Path) -> dict[str, dict]:
     scene_dir.mkdir(parents=True)
     env = {"LUVATRIX_MODEL_PROOF_DIR": str(scene_dir)}
     completed = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--manifest-path",
-            str(ROOT / "rust" / "Cargo.toml"),
-            "-p",
-            "luvatrix-web",
-            "--test",
-            "app_interactions",
-            "model_pane_proof",
-        ],
+        _rust_proof_command(),
         capture_output=True,
         text=True,
         check=False,

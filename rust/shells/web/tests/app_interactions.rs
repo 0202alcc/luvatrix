@@ -27312,7 +27312,10 @@ fn model_info_opens_the_model_document_slot() {
     assert_eq!(model["open"], true, "the adopt IS the open intent");
     assert_eq!(model["phase"], "loading", "no source yet");
     assert!(model["preview"].is_null(), "no raster bound yet");
-    assert!(s["modelRequest"].is_null(), "the landing fulfils the request");
+    assert!(
+        s["modelRequest"].is_null(),
+        "the landing fulfils the request"
+    );
 }
 
 #[test]
@@ -27349,7 +27352,10 @@ fn model_info_new_version_clears_the_bound_preview() {
         s["model"]["preview"].is_null(),
         "a new version clears the old raster (its bytes belong to the old mesh)"
     );
-    assert_eq!(s["model"]["phase"], "loading", "the new version starts loading");
+    assert_eq!(
+        s["model"]["phase"], "loading",
+        "the new version starts loading"
+    );
 }
 
 #[test]
@@ -27376,7 +27382,8 @@ fn model_info_reopening_the_same_version_keeps_the_raster() {
 fn model_info_rejects_malformed_envelopes_and_blank_ids() {
     let mut d = desktop();
     assert!(
-        d.apply_model_info_native("", &model_info_envelope()).is_err(),
+        d.apply_model_info_native("", &model_info_envelope())
+            .is_err(),
         "a blank file id is rejected"
     );
     assert!(
@@ -27384,7 +27391,8 @@ fn model_info_rejects_malformed_envelopes_and_blank_ids() {
         "a malformed envelope is rejected"
     );
     assert!(
-        d.apply_model_info_native("f-m1", r#"{"file": {}}"#).is_err(),
+        d.apply_model_info_native("f-m1", r#"{"file": {}}"#)
+            .is_err(),
         "an envelope with no version id is rejected"
     );
 }
@@ -27414,7 +27422,8 @@ fn model_source_unavailable_and_error_carry_the_react_load_states() {
         d.apply_model_source_native("fv-1", status)
             .expect("the source adopts");
         assert_eq!(
-            state(&mut d)["model"]["phase"], status,
+            state(&mut d)["model"]["phase"],
+            status,
             "the {status} load state carries through"
         );
     }
@@ -27444,15 +27453,18 @@ fn model_preview_bind_requires_an_asset_and_positive_dims() {
     d.apply_model_info_native("f-m1", &model_info_envelope())
         .expect("the document opens");
     assert!(
-        d.bind_model_preview_native("fv-1", "  ", 512.0, 384.0).is_err(),
+        d.bind_model_preview_native("fv-1", "  ", 512.0, 384.0)
+            .is_err(),
         "a blank asset id is rejected"
     );
     assert!(
-        d.bind_model_preview_native("fv-1", "asset-m1", 0.0, 384.0).is_err(),
+        d.bind_model_preview_native("fv-1", "asset-m1", 0.0, 384.0)
+            .is_err(),
         "a zero width is rejected"
     );
     assert!(
-        d.bind_model_preview_native("fv-1", "asset-m1", 512.0, f64::NAN).is_err(),
+        d.bind_model_preview_native("fv-1", "asset-m1", 512.0, f64::NAN)
+            .is_err(),
         "a non-finite height is rejected"
     );
     assert!(
@@ -27497,8 +27509,12 @@ fn model_close_keeps_the_raster_data() {
 #[test]
 fn model_request_bumps_the_seq_and_rejects_blank_ids() {
     let mut d = desktop();
-    let first = d.request_model_native("f-m1").expect("the request publishes");
-    let second = d.request_model_native("f-m1").expect("a re-request publishes");
+    let first = d
+        .request_model_native("f-m1")
+        .expect("the request publishes");
+    let second = d
+        .request_model_native("f-m1")
+        .expect("a re-request publishes");
     assert_eq!(first, 1);
     assert_eq!(second, 2, "the seq is monotonic (a re-tap retriggers)");
     let s = state(&mut d);
@@ -27579,7 +27595,10 @@ fn obj_and_gltf_files_dispatch_the_model_lane_too() {
             s["modelRequest"]["fileId"], expected,
             "the model lane covers obj and gltf (React's isModel set)"
         );
-        assert!(s["cadRequest"].is_null(), "a model never opens the CAD lane");
+        assert!(
+            s["cadRequest"].is_null(),
+            "a model never opens the CAD lane"
+        );
     }
 }
 
@@ -27626,9 +27645,21 @@ fn the_open_model_pane_paints_its_panel() {
         } else {
             (256.0, 1664.0, 1080.0)
         };
-        assert_eq!(pane["x"].as_f64().unwrap(), pane_x, "{frame}: full-bleed left edge");
-        assert_eq!(pane["width"].as_f64().unwrap(), pane_w, "{frame}: full-bleed width");
-        assert_eq!(pane["height"].as_f64().unwrap(), pane_h, "{frame}: full-height pane");
+        assert_eq!(
+            pane["x"].as_f64().unwrap(),
+            pane_x,
+            "{frame}: full-bleed left edge"
+        );
+        assert_eq!(
+            pane["width"].as_f64().unwrap(),
+            pane_w,
+            "{frame}: full-bleed width"
+        );
+        assert_eq!(
+            pane["height"].as_f64().unwrap(),
+            pane_h,
+            "{frame}: full-height pane"
+        );
         let name = nodes
             .iter()
             .find(|n| n["type"] == "text" && n["text"] == "Bracket.stl")
@@ -27639,7 +27670,9 @@ fn the_open_model_pane_paints_its_panel() {
             "{frame}: the header name is the React text-xs size"
         );
         assert!(
-            nodes.iter().any(|n| n["type"] == "text" && n["text"] == "Close"),
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Close"),
             "{frame}: the close affordance paints"
         );
         let raster = nodes
@@ -27680,7 +27713,9 @@ fn the_model_pane_loading_and_failed_states_carry_their_copies() {
             .expect("the document opens");
         ix.apply_model_source_native("fv-1", status)
             .expect("the source adopts");
-        let frame = ix.compose(mapped_desktop_base()).expect("the frame composes");
+        let frame = ix
+            .compose(mapped_desktop_base())
+            .expect("the frame composes");
         let texts = node_texts(&composed_nodes(&frame));
         assert!(
             texts.iter().any(|t| t == headline),
@@ -27722,7 +27757,9 @@ fn model_data_leaves_the_at_rest_frame_untouched_when_closed() {
         } else {
             mapped_desktop_base()
         };
-        let before = ix.compose(base.clone()).expect("the at-rest frame composes");
+        let before = ix
+            .compose(base.clone())
+            .expect("the at-rest frame composes");
         model_pane_ready(&mut ix, true);
         let _ = ix.close_model_native();
         let after = ix.compose(base).expect("the closed frame composes");

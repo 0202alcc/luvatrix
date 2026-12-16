@@ -4526,9 +4526,21 @@ def test_data_bridge_carries_the_model_viewer_lane():
     assert "export async function fetchModelDrawing" in bridge, (
         "the model lane is exported"
     )
-    assert re.search(
-        r"fetchModelDrawing[\s\S]{0,3000}?/api/file-info\?fileId=", bridge
-    ), "the lane resolves the document through the same file-info lane"
+    # The lane resolves the document through the same file-info lane. The
+    # lookup lives in the lane's own document step, so assert the guarantee
+    # structurally (helper owns the endpoint, lane calls the helper) instead
+    # of by proximity inside one function body, which extraction would break
+    # without changing behavior.
+    document_step = re.search(
+        r"async function fetchModelDocument\([\s\S]{0,1200}?\n\}", bridge
+    )
+    assert document_step, "the lane has a document step"
+    assert "/api/file-info?fileId=" in document_step.group(0), (
+        "the lane resolves the document through the same file-info lane"
+    )
+    assert re.search(r"await fetchModelDocument\(", bridge), (
+        "the model lane drives its document step"
+    )
     assert "getModelSourceUrl" in bridge, "the source dials the invoker"
     assert "apply_model_info" in bridge, "the document feeds the wasm state"
     assert "apply_model_source" in bridge, "the load states feed the wasm state"
@@ -4702,23 +4714,151 @@ console.log(JSON.stringify({{
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_raster_refuses_a_mesh_whose_pixel_work_would_freeze_the_frame():
+    """The triangle cap bounds PARSE work, not RASTER work. Raster cost is the
+    pixel samples each triangle's screen-space bounding box covers, so a mesh
+    comfortably inside `MESH_CAPS` can still be pathological — many large,
+    overlapping triangles. Measured before this guard existed: 500k triangles
+    inside the cap cost ~12.5s of synchronous main-thread work, which is a
+    frozen frame, not a preview. The threat model promises the caps prevent
+    exactly that freeze.
+
+    So the raster must refuse on a WORK budget, fail closed to the pane's
+    unavailable state (null), and do it promptly rather than after grinding."""
+    script = f"""
+import {{ rasterizeMesh, MESH_CAPS, MESH_RASTER_SAMPLE_BUDGET }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const tris = 120000;
+const pos = new Float32Array(tris * 9);
+for (let t = 0; t < tris; t += 1) {{
+  const base = t * 9;
+  const j = (t % 97) * 0.01;
+  pos[base] = -9 + j; pos[base + 1] = -9; pos[base + 2] = (t % 13) * 0.01;
+  pos[base + 3] = 9; pos[base + 4] = -9 + j; pos[base + 5] = 0;
+  pos[base + 6] = 9 - j; pos[base + 7] = 9; pos[base + 8] = 0.01;
+}}
+const mesh = {{
+  positions: pos,
+  triangleCount: tris,
+  bounds: {{ min: [-9, -9, 0], max: [9, 9, 1] }},
+}};
+const started = Date.now();
+const out = rasterizeMesh(mesh, {{ width: 640, height: 480 }});
+console.log(JSON.stringify({{
+  withinTriangleCap: mesh.triangleCount <= MESH_CAPS.maxTriangles,
+  budget: MESH_RASTER_SAMPLE_BUDGET,
+  refused: out === null,
+  elapsedMs: Date.now() - started,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["withinTriangleCap"], "the fixture must be inside the triangle cap"
+    assert result["budget"] > 0, "the budget is a real, positive bound"
+    assert result["refused"], (
+        "a mesh whose pixel work exceeds the budget must be refused, not "
+        "rasterized into a frozen frame"
+    )
+    assert result["elapsedMs"] < 2000, (
+        f"the refusal must be prompt, took {result['elapsedMs']}ms"
+    )
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_raster_budget_does_not_refuse_a_realistic_dense_mesh():
+    """The guard must not cost real models their preview. Measured realistic
+    ceilings at 640x480: a 262k-triangle torus (many small triangles) spends
+    ~1.6M samples and a low-poly terrain ~0.5M. The budget must leave all of
+    that enormous headroom — a budget tuned near the pathological case would
+    silently refuse legitimate models, which is the failure mode this test
+    exists to catch."""
+    script = f"""
+import {{ rasterizeMesh, MESH_RASTER_SAMPLE_BUDGET }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const nu = 512, nv = 256, r = 0.38;
+const verts = [];
+for (let i = 0; i < nu; i += 1) {{
+  const a = 2 * Math.PI * i / nu;
+  for (let j = 0; j < nv; j += 1) {{
+    const b = 2 * Math.PI * j / nv;
+    verts.push([(1 + r * Math.cos(b)) * Math.cos(a), (1 + r * Math.cos(b)) * Math.sin(a), r * Math.sin(b)]);
+  }}
+}}
+const vid = (i, j) => (i % nu) * nv + (j % nv);
+const out = [];
+for (let i = 0; i < nu; i += 1) {{
+  for (let j = 0; j < nv; j += 1) {{
+    for (const k of [vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j), vid(i + 1, j + 1), vid(i, j + 1)]) {{
+      out.push(verts[k][0], verts[k][1], verts[k][2]);
+    }}
+  }}
+}}
+const positions = new Float32Array(out);
+const mesh = {{ positions, triangleCount: positions.length / 9, bounds: {{ min: [-1.38, -1.38, -0.38], max: [1.38, 1.38, 0.38] }} }};
+const raster = rasterizeMesh(mesh, {{ width: 640, height: 480 }});
+let lit = 0;
+if (raster) {{ for (let i = 3; i < raster.rgba.length; i += 4) if (raster.rgba[i] === 255) lit += 1; }}
+console.log(JSON.stringify({{
+  triangles: mesh.triangleCount,
+  budget: MESH_RASTER_SAMPLE_BUDGET,
+  produced: raster !== null,
+  lit,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["triangles"] > 250000, "the fixture is a genuinely dense mesh"
+    # The measured realistic ceiling is ~1.6M samples; demand at least 100x.
+    assert result["budget"] >= 160_000_000, (
+        "the budget must keep large headroom over real meshes, got "
+        f"{result['budget']}"
+    )
+    assert result["produced"], "a well-formed dense mesh must still rasterize"
+    assert result["lit"] > 0, "and it must actually paint pixels"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_model_lane_feeds_the_raster_through_the_asset_seam():
     """The lane's bind contract: the raster arrives as raw RGBA (the runtime's
     insert_asset seam takes RGBA bytes, not an encoded image), so the bridge
     must hand the boot the plain pixel buffer — the boot decodes nothing and
-    binds the id the pane's image node names."""
+    binds the id the pane's image node names.
+
+    The lane is two functions: `drawModelMesh` owns the parse/raster/bind legs
+    and `fetchModelDrawing` drives them, so both are in scope here and the
+    driver must actually reach the mesh step.
+    """
     bridge = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
     ).read_text(encoding="utf-8")
-    lane = bridge[bridge.index("export async function fetchModelDrawing") :]
-    lane = lane[: lane.index("\nexport async function", 10)]
-    assert re.search(r"rasterizeMesh\(", lane), "the lane rasterizes the mesh"
-    assert re.search(r"insertRawRgbaAsset|insertRgbaAsset", lane), (
+
+    def body(signature):
+        """The source of one bridge function, from its signature to the next
+        top-level declaration."""
+        start = bridge.index(signature)
+        rest = bridge[start:]
+        cut = min(
+            (rest.index(mark, 10) for mark in ("\nfunction ", "\nconst ") if mark in rest[10:]),
+            default=len(rest),
+        )
+        return rest[:cut]
+
+    driver = body("export async function fetchModelDrawing(")
+    drawn = body("async function drawModelMesh(")
+    bound = body("async function bindModelRaster(")
+    # The driver reaches the mesh step, the mesh step reaches the bind, and the
+    # bind is where the raster becomes the pane's image. Following the chain
+    # rather than demanding one function keeps the refactor honest: drop any
+    # link and the lane stops painting.
+    assert re.search(r"await drawModelMesh\(", driver), (
+        "the driver reaches the mesh step through drawModelMesh"
+    )
+    assert re.search(r"await bindModelRaster\(", drawn), (
+        "the mesh step reaches the bind through bindModelRaster"
+    )
+    assert re.search(r"rasterizeMesh\(", drawn), "the lane rasterizes the mesh"
+    assert re.search(r"insertRawRgbaAsset|insertRgbaAsset", drawn + bound), (
         "the raster reaches the runtime through the RAW-RGBA asset seam"
     )
-    assert re.search(r"bind_model_preview\(", lane), "the bound id reaches the pane"
+    assert re.search(r"bind_model_preview\(", bound), "the bound id reaches the pane"
     # No encoded-image round trip: the raster is already pixels.
-    assert "decodeImageBytesRgba" not in lane, (
+    assert "decodeImageBytesRgba" not in driver + drawn, (
         "the lane must not re-decode its own RGBA through the image decoder"
     )
 
@@ -4987,6 +5127,25 @@ def test_model_proof_frame_surgery_refuses_a_frame_with_no_bound_raster():
     }
     with pytest.raises(RuntimeError, match="asset-m1"):
         module._bind_raster_into_frame(document, "asset-m1")
+
+
+def test_model_proof_pins_the_rust_toolchain_the_gate_pins():
+    """The proof shelling out to bare `cargo` inherits the machine default.
+    This workspace needs the pinned 1.95.0 — an older default cannot even
+    parse the lockfile ("feature edition2024 is required") and dies before
+    compiling, so the proof only passed when the pin was exported by hand.
+    The command must name the pin explicitly, exactly as the sibling wasm gate
+    (`web_scene_gate.py`) does, so a default-toolchain box runs it unchanged."""
+    module = _model_proof_module()
+    command = module._rust_proof_command()
+    assert command[0] == "cargo"
+    assert command[1] == "+1.95.0", (
+        "the proof must select the pinned toolchain, not the machine default: "
+        f"{command[:3]}"
+    )
+    assert "--test" in command and "model_pane_proof" in command, (
+        "it still runs the proof test itself"
+    )
 
 
 def test_model_proof_reports_environment_gaps_instead_of_claiming_a_pass():

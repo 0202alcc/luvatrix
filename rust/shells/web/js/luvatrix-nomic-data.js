@@ -3897,6 +3897,34 @@ function parseBinaryStl(bytes) {
 }
 
 /** An ASCII STL: `facet normal … outer loop` + three `vertex` lines. */
+/** Fold one ASCII STL line into the facet being accumulated.
+ *
+ *  Returns false when the file is malformed: a non-finite vertex coordinate,
+ *  or an `endsolid` arriving while a facet is still incomplete (a half-facet
+ *  is a broken file, never a partial one worth keeping). A completed facet is
+ *  flushed to `out` and the accumulator reset. */
+function accumulateStlLine(parts, corners, out) {
+  if (parts[0] === "endsolid") {
+    return corners.length === 0;
+  }
+  if (parts[0] !== "vertex" || parts.length < 4) {
+    return true;
+  }
+  const x = Number(parts[1]);
+  const y = Number(parts[2]);
+  const z = Number(parts[3]);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return false;
+  }
+  corners.push(x, y, z);
+  if (corners.length < 9) {
+    return true;
+  }
+  const ok = pushMeshTriangle(out, ...corners);
+  corners.length = 0;
+  return ok;
+}
+
 function parseAsciiStl(text) {
   const out = [];
   const corners = [];
@@ -3905,24 +3933,7 @@ function parseAsciiStl(text) {
     if (!line) {
       continue;
     }
-    const parts = line.split(/\s+/);
-    if (parts[0] === "vertex" && parts.length >= 4) {
-      const x = Number(parts[1]);
-      const y = Number(parts[2]);
-      const z = Number(parts[3]);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-        return null;
-      }
-      corners.push(x, y, z);
-      if (corners.length === 9) {
-        const ok = pushMeshTriangle(out, ...corners);
-        if (!ok) {
-          return null;
-        }
-        corners.length = 0;
-      }
-    } else if (parts[0] === "endsolid" && corners.length !== 0) {
-      // A facet that never completed is a malformed file, not a partial one.
+    if (!accumulateStlLine(line.split(/\s+/), corners, out)) {
       return null;
     }
   }
@@ -3964,11 +3975,88 @@ export function parseStlMesh(rawBytes) {
   return parseAsciiStl(text);
 }
 
+/** Resolve one OBJ face token's vertex index. The token may carry vertex,
+ *  texture and normal fields (`a`, `a/b`, `a/b/c`); only the vertex field is
+ *  read. OBJ indices are 1-based, and a negative index counts back from the
+ *  vertices seen so far. Returns null for anything that cannot name a known
+ *  vertex, so the caller refuses the file instead of inventing geometry. */
+function resolveObjIndex(token, vertexCount) {
+  const raw = Number(token.split("/")[0]);
+  if (!Number.isInteger(raw) || raw === 0) {
+    return null;
+  }
+  const index = raw < 0 ? vertexCount + raw : raw - 1;
+  return index >= 0 && index < vertexCount ? index : null;
+}
+
+/** Fold one OBJ `v` line into the vertex list. Returns false when a
+ *  coordinate is not finite (the file is refused, never half-read). */
+function pushObjVertex(parts, sourceVertices) {
+  const x = Number(parts[1]);
+  const y = Number(parts[2]);
+  const z = Number(parts[3]);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return false;
+  }
+  sourceVertices.push([x, y, z]);
+  return true;
+}
+
+/** Resolve a whole `f` line to vertex triples, fan-triangulating it. Returns
+ *  null when any token names an unknown vertex. */
+function objFaceVertices(parts, sourceVertices) {
+  if (sourceVertices.length === 0) {
+    return null;
+  }
+  const face = [];
+  for (const part of parts.slice(1)) {
+    const index = resolveObjIndex(part, sourceVertices.length);
+    if (index === null) {
+      return null;
+    }
+    face.push(sourceVertices[index]);
+  }
+  return face;
+}
+
+/** Fan-triangulate one resolved face into `out`. Returns false on a cap hit. */
+function pushObjFaceTriangles(face, out) {
+  for (let i = 1; i < face.length - 1; i += 1) {
+    const a = face[0];
+    const b = face[i];
+    const c = face[i + 1];
+    const ok = pushMeshTriangle(
+      out,
+      a[0], a[1], a[2],
+      b[0], b[1], b[2],
+      c[0], c[1], c[2],
+    );
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** An OBJ: `v` vertices plus `f` faces, fan-triangulated exactly as the web
  *  runtime's own parseObj does (so a quad becomes two triangles and the
  *  shell's mesh matches the app-protocol renderer's). Face indices may carry
  *  texture/normal suffixes and be negative (relative to the vertices seen so
  *  far). */
+/** Consume one non-empty, non-comment OBJ line. Returns false when the line is
+ *  a malformed `v` or `f` record, which the caller turns into a whole-file
+ *  refusal rather than a silently smaller mesh. */
+function consumeObjLine(parts, sourceVertices, out) {
+  if (parts[0] === "f") {
+    const face = parts.length >= 4 ? objFaceVertices(parts, sourceVertices) : null;
+    return Boolean(face) && pushObjFaceTriangles(face, out);
+  }
+  if (parts[0] !== "v") {
+    return true;
+  }
+  return parts.length >= 4 && pushObjVertex(parts, sourceVertices);
+}
+
 export function parseObjMesh(rawBytes) {
   const bytes = meshBytes(rawBytes);
   if (!bytes) {
@@ -3987,46 +4075,8 @@ export function parseObjMesh(rawBytes) {
     if (!line || line.startsWith("#")) {
       continue;
     }
-    const parts = line.split(/\s+/);
-    if (parts[0] === "v" && parts.length >= 4) {
-      const x = Number(parts[1]);
-      const y = Number(parts[2]);
-      const z = Number(parts[3]);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-        return null;
-      }
-      sourceVertices.push([x, y, z]);
-    } else if (parts[0] === "f" && parts.length >= 4) {
-      if (sourceVertices.length === 0) {
-        return null;
-      }
-      const face = [];
-      for (const part of parts.slice(1)) {
-        const raw = Number(part.split("/")[0]);
-        if (!Number.isInteger(raw) || raw === 0) {
-          return null;
-        }
-        const index = raw < 0 ? sourceVertices.length + raw : raw - 1;
-        const vertex = sourceVertices[index];
-        if (!vertex) {
-          return null;
-        }
-        face.push(vertex);
-      }
-      for (let i = 1; i < face.length - 1; i += 1) {
-        const a = face[0];
-        const b = face[i];
-        const c = face[i + 1];
-        const ok = pushMeshTriangle(
-          out,
-          a[0], a[1], a[2],
-          b[0], b[1], b[2],
-          c[0], c[1], c[2],
-        );
-        if (!ok) {
-          return null;
-        }
-      }
+    if (!consumeObjLine(line.split(/\s+/), sourceVertices, out)) {
+      return null;
     }
   }
   return buildMesh(out);
@@ -4056,31 +4106,84 @@ function gltfComponentSize(componentType) {
   return 0;
 }
 
+/** The accessor itself, refusing a mismatched type or a non-float component
+ *  where the reader needs floats. */
+function gltfAccessorOf(gltf, accessorIndex, expectedType, requireFloat) {
+  const accessor = gltf?.accessors?.[accessorIndex];
+  if (!accessor || accessor.type !== expectedType) {
+    return null;
+  }
+  if (requireFloat && accessor.componentType !== GLTF_FLOAT) {
+    return null;
+  }
+  return accessor;
+}
+
+/** The element stride, element count and BIN-relative byte offset an accessor
+ *  reads under `options`. Null when it names no buffer view or the stride is
+ *  unknown, so the caller refuses rather than reading at a guessed offset. */
+function gltfAccessorSpan(gltf, accessor, options) {
+  const bufferView = gltf.bufferViews?.[accessor.bufferView];
+  const size = options.bytesPerElement || gltfComponentSize(accessor.componentType);
+  if (!bufferView || !size) {
+    return null;
+  }
+  return {
+    size,
+    count: accessor.count ?? 0,
+    start: (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0),
+  };
+}
+
+/** True when `span` is a range this reader can take exactly: a positive count
+ *  inside the caller's cap whose last byte lands inside the BIN chunk. */
+function gltfSpanAdmissible(span, cap, bin) {
+  return (
+    span.count > 0 &&
+    span.count <= cap &&
+    span.start + span.count * span.size <= bin.length
+  );
+}
+
+/** Resolve an accessor to the byte range it occupies, refusing anything the
+ *  reader cannot take exactly: a missing bufferView, an impossible count, or a
+ *  range past the BIN chunk. Shared by the scalar and VEC3 readers so the
+ *  guard rules cannot drift apart.
+ *
+ *  `bytesPerElement` is the element stride (12 for a VEC3 float triple);
+ *  `requireFloat` pins the component type where the reader needs it. */
+function gltfAccessorRange(gltf, bin, accessorIndex, expectedType, options = {}) {
+  const accessor = gltfAccessorOf(
+    gltf,
+    accessorIndex,
+    expectedType,
+    options.requireFloat === true,
+  );
+  const span = accessor ? gltfAccessorSpan(gltf, accessor, options) : null;
+  const cap = options.maxCount ?? MESH_CAPS.maxTriangles * 3;
+  if (!span || !gltfSpanAdmissible(span, cap, bin)) {
+    return null;
+  }
+  return { accessor, ...span };
+}
+
 /** Read one scalar accessor into a plain array. Only the tightly-packed
  *  layout is accepted (no byteStride): the mesh lane refuses anything it
  *  cannot read exactly rather than guessing at interleaving. */
 function gltfReadScalars(gltf, bin, accessorIndex) {
-  const accessor = gltf?.accessors?.[accessorIndex];
-  if (!accessor || accessor.type !== "SCALAR") {
-    return null;
-  }
-  const componentSize = gltfComponentSize(accessor.componentType);
-  const bufferView = gltf?.bufferViews?.[accessor.bufferView];
-  if (!componentSize || !bufferView) {
-    return null;
-  }
-  const start = (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
-  const count = accessor.count ?? 0;
-  if (count <= 0 || count > MESH_CAPS.maxTriangles * 3) {
-    return null;
-  }
-  if (start + count * componentSize > bin.length) {
+  const range = gltfAccessorRange(gltf, bin, accessorIndex, "SCALAR");
+  if (!range) {
     return null;
   }
   const view = meshView(bin);
-  const out = new Array(count);
-  for (let i = 0; i < count; i += 1) {
-    const value = gltfComponent(bin, view, start + i * componentSize, accessor.componentType);
+  const out = new Array(range.count);
+  for (let i = 0; i < range.count; i += 1) {
+    const value = gltfComponent(
+      bin,
+      view,
+      range.start + i * range.size,
+      range.accessor.componentType,
+    );
     if (!Number.isFinite(value)) {
       return null;
     }
@@ -4091,26 +4194,18 @@ function gltfReadScalars(gltf, bin, accessorIndex) {
 
 /** Read a VEC3 float accessor (the POSITION attribute) into triples. */
 function gltfReadVec3(gltf, bin, accessorIndex) {
-  const accessor = gltf?.accessors?.[accessorIndex];
-  if (!accessor || accessor.type !== "VEC3" || accessor.componentType !== GLTF_FLOAT) {
-    return null;
-  }
-  const bufferView = gltf?.bufferViews?.[accessor.bufferView];
-  if (!bufferView) {
-    return null;
-  }
-  const start = (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
-  const count = accessor.count ?? 0;
-  if (count <= 0) {
-    return null;
-  }
-  if (start + count * 12 > bin.length) {
+  const range = gltfAccessorRange(gltf, bin, accessorIndex, "VEC3", {
+    bytesPerElement: 12,
+    requireFloat: true,
+    maxCount: Number.MAX_SAFE_INTEGER,
+  });
+  if (!range) {
     return null;
   }
   const view = meshView(bin);
-  const out = new Array(count);
-  for (let i = 0; i < count; i += 1) {
-    const base = start + i * 12;
+  const out = new Array(range.count);
+  for (let i = 0; i < range.count; i += 1) {
+    const base = range.start + i * 12;
     const x = view.getFloat32(base, true);
     const y = view.getFloat32(base + 4, true);
     const z = view.getFloat32(base + 8, true);
@@ -4122,11 +4217,35 @@ function gltfReadVec3(gltf, bin, accessorIndex) {
   return out;
 }
 
-/** A GLB: the 12-byte header, then JSON and BIN chunks. Every primitive of
- *  every mesh in the default scene contributes; indices are optional (a
- *  non-indexed primitive walks its POSITION accessor in order). */
-export function parseGlbMesh(rawBytes) {
-  const bytes = meshBytes(rawBytes);
+/** Fold one GLB chunk into the container being built. Returns false on a
+ *  length that runs past the container, or JSON that will not parse. */
+function gltfTakeChunk(bytes, view, offset, found) {
+  const chunkLength = view.getUint32(offset, true);
+  const chunkType = view.getUint32(offset + 4, true);
+  const body = offset + 8;
+  if (body + chunkLength > bytes.length) {
+    return false;
+  }
+  const chunk = bytes.subarray(body, body + chunkLength);
+  if (chunkType === GLB_CHUNK_JSON && found.gltf === null) {
+    try {
+      found.gltf = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(chunk));
+    } catch {
+      return false;
+    }
+  } else if (chunkType === GLB_CHUNK_BIN && found.bin === null) {
+    found.bin = chunk;
+  }
+  // Chunks are 4-byte aligned per the spec.
+  found.offset = body + chunkLength + ((4 - (chunkLength % 4)) % 4);
+  return true;
+}
+
+/** Walk a GLB's container: the 12-byte header, then the JSON and BIN chunks.
+ *  Every length is cross-checked against the actual byte count, so a truncated
+ *  or lying file is refused rather than half-read. Returns null on any
+ *  structural fault, including a container without both chunks. */
+function gltfReadChunks(bytes) {
   if (!bytes || bytes.length < 20) {
     return null;
   }
@@ -4134,77 +4253,99 @@ export function parseGlbMesh(rawBytes) {
   if (view.getUint32(0, true) !== GLB_MAGIC || view.getUint32(4, true) !== 2) {
     return null;
   }
-  const total = view.getUint32(8, true);
-  if (total !== bytes.length) {
+  if (view.getUint32(8, true) !== bytes.length) {
     return null;
   }
-  let gltf = null;
-  let bin = null;
-  let offset = 12;
-  while (offset + 8 <= bytes.length) {
-    const chunkLength = view.getUint32(offset, true);
-    const chunkType = view.getUint32(offset + 4, true);
-    const body = offset + 8;
-    if (body + chunkLength > bytes.length) {
+  const found = { gltf: null, bin: null, offset: 12 };
+  while (found.offset + 8 <= bytes.length) {
+    if (!gltfTakeChunk(bytes, view, found.offset, found)) {
       return null;
     }
-    const chunk = bytes.subarray(body, body + chunkLength);
-    if (chunkType === GLB_CHUNK_JSON && gltf === null) {
-      try {
-        gltf = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(chunk));
-      } catch {
-        return null;
-      }
-    } else if (chunkType === GLB_CHUNK_BIN && bin === null) {
-      bin = chunk;
-    }
-    // Chunks are 4-byte aligned per the spec.
-    offset = body + chunkLength + ((4 - (chunkLength % 4)) % 4);
   }
-  if (!gltf || !bin) {
+  if (!found.gltf || !found.bin) {
     return null;
   }
+  return { gltf: found.gltf, bin: found.bin };
+}
+
+/** The triangle order a primitive draws: its index accessor when present,
+ *  otherwise POSITION in order. Returns null when the index accessor is
+ *  unreadable or the positions cannot be read at all. */
+function gltfPrimitiveOrder(primitive, gltf, bin) {
+  const positionIndex = primitive?.attributes?.POSITION;
+  if (positionIndex === undefined) {
+    return { positions: null, order: null };
+  }
+  const positions = gltfReadVec3(gltf, bin, positionIndex);
+  if (!positions) {
+    return null;
+  }
+  if (primitive.indices === undefined) {
+    return { positions, order: positions.map((_, index) => index) };
+  }
+  const indices = gltfReadScalars(gltf, bin, primitive.indices);
+  if (!indices) {
+    return null;
+  }
+  return { positions, order: indices };
+}
+
+/** Append one primitive's triangles. Only TRIANGLES (mode 4, the default) is a
+ *  surface the pane can draw. Returns false on an unreadable accessor or a hit
+ *  cap, so the caller abandons the whole parse rather than keeping a partial
+ *  mesh. */
+function gltfAppendPrimitiveTriangles(primitive, gltf, bin, out) {
+  if (primitive.mode !== undefined && primitive.mode !== 4) {
+    return true;
+  }
+  const resolved = gltfPrimitiveOrder(primitive, gltf, bin);
+  if (!resolved) {
+    return false;
+  }
+  const { positions, order } = resolved;
+  if (!positions) {
+    return true;
+  }
+  for (let i = 0; i + 2 < order.length; i += 3) {
+    const a = positions[order[i]];
+    const b = positions[order[i + 1]];
+    const c = positions[order[i + 2]];
+    if (!a || !b || !c) {
+      return false;
+    }
+    const ok = pushMeshTriangle(
+      out,
+      a[0], a[1], a[2],
+      b[0], b[1], b[2],
+      c[0], c[1], c[2],
+    );
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** A GLB: the 12-byte header, then JSON and BIN chunks. Every primitive of
+ *  every mesh in the default scene contributes; indices are optional (a
+ *  non-indexed primitive walks its POSITION accessor in order). */
+export function parseGlbMesh(rawBytes) {
+  const bytes = meshBytes(rawBytes);
+  if (!bytes) {
+    return null;
+  }
+  const container = gltfReadChunks(bytes);
+  if (!container) {
+    return null;
+  }
+  const { gltf, bin } = container;
   const meshes = Array.isArray(gltf.meshes) ? gltf.meshes : [];
   const out = [];
   for (const mesh of meshes) {
     const primitives = Array.isArray(mesh?.primitives) ? mesh.primitives : [];
     for (const primitive of primitives) {
-      // Only TRIANGLES (mode 4, the default) is a surface the pane can draw.
-      if (primitive.mode !== undefined && primitive.mode !== 4) {
-        continue;
-      }
-      const positionIndex = primitive?.attributes?.POSITION;
-      if (positionIndex === undefined) {
-        continue;
-      }
-      const positions = gltfReadVec3(gltf, bin, positionIndex);
-      if (!positions) {
+      if (!gltfAppendPrimitiveTriangles(primitive, gltf, bin, out)) {
         return null;
-      }
-      const indices =
-        primitive.indices === undefined
-          ? null
-          : gltfReadScalars(gltf, bin, primitive.indices);
-      if (primitive.indices !== undefined && !indices) {
-        return null;
-      }
-      const order = indices ?? positions.map((_, index) => index);
-      for (let i = 0; i + 2 < order.length; i += 3) {
-        const a = positions[order[i]];
-        const b = positions[order[i + 1]];
-        const c = positions[order[i + 2]];
-        if (!a || !b || !c) {
-          return null;
-        }
-        const ok = pushMeshTriangle(
-          out,
-          a[0], a[1], a[2],
-          b[0], b[1], b[2],
-          c[0], c[1], c[2],
-        );
-        if (!ok) {
-          return null;
-        }
       }
     }
   }
@@ -4252,29 +4393,30 @@ const MESH_BASE_COLOR = Object.freeze([198, 145, 255]);
  *  viewport, and a caller asking for more is refused (threat model). */
 const MESH_RASTER_MAX = 4096;
 
-/** Rasterize a parsed mesh into raw RGBA at the requested size.
+/** The raster's work budget, counted in pixel samples.
  *
- *  Determinism is the load-bearing property, so every step is integer or
- *  IEEE-deterministic: the framing is a fixed camera, the shading is a fixed
- *  light with clamped arithmetic, and pixel writes round to integers before
- *  they land in the buffer. The z-buffer resolves depth per pixel so the
- *  result does not depend on triangle order. */
-export function rasterizeMesh(mesh, options = {}) {
-  const width = Math.floor(Number(options.width ?? 0));
-  const height = Math.floor(Number(options.height ?? 0));
-  if (!(width > 0 && height > 0)) {
-    return null;
-  }
-  if (width > MESH_RASTER_MAX || height > MESH_RASTER_MAX) {
-    return null;
-  }
-  if (!mesh || !mesh.positions || !(mesh.triangleCount > 0) || !mesh.bounds) {
-    return null;
-  }
+ *  MESH_CAPS bounds the PARSE. Raster cost is the pixel samples each triangle's
+ *  screen-space bounding box covers, so a mesh well inside the triangle cap can
+ *  still be pathological: many large, heavily overlapping triangles. Measured
+ *  before this budget existed, 500k within-cap viewport-sized triangles cost
+ *  ~12.5s of synchronous main-thread work — a frozen frame, not a preview, and
+ *  exactly the freeze the threat model says the caps prevent.
+ *
+ *  Sized from measurements at 640x480, where samples cost ~2.1ns each:
+ *  the densest REALISTIC mesh I could construct (a 262k-triangle torus) spends
+ *  1.6M samples / 30ms, and a low-poly terrain spends 0.5M. 256M samples is
+ *  ~160x that realistic ceiling, so real models keep their preview, while the
+ *  worst admissible freeze is bounded to ~550ms instead of 12.5s.
+ *
+ *  Over-budget input is refused outright (null), so the pane paints its
+ *  unavailable state instead of blocking the frame. */
+export const MESH_RASTER_SAMPLE_BUDGET = 256_000_000;
 
-  const rgba = new Uint8Array(width * height * 4);
-  const depth = new Float32Array(width * height).fill(-Infinity);
-
+/** The fixed camera and the framing it implies: rotate every vertex about the
+ *  mesh's own centre, then scale the rotated XY bounds into the viewport less
+ *  the margin, so the whole mesh is always visible. Returns null when the
+ *  rotated geometry has no extent to frame. */
+function meshFraming(mesh, width, height) {
   const { min, max } = mesh.bounds;
   const centerX = (min[0] + max[0]) / 2;
   const centerY = (min[1] + max[1]) / 2;
@@ -4285,50 +4427,46 @@ export function rasterizeMesh(mesh, options = {}) {
   const cosPitch = Math.cos(MESH_VIEW.pitch);
   const sinPitch = Math.sin(MESH_VIEW.pitch);
 
-  const rotate = (x, y, z) => {
-    const dx = x - centerX;
-    const dy = y - centerY;
-    const dz = z - centerZ;
-    const rx = dx * cosYaw + dz * sinYaw;
-    const rz = dz * cosYaw - dx * sinYaw;
-    const ry = dy * cosPitch - rz * sinPitch;
-    const rz2 = rz * cosPitch + dy * sinPitch;
-    return [rx, ry, rz2];
-  };
-
-  // Frame the rotated bounds: an orthographic projection scaled to the
-  // viewport less the margin, so the whole mesh is always visible.
   let rMinX = Infinity;
   let rMinY = Infinity;
   let rMaxX = -Infinity;
   let rMaxY = -Infinity;
   const rotated = new Float32Array(mesh.positions.length);
   for (let i = 0; i < mesh.positions.length; i += 3) {
-    const [rx, ry, rz] = rotate(
-      mesh.positions[i],
-      mesh.positions[i + 1],
-      mesh.positions[i + 2],
-    );
+    const dx = mesh.positions[i] - centerX;
+    const dy = mesh.positions[i + 1] - centerY;
+    const dz = mesh.positions[i + 2] - centerZ;
+    const rx = dx * cosYaw + dz * sinYaw;
+    const rz = dz * cosYaw - dx * sinYaw;
+    const ry = dy * cosPitch - rz * sinPitch;
+    const rz2 = rz * cosPitch + dy * sinPitch;
     rotated[i] = rx;
     rotated[i + 1] = ry;
-    rotated[i + 2] = rz;
+    rotated[i + 2] = rz2;
     if (rx < rMinX) rMinX = rx;
     if (ry < rMinY) rMinY = ry;
     if (rx > rMaxX) rMaxX = rx;
     if (ry > rMaxY) rMaxY = ry;
   }
-  const spanX = rMaxX - rMinX;
-  const spanY = rMaxY - rMinY;
-  const span = Math.max(spanX, spanY);
+
+  const span = Math.max(rMaxX - rMinX, rMaxY - rMinY);
   if (!(span > 0) || !Number.isFinite(span)) {
     return null;
   }
   const usableW = width * (1 - 2 * MESH_VIEW.margin);
   const usableH = height * (1 - 2 * MESH_VIEW.margin);
   const scale = Math.min(usableW / span, usableH / span);
-  const offsetX = width / 2 - ((rMinX + rMaxX) / 2) * scale;
-  const offsetY = height / 2 + ((rMinY + rMaxY) / 2) * scale;
+  return {
+    rotated,
+    scale,
+    offsetX: width / 2 - ((rMinX + rMaxX) / 2) * scale,
+    offsetY: height / 2 + ((rMinY + rMaxY) / 2) * scale,
+  };
+}
 
+/** The fixed light, as a closure over its normalized direction. Shading is
+ *  single-sided and clamped, so it is deterministic per face normal. */
+function meshShade() {
   const lightLength = Math.hypot(
     MESH_VIEW.light[0],
     MESH_VIEW.light[1],
@@ -4337,8 +4475,7 @@ export function rasterizeMesh(mesh, options = {}) {
   const lightX = MESH_VIEW.light[0] / lightLength;
   const lightY = MESH_VIEW.light[1] / lightLength;
   const lightZ = MESH_VIEW.light[2] / lightLength;
-
-  const shade = (nx, ny, nz) => {
+  return (nx, ny, nz) => {
     const length = Math.hypot(nx, ny, nz);
     if (!(length > 0)) {
       return MESH_VIEW.ambient;
@@ -4347,94 +4484,173 @@ export function rasterizeMesh(mesh, options = {}) {
     const lit = Math.max(0, Math.min(1, dot));
     return MESH_VIEW.ambient + MESH_VIEW.diffuse * lit;
   };
+}
+
+/** Fill one projected triangle's samples into the target, keeping the
+ *  z-buffer. `tri` carries the screen-space corners and view-space depths. */
+function fillTriangleSamples(tri, ctx) {
+  const { p0x, p0y, p1x, p1y, p2x, p2y, az, bz, cz, cr, cg, cb } = tri;
+  const { width, rgba, depth } = ctx;
+  const invArea = 1 / tri.area;
+  for (let py = tri.minPY; py <= tri.maxPY; py += 1) {
+    const sampleY = py + 0.5;
+    for (let px = tri.minPX; px <= tri.maxPX; px += 1) {
+      const sampleX = px + 0.5;
+      const w1 =
+        ((sampleX - p0x) * (p2y - p0y) - (p2x - p0x) * (sampleY - p0y)) * invArea;
+      const w2 =
+        ((p1x - p0x) * (sampleY - p0y) - (sampleX - p0x) * (p1y - p0y)) * invArea;
+      const w0 = 1 - w1 - w2;
+      if (w0 < 0 || w1 < 0 || w2 < 0) {
+        continue;
+      }
+      // View-space depth, larger = closer to the camera.
+      const z = w0 * az + w1 * bz + w2 * cz;
+      const index = py * width + px;
+      if (!(z > depth[index])) {
+        continue;
+      }
+      depth[index] = z;
+      const out = index * 4;
+      // Integer channels, clamped: the deterministic write.
+      rgba[out] = cr;
+      rgba[out + 1] = cg;
+      rgba[out + 2] = cb;
+      rgba[out + 3] = 255;
+    }
+  }
+}
+
+/** One triangle, from view space to written pixels.
+ *
+ *  Returns false when the mesh's remaining work budget cannot cover this
+ *  triangle's bounding box — the caller abandons the whole raster, so an
+ *  over-budget mesh is refused rather than painted halfway. The charge is
+ *  taken BEFORE the pixel work, because the budget exists to bound the
+ *  main-thread block time, not to report it after the fact. */
+function rasterizeTriangle(base, ctx) {
+  const { rotated } = ctx;
+  const ax = rotated[base];
+  const ay = rotated[base + 1];
+  const az = rotated[base + 2];
+  const bx = rotated[base + 3];
+  const by = rotated[base + 4];
+  const bz = rotated[base + 5];
+  const cx = rotated[base + 6];
+  const cy = rotated[base + 7];
+  const cz = rotated[base + 8];
+
+  // The face normal in view space, from the rotated geometry itself.
+  const ux = bx - ax;
+  const uy = by - ay;
+  const uz = bz - az;
+  const vx = cx - ax;
+  const vy = cy - ay;
+  const vz = cz - az;
+  const nx = uy * vz - uz * vy;
+  const ny = uz * vx - ux * vz;
+  const nz = ux * vy - uy * vx;
+  // Back-face cull: the camera looks down -z, so a face whose normal points
+  // away cannot be seen. Culling keeps the z-buffer honest and makes the
+  // shading single-sided.
+  if (nz <= 0) {
+    return true;
+  }
+
+  // Screen-space vertices (y flips: the scene's origin is top-left).
+  const p0x = ax * ctx.scale + ctx.offsetX;
+  const p0y = ctx.offsetY - ay * ctx.scale;
+  const p1x = bx * ctx.scale + ctx.offsetX;
+  const p1y = ctx.offsetY - by * ctx.scale;
+  const p2x = cx * ctx.scale + ctx.offsetX;
+  const p2y = ctx.offsetY - cy * ctx.scale;
+
+  const area = (p1x - p0x) * (p2y - p0y) - (p2x - p0x) * (p1y - p0y);
+  if (area === 0 || !Number.isFinite(area)) {
+    return true;
+  }
+
+  // The barycentric bounding box, clamped to the viewport.
+  const minPX = Math.max(0, Math.floor(Math.min(p0x, p1x, p2x)));
+  const maxPX = Math.min(ctx.width - 1, Math.ceil(Math.max(p0x, p1x, p2x)));
+  const minPY = Math.max(0, Math.floor(Math.min(p0y, p1y, p2y)));
+  const maxPY = Math.min(ctx.height - 1, Math.ceil(Math.max(p0y, p1y, p2y)));
+  if (minPX > maxPX || minPY > maxPY) {
+    return true;
+  }
+  const samples = (maxPX - minPX + 1) * (maxPY - minPY + 1);
+  if (samples > ctx.budget.left) {
+    return false;
+  }
+  ctx.budget.left -= samples;
+
+  // The three channel bytes are constant for the whole triangle, so they are
+  // resolved once here rather than per covered pixel.
+  const shadeByte = Math.round(
+    255 * Math.max(0, Math.min(1, ctx.shade(nx, ny, nz))),
+  );
+  const cr = Math.max(0, Math.min(255, Math.round((MESH_BASE_COLOR[0] * shadeByte) / 255)));
+  const cg = Math.max(0, Math.min(255, Math.round((MESH_BASE_COLOR[1] * shadeByte) / 255)));
+  const cb = Math.max(0, Math.min(255, Math.round((MESH_BASE_COLOR[2] * shadeByte) / 255)));
+
+  fillTriangleSamples(
+    { p0x, p0y, p1x, p1y, p2x, p2y, az, bz, cz, area, minPX, maxPX, minPY, maxPY, cr, cg, cb },
+    ctx,
+  );
+  return true;
+}
+
+/** The raster's option/size guards: a positive size inside the ceiling, and a
+ *  mesh carrying the three fields the raster reads. Split out so the raster
+ *  body reads as framing, loop, return. */
+function rasterRequestValid(mesh, width, height) {
+  if (!(width > 0 && height > 0)) {
+    return false;
+  }
+  if (width > MESH_RASTER_MAX || height > MESH_RASTER_MAX) {
+    return false;
+  }
+  return Boolean(mesh && mesh.positions && mesh.triangleCount > 0 && mesh.bounds);
+}
+
+/** Rasterize a parsed mesh into raw RGBA at the requested size.
+ *
+ *  Determinism is the load-bearing property, so every step is integer or
+ *  IEEE-deterministic: the framing is a fixed camera, the shading is a fixed
+ *  light with clamped arithmetic, and pixel writes round to integers before
+ *  they land in the buffer. The z-buffer resolves depth per pixel so the
+ *  result does not depend on triangle order. */
+export function rasterizeMesh(mesh, options = {}) {
+  const width = Math.floor(Number(options.width ?? 0));
+  const height = Math.floor(Number(options.height ?? 0));
+  if (!rasterRequestValid(mesh, width, height)) {
+    return null;
+  }
+
+  const framing = meshFraming(mesh, width, height);
+  if (!framing) {
+    return null;
+  }
+
+  const ctx = {
+    width,
+    height,
+    rgba: new Uint8Array(width * height * 4),
+    depth: new Float32Array(width * height).fill(-Infinity),
+    shade: meshShade(),
+    budget: { left: MESH_RASTER_SAMPLE_BUDGET },
+    ...framing,
+  };
 
   for (let t = 0; t < mesh.triangleCount; t += 1) {
-    const base = t * 9;
-    const ax = rotated[base];
-    const ay = rotated[base + 1];
-    const az = rotated[base + 2];
-    const bx = rotated[base + 3];
-    const by = rotated[base + 4];
-    const bz = rotated[base + 5];
-    const cx = rotated[base + 6];
-    const cy = rotated[base + 7];
-    const cz = rotated[base + 8];
-
-    // The face normal in view space, from the rotated geometry itself.
-    const ux = bx - ax;
-    const uy = by - ay;
-    const uz = bz - az;
-    const vx = cx - ax;
-    const vy = cy - ay;
-    const vz = cz - az;
-    const nx = uy * vz - uz * vy;
-    const ny = uz * vx - ux * vz;
-    const nz = ux * vy - uy * vx;
-    // Back-face cull: the camera looks down -z, so a face whose normal
-    // points away cannot be seen. Culling keeps the z-buffer honest and
-    // makes the shading single-sided.
-    if (nz <= 0) {
-      continue;
-    }
-    const intensity = shade(nx, ny, nz);
-
-    // Screen-space vertices (y flips: the scene's origin is top-left).
-    const p0x = ax * scale + offsetX;
-    const p0y = offsetY - ay * scale;
-    const p1x = bx * scale + offsetX;
-    const p1y = offsetY - by * scale;
-    const p2x = cx * scale + offsetX;
-    const p2y = offsetY - cy * scale;
-
-    const area = (p1x - p0x) * (p2y - p0y) - (p2x - p0x) * (p1y - p0y);
-    if (area === 0 || !Number.isFinite(area)) {
-      continue;
-    }
-    const invArea = 1 / area;
-
-    // The barycentric bounding box, clamped to the viewport.
-    const minPX = Math.max(0, Math.floor(Math.min(p0x, p1x, p2x)));
-    const maxPX = Math.min(width - 1, Math.ceil(Math.max(p0x, p1x, p2x)));
-    const minPY = Math.max(0, Math.floor(Math.min(p0y, p1y, p2y)));
-    const maxPY = Math.min(height - 1, Math.ceil(Math.max(p0y, p1y, p2y)));
-    if (minPX > maxPX || minPY > maxPY) {
-      continue;
-    }
-
-    for (let py = minPY; py <= maxPY; py += 1) {
-      // Sample at the pixel center.
-      const sampleY = py + 0.5;
-      for (let px = minPX; px <= maxPX; px += 1) {
-        const sampleX = px + 0.5;
-        const w1 = ((sampleX - p0x) * (p2y - p0y) - (p2x - p0x) * (sampleY - p0y)) * invArea;
-        const w2 = ((p1x - p0x) * (sampleY - p0y) - (sampleX - p0x) * (p1y - p0y)) * invArea;
-        const w0 = 1 - w1 - w2;
-        if (w0 < 0 || w1 < 0 || w2 < 0) {
-          continue;
-        }
-        // View-space depth, larger = closer to the camera.
-        const z = w0 * az + w1 * bz + w2 * cz;
-        const index = py * width + px;
-        if (!(z > depth[index])) {
-          continue;
-        }
-        depth[index] = z;
-        const shadeByte = Math.round(255 * Math.max(0, Math.min(1, intensity)));
-        const out = index * 4;
-        // Integer channels, clamped: the deterministic write.
-        const r = Math.round((MESH_BASE_COLOR[0] * shadeByte) / 255);
-        const g = Math.round((MESH_BASE_COLOR[1] * shadeByte) / 255);
-        const b = Math.round((MESH_BASE_COLOR[2] * shadeByte) / 255);
-        rgba[out] = Math.max(0, Math.min(255, r));
-        rgba[out + 1] = Math.max(0, Math.min(255, g));
-        rgba[out + 2] = Math.max(0, Math.min(255, b));
-        rgba[out + 3] = 255;
-      }
+    if (!rasterizeTriangle(t * 9, ctx)) {
+      return null;
     }
   }
 
-  return { width, height, rgba };
+  return { width, height, rgba: ctx.rgba };
 }
+
 
 // The model fetch: the document (file-info), the source url (the invoker's
 // getModelSourceUrl — the presigned url to the RAW model bytes), the raw
@@ -4448,6 +4664,178 @@ export function rasterizeMesh(mesh, options = {}) {
 // encoder between the pixels we computed and the pixels the scene binds —
 // and the D6 bit-for-bit bar compares exactly those pixels across lanes.
 // insertRgbaAsset is that seam (the boot registers the id the same way).
+/** Paint one terminal load state and present it. Every "this request is
+ *  spent" exit routes here, so the three effects (the stat, the pane's phase,
+ *  the composed frame) can never drift apart between arms. */
+async function settleModelPhase(interactions, presentComposed, versionId, phase, statsKey) {
+  if (statsKey) {
+    stats()[statsKey] = (stats()[statsKey] ?? 0) + 1;
+  }
+  await interactions.apply_model_source(versionId, phase);
+  await presentComposed();
+}
+
+/** Step 1: the document envelope, and the version id the source lane keys on.
+ *  Returns `{kind}` where `spent` means the request is simply over — a 401 has
+ *  already re-authed, a versionless file is React's not-ready path (no pane,
+ *  no fake document). */
+async function fetchModelDocument(id) {
+  const infoResponse = await fetch(
+    `/api/file-info?fileId=${encodeURIComponent(id)}`,
+    { credentials: "same-origin" },
+  );
+  if (infoResponse.status === 401) {
+    reAuth();
+    return { kind: "reauth" };
+  }
+  if (!infoResponse.ok) {
+    stats().errors += 1;
+    return { kind: "spent" };
+  }
+  const info = await infoResponse.json();
+  const versionId = String(info?.fileVersion?.id ?? "").trim();
+  if (!versionId) {
+    // React's versionless mount (file-explorer-view.tsx's else-branch) paints
+    // "This file is not ready to view yet". The shell has no such file page,
+    // so no pane opens and no document is adopted — the not-ready path.
+    stats().modelsNotReady = (stats().modelsNotReady ?? 0) + 1;
+    return { kind: "spent" };
+  }
+  return { kind: "ok", info, versionId };
+}
+
+/** Step 2: the presigned url to the raw bytes. A missing invoker degrades
+ *  soft (the pane stays open on its empty viewport); a throwing invoker is an
+ *  error, a falsy url is unavailable — React's distinction, preserved. */
+async function fetchModelSourceUrl(id, versionId) {
+  const actions = await loadServerActions();
+  if (!actions?.getModelSourceUrl) {
+    stats().modelSourceSkipped = (stats().modelSourceSkipped ?? 0) + 1;
+    return { kind: "spent" };
+  }
+  try {
+    const url = await actions.getModelSourceUrl({
+      fileId: id,
+      fileVersionId: versionId,
+    });
+    return { kind: "ok", url };
+  } catch {
+    return { kind: "error" };
+  }
+}
+
+/** Step 3: the raw bytes. The url's own signature authenticates, so the
+ *  request carries no credentials. */
+async function fetchModelSourceBytes(url) {
+  const response = await fetch(url, { credentials: "omit" });
+  if (response.status === 401) {
+    reAuth();
+    return { kind: "reauth" };
+  }
+  if (!response.ok) {
+    stats().modelSourceFailures = (stats().modelSourceFailures ?? 0) + 1;
+    return { kind: "error" };
+  }
+  return { kind: "ok", bytes: new Uint8Array(await response.arrayBuffer()) };
+}
+
+/** Steps 2 and 3 composed: the source url, then the bytes behind it. Every
+ *  early exit is settled here that needs a phase, so the caller only has to
+ *  distinguish "the request is spent" from "here are the bytes". */
+async function fetchModelBytes(id, versionId, interactions, presentComposed) {
+  const source = await fetchModelSourceUrl(id, versionId);
+  if (source.kind === "spent") {
+    return { kind: "spent" };
+  }
+  if (source.kind === "error" || !source.url) {
+    const phase = source.kind === "error" ? "error" : "unavailable";
+    await settleModelPhase(interactions, presentComposed, versionId, phase);
+    return { kind: "spent" };
+  }
+  const fetched = await fetchModelSourceBytes(source.url);
+  if (fetched.kind === "reauth") {
+    return { kind: "spent" };
+  }
+  if (fetched.kind === "error") {
+    await settleModelPhase(interactions, presentComposed, versionId, "error");
+    return { kind: "spent" };
+  }
+  return { kind: "bytes", bytes: fetched.bytes };
+}
+
+/** Step 5: hand the raster to the runtime through the raw-RGBA seam and bind
+ *  the id it returns. A failed or absent bind is counted and leaves the pane on
+ *  its empty viewport — it never invents a preview. */
+async function bindModelRaster(raster, versionId, interactions, insertRgbaAsset) {
+  let bound = null;
+  try {
+    bound = await insertRgbaAsset(
+      raster.width,
+      raster.height,
+      raster.rgba,
+      `model-${versionId}-preview`,
+    );
+  } catch (error) {
+    console.warn(`model raster bind failed: ${error}`);
+    stats().modelRasterFailures = (stats().modelRasterFailures ?? 0) + 1;
+  }
+  if (!bound) {
+    stats().modelRasterFailures = (stats().modelRasterFailures ?? 0) + 1;
+    return;
+  }
+  interactions.bind_model_preview(
+    versionId,
+    bound.synthetic,
+    bound.width,
+    bound.height,
+  );
+  stats().modelsDrawn = (stats().modelsDrawn ?? 0) + 1;
+}
+
+/** Adopt the document as the open intent, then make sure the surface shows the
+ *  adoption: a composed present when the interaction changed anything, a plain
+ *  publish when it did not. */
+async function adoptModelDocument(id, info, interactions, presentComposed) {
+  if (interactions.apply_model_info(id, JSON.stringify(info)) > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+}
+
+/** Steps 4-6: parse the bytes, raster them at the proof's resolution, and bind
+ *  the result. A mesh we cannot read, or one whose pixel work exceeds the
+ *  raster budget, reports unavailable rather than pretending or freezing.
+ *  Returns false when nothing was drawn, so the caller stops before "ready". */
+async function drawModelMesh({
+  bytes,
+  mimeType,
+  versionId,
+  interactions,
+  presentComposed,
+  insertRgbaAsset,
+}) {
+  const mesh = parseModelMesh(bytes, mimeType ?? "");
+  // Sized to the pane viewport's aspect at the proof's resolution, clamped by
+  // the rasterizer's own ceiling.
+  const raster = mesh ? rasterizeMesh(mesh, { width: 640, height: 480 }) : null;
+  if (!raster) {
+    await settleModelPhase(
+      interactions,
+      presentComposed,
+      versionId,
+      "unavailable",
+      "modelParseFailures",
+    );
+    return false;
+  }
+  // A boot without the raw-RGBA seam degrades soft (the pdf rule).
+  if (typeof insertRgbaAsset === "function") {
+    await bindModelRaster(raster, versionId, interactions, insertRgbaAsset);
+  }
+  return true;
+}
+
 export async function fetchModelDrawing(
   fileId,
   interactions,
@@ -4461,128 +4849,34 @@ export async function fetchModelDrawing(
       stats().modelsSkipped = (stats().modelsSkipped ?? 0) + 1;
       return;
     }
-    // 1. The document: the version id the source lane keys on, the name
-    // the chrome paints.
-    const infoResponse = await fetch(
-      `/api/file-info?fileId=${encodeURIComponent(id)}`,
-      { credentials: "same-origin" },
-    );
-    if (infoResponse.status === 401) {
-      reAuth();
-      return;
-    }
-    if (!infoResponse.ok) {
-      stats().errors += 1;
-      return;
-    }
-    const info = await infoResponse.json();
-    const versionId = String(info?.fileVersion?.id ?? "").trim();
-    if (!versionId) {
-      // React's versionless mount (file-explorer-view.tsx's else-branch)
-      // paints "This file is not ready to view yet". The shell has no such
-      // file page, so no pane opens and no document is adopted — the
-      // request is simply spent (the not-ready path, not a fake document).
-      stats().modelsNotReady = (stats().modelsNotReady ?? 0) + 1;
-      return;
-    }
-    const opened = interactions.apply_model_info(id, JSON.stringify(info));
-    if (opened > 0) {
-      await presentComposed();
-    } else {
-      publish(interactions);
-    }
 
-    // 2. The source: the presigned url to the raw bytes. A missing invoker
-    // degrades soft — the pane stays open on its empty viewport.
-    const actions = await loadServerActions();
-    if (!actions?.getModelSourceUrl) {
-      stats().modelSourceSkipped = (stats().modelSourceSkipped ?? 0) + 1;
+    // 1. The document: the adopt IS the open intent.
+    const doc = await fetchModelDocument(id);
+    if (doc.kind !== "ok") {
       return;
     }
-    let sourceUrl;
-    try {
-      sourceUrl = await actions.getModelSourceUrl({
-        fileId: id,
-        fileVersionId: versionId,
-      });
-    } catch {
-      await interactions.apply_model_source(versionId, "error");
-      await presentComposed();
-      return;
-    }
-    if (!sourceUrl) {
-      await interactions.apply_model_source(versionId, "unavailable");
-      await presentComposed();
+    const { info, versionId } = doc;
+    await adoptModelDocument(id, info, interactions, presentComposed);
+
+    // 2-3. The source url, then the raw bytes.
+    const source = await fetchModelBytes(id, versionId, interactions, presentComposed);
+    if (source.kind !== "bytes") {
       return;
     }
 
-    // 3. The raw bytes (the url's own signature authenticates; the request
-    // carries no credentials).
-    const sourceResponse = await fetch(sourceUrl, { credentials: "omit" });
-    if (sourceResponse.status === 401) {
-      reAuth();
+    // 4-6. The mesh, the raster, the bind.
+    const drawn = await drawModelMesh({
+      bytes: source.bytes,
+      mimeType: info?.file?.mimeType,
+      versionId,
+      interactions,
+      presentComposed,
+      insertRgbaAsset,
+    });
+    if (!drawn) {
       return;
     }
-    if (!sourceResponse.ok) {
-      stats().modelSourceFailures = (stats().modelSourceFailures ?? 0) + 1;
-      await interactions.apply_model_source(versionId, "error");
-      await presentComposed();
-      return;
-    }
-    const sourceBytes = await sourceResponse.arrayBuffer();
-    const mesh = parseModelMesh(
-      new Uint8Array(sourceBytes),
-      info?.file?.mimeType ?? "",
-    );
-    if (!mesh) {
-      // A mesh we cannot read (unsupported sub-format, truncated, or over
-      // the caps): the pane reports unavailable rather than pretending.
-      stats().modelParseFailures = (stats().modelParseFailures ?? 0) + 1;
-      await interactions.apply_model_source(versionId, "unavailable");
-      await presentComposed();
-      return;
-    }
-
-    // 4. The raster, sized to the pane's viewport aspect at the proof's
-    // resolution; clamped by the rasterizer's own ceiling.
-    const raster = rasterizeMesh(mesh, { width: 640, height: 480 });
-    if (!raster) {
-      stats().modelParseFailures = (stats().modelParseFailures ?? 0) + 1;
-      await interactions.apply_model_source(versionId, "unavailable");
-      await presentComposed();
-      return;
-    }
-    if (typeof insertRgbaAsset !== "function") {
-      // A boot without the raw-RGBA seam degrades soft (the pdf rule).
-      await interactions.apply_model_source(versionId, "ready");
-      await presentComposed();
-      return;
-    }
-    let bound = null;
-    try {
-      bound = await insertRgbaAsset(
-        raster.width,
-        raster.height,
-        raster.rgba,
-        `model-${versionId}-preview`,
-      );
-    } catch (error) {
-      console.warn(`model raster bind failed: ${error}`);
-      stats().modelRasterFailures = (stats().modelRasterFailures ?? 0) + 1;
-    }
-    if (bound) {
-      interactions.bind_model_preview(
-        versionId,
-        bound.synthetic,
-        bound.width,
-        bound.height,
-      );
-      stats().modelsDrawn = (stats().modelsDrawn ?? 0) + 1;
-    } else {
-      stats().modelRasterFailures = (stats().modelRasterFailures ?? 0) + 1;
-    }
-    await interactions.apply_model_source(versionId, "ready");
-    await presentComposed();
+    await settleModelPhase(interactions, presentComposed, versionId, "ready");
   } catch (error) {
     console.warn(`model drawing fetch failed: ${error}`);
     stats().errors += 1;

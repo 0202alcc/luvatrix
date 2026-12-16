@@ -10850,7 +10850,11 @@ impl AppInteractions {
 
     /// The model file-info parse with plain error text, for the native
     /// error-path tests.
-    pub fn apply_model_info_native(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+    pub fn apply_model_info_native(
+        &mut self,
+        file_id: &str,
+        info_json: &str,
+    ) -> Result<u32, String> {
         self.apply_model_info_core(file_id, info_json)
     }
 
