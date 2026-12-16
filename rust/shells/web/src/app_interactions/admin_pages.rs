@@ -23,6 +23,7 @@ pub(super) struct AdminPagesData {
     projects: Option<ProjectsPage>,
     analytics: Option<AnalyticsPage>,
     usage: Option<UsagePage>,
+    parsing: Option<ParsingPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -4024,5 +4025,196 @@ impl AppInteractions {
         nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
         nodes.extend(body);
         y
+    }
+}
+
+// ── the parsing page (indexing-spend-analytics.tsx) ─────────────────────────
+
+#[derive(Clone, Debug)]
+struct ParseEventRow {
+    stamp: String,
+    user_label: String,
+    user_email_line: Option<String>,
+    file_label: String,
+    pages: f64,
+    cost_usd: f64,
+}
+
+#[derive(Clone, Debug)]
+struct ParsingPage {
+    range: Option<(i64, i64)>,
+    period: Option<String>,
+    total_event_count: i64,
+    current_page: i64,
+    total_pages: i64,
+    events: Vec<ParseEventRow>,
+}
+
+/// Parse the parsing page's scan: the event rows and their total
+/// (required) plus the filter's range/period and the pager.
+fn parse_parsing_page(json: &str) -> Result<ParsingPage, String> {
+    let object = parse_object(json, "parsing")?;
+    let events = object
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "parsing page data carries no events array".to_string())?;
+    let total_event_count = object
+        .get("totalEventCount")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "parsing page data carries no totalEventCount".to_string())?;
+    let range = object.get("currentDateRange").filter(|range| range.is_object()).and_then(|range| {
+        Some((
+            epoch_day(&str_field(range, "from")?)?,
+            epoch_day(&str_field(range, "to")?)?,
+        ))
+    });
+    Ok(ParsingPage {
+        range,
+        period: object.get("currentPeriod").and_then(Value::as_str).map(str::to_string),
+        total_event_count,
+        current_page: object.get("currentEventsPage").and_then(Value::as_i64).unwrap_or(1),
+        total_pages: object.get("totalEventPages").and_then(Value::as_i64).unwrap_or(1),
+        events: events
+            .iter()
+            .map(|event| {
+                let name = str_field(event, "userName").filter(|name| name != "null null" && !name.is_empty());
+                let email = str_field(event, "userEmail").filter(|email| !email.is_empty());
+                ParseEventRow {
+                    stamp: usage_event_stamp(&str_field(event, "createdAt").unwrap_or_default()),
+                    user_label: name
+                        .clone()
+                        .or_else(|| email.clone())
+                        .unwrap_or_else(|| "Unknown".to_string()),
+                    user_email_line: name.and(email),
+                    file_label: str_field(event, "fileName").unwrap_or_else(|| "Unknown file".to_string()),
+                    pages: num_field(event, "pages").unwrap_or(0.0),
+                    cost_usd: num_field(event, "costUsd").unwrap_or(0.0),
+                }
+            })
+            .collect(),
+    })
+}
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_parsing_data`.
+    /// Returns the event rows.
+    pub(super) fn apply_admin_parsing_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_parsing_page(page_json)?;
+        let count = parsed.events.len() as u32;
+        self.admin_pages.parsing = Some(parsed);
+        self.admin_pages.generation += 1;
+        Ok(count)
+    }
+
+    /// The parsing page's body: the breadcrumb header, the period filter,
+    /// and the Parse Spend Events card; React's UsagePageSkeleton until the
+    /// scan lands.
+    pub(super) fn admin_parsing_page_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.parsing.clone() else {
+            return Self::admin_parsing_body();
+        };
+        let mut nodes: Vec<SceneNode> = Self::admin_parsing_body()
+            .into_iter()
+            .filter(|node| matches!(node, SceneNode::Text { y, .. } if *y < ADMIN_CARDS_TOP))
+            .collect();
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let mut y = ADMIN_CARDS_TOP;
+        // IndexingSpendPeriodFilter: the calendar button + the periods.
+        let label = match page.range {
+            Some((from, to)) => formatted_date_range(from, to),
+            None => "All time".to_string(),
+        };
+        let button_w = self.measure_width_at(&label, 13.0) + 64.0;
+        nodes.push(rounded(x, y, button_w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+        Self::admin_icon_slot(&mut nodes, x + 18.0, y + 16.0, 6.0, z_admin(4));
+        nodes.push(text_node(&label, x + 34.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
+        nodes.push(text_node("v", x + button_w - 20.0, y + 9.0, 10.0, COLOR_MUTED, z_admin(4), None));
+        let options = ["1d", "7d", "30d", "All"];
+        let quick_w = options.iter().map(|o| self.measure_width_at(o, 12.0) + 24.0).sum::<f64>() + 8.0;
+        let active = ["1d", "7d", "30d", "all"]
+            .iter()
+            .position(|p| page.period.as_deref() == Some(*p));
+        self.admin_quick_select(&mut nodes, &options, active, x + w - quick_w, y - 2.0);
+        y += 32.0 + 24.0;
+        let top = y;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        body.push(text_node_weighted("Parse Spend Events", ix, top + 24.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+        body.push(text_node("Individual parse spend events for this organization", ix, top + 54.0, 14.0, COLOR_MUTED, z_admin(3), None));
+        let export_w = self.admin_button_width("Export CSV");
+        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
+        let columns = admin_columns(
+            ix,
+            iw,
+            &[
+                ("Date", Some(200.0), false),
+                ("User", Some(260.0), false),
+                ("File", None, false),
+                ("Pages", Some(140.0), true),
+                ("Cost", Some(140.0), true),
+            ],
+        );
+        let mut y = top + 24.0 + 52.0 + 24.0;
+        self.admin_table_header(&mut body, &columns, y, z_admin(3));
+        y += 41.0;
+        const ROW_H: f64 = 56.0;
+        if page.events.is_empty() {
+            self.admin_empty_row(&mut body, "No parse spend events found for this date range.", ix, iw, y, z_admin(3));
+            y += 84.0;
+        }
+        for event in &page.events {
+            if self.admin_row_visible(y, ROW_H) {
+                let text_y = y + center_text(ROW_H, 14.0);
+                self.admin_cell(&mut body, &columns[0], &event.stamp, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                match &event.user_email_line {
+                    Some(email) => {
+                        body.push(text_node(&event.user_label, columns[1].x + 8.0, y + 9.0, 14.0, COLOR_TEXT, z_admin(3), Some(columns[1].w - 16.0)));
+                        body.push(text_node(email, columns[1].x + 8.0, y + 30.0, 12.0, COLOR_MUTED, z_admin(3), Some(columns[1].w - 16.0)));
+                    }
+                    None => self.admin_cell(&mut body, &columns[1], &event.user_label, text_y, 14.0, COLOR_TEXT, z_admin(3)),
+                }
+                self.admin_cell(&mut body, &columns[2], &event.file_label, text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[3], &grouped(event.pages as i64), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[4], &format_usd(event.cost_usd), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
+            }
+            y += ROW_H;
+        }
+        if page.total_event_count > 0 {
+            y += 16.0;
+            body.push(SceneNode::Rect {
+                x: ix,
+                y,
+                width: iw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            y += 16.0;
+            let count = page.total_event_count;
+            body.push(text_node(
+                &format!("{} event{} total", grouped(count), if count == 1 { "" } else { "s" }),
+                ix,
+                y + center_text(32.0, 12.0),
+                12.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            let pager = format!("{} / {}", page.current_page, page.total_pages);
+            let pager_w = self.measure_width_at(&pager, 14.0);
+            let right = ix + iw;
+            body.push(text_node(">", right - 20.0, y + center_text(32.0, 13.0), 13.0, if page.current_page < page.total_pages { COLOR_TEXT } else { COLOR_MUTED }, z_admin(3), None));
+            body.push(text_node(&pager, right - 40.0 - pager_w, y + center_text(32.0, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+            body.push(text_node("<", right - 40.0 - pager_w - 28.0, y + center_text(32.0, 13.0), 13.0, if page.current_page > 1 { COLOR_TEXT } else { COLOR_MUTED }, z_admin(3), None));
+            y += 32.0;
+        }
+        y += ADMIN_UI_CARD_INSET;
+        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        self.admin_pages.content_bottom = y;
+        nodes
     }
 }
