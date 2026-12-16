@@ -4614,3 +4614,37 @@ def test_folder_upload_dials_are_wasm_exports():
         "the wasm bundle does not export the folder lane's dials: "
         + ", ".join(missing)
     )
+
+
+FOLDER_UPLOAD_GLYPHS = {
+    # id: (Phosphor regular source, the ink React paints it in)
+    "icon-file-arrow-up": ("file-arrow-up", "#828583"),  # text-muted-foreground on bg-surface
+    "icon-box-arrow-up": ("box-arrow-up", "#828583"),  # text-muted-foreground on bg-surface
+    "icon-upload-simple": ("upload-simple", "#699a89"),  # text-primary
+    "icon-spinner": ("spinner", "#7e817f"),  # the disabled button's text-text-disabled
+}
+
+
+def test_folder_upload_glyphs_ship_with_the_icon_conventions():
+    """The folder lane's four glyphs ship beside the register's other
+    icons in the same shape: the 16x16 viewport, Phosphor's 256 viewBox,
+    one solid fill in the ink React paints the glyph, path data only —
+    and each id rides OVERLAY_IMAGE_IDS so the boot registers it."""
+    icons = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    src = (ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs").read_text(
+        encoding="utf-8"
+    )
+    register = src[src.index("const OVERLAY_IMAGE_IDS") :]
+    register = register[: register.index("];")]
+    for glyph, (_, ink) in FOLDER_UPLOAD_GLYPHS.items():
+        svg_path = icons / f"{glyph}.svg"
+        assert svg_path.is_file(), f"{glyph}.svg ships in the runtime's icon dir"
+        svg = svg_path.read_text(encoding="utf-8")
+        assert svg.startswith(
+            f'<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg" '
+            f'viewBox="0 0 256 256" fill="{ink}">'
+        ), f"{glyph}: the register's svg header with React's ink"
+        assert re.fullmatch(
+            r'<svg [^>]+>(<path d="[^"]+"/>)+</svg>\n?', svg
+        ), f"{glyph}: path data only"
+        assert f'"{glyph}"' in register, f"{glyph} rides OVERLAY_IMAGE_IDS"

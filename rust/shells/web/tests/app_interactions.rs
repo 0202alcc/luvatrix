@@ -27854,6 +27854,135 @@ fn the_upload_overlays_cover_the_page_text_beneath_them() {
     );
 }
 
+fn image_node(nodes: &[Value], id: &str) -> Option<Value> {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == id)
+        .cloned()
+}
+
+#[test]
+fn the_folder_upload_glyphs_ride_the_icon_register() {
+    let ids = desktop().overlay_image_ids();
+    for id in [
+        "icon-file-arrow-up",
+        "icon-box-arrow-up",
+        "icon-upload-simple",
+        "icon-spinner",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "{id} is registered");
+    }
+}
+
+#[test]
+fn the_add_files_menu_paints_reacts_item_glyphs() {
+    // React's items: FileArrowUpIcon / BoxArrowUpIcon (mr-2 h-4 w-4) after
+    // the item's px-2, centered in the min-h-7.5 row.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    d.set_folder_upload_capable(true);
+    d.tap(340.0, 120.0);
+    let options = state(&mut d)["uploadMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for (option, id) in options
+        .iter()
+        .zip(["icon-file-arrow-up", "icon-box-arrow-up"])
+    {
+        let glyph = image_node(&nodes, id).unwrap_or_else(|| panic!("{id} paints"));
+        assert_eq!(glyph["width"].as_f64().unwrap(), 16.0, "{id}");
+        assert_eq!(glyph["height"].as_f64().unwrap(), 16.0, "{id}");
+        assert_eq!(
+            glyph["x"].as_f64().unwrap(),
+            option["x"].as_f64().unwrap() + 8.0,
+            "{id} sits after the item's px-2"
+        );
+        assert_eq!(
+            glyph["y"].as_f64().unwrap(),
+            option["y"].as_f64().unwrap() + (option["height"].as_f64().unwrap() - 16.0) / 2.0,
+            "{id} centers in its row"
+        );
+    }
+    assert!(d.close_folder_upload(), "Escape closes the dropdown");
+    d.set_folder_upload_capable(false);
+    d.tap(340.0, 120.0);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(image_node(&nodes, "icon-file-arrow-up").is_some());
+    assert!(
+        image_node(&nodes, "icon-box-arrow-up").is_none(),
+        "no Folder upload item, no glyph"
+    );
+}
+
+#[test]
+fn the_drag_over_zone_swaps_the_folder_glyph_for_reacts_upload_glyph() {
+    // React's zone: FolderIcon h-8 w-8 at rest, UploadSimpleIcon h-8 w-8
+    // while a file drag hovers.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(image_node(&nodes, "icon-upload-simple").is_none());
+    let (zx, zy) = rect_center(&folder_upload(&mut d)["dropZone"]);
+    d.folder_upload_drag(zx, zy, true);
+    let zone = folder_upload(&mut d)["dropZone"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let glyph = image_node(&nodes, "icon-upload-simple").expect("the upload glyph paints");
+    assert_eq!(glyph["width"].as_f64().unwrap(), 32.0);
+    assert_eq!(glyph["height"].as_f64().unwrap(), 32.0);
+    assert_eq!(
+        glyph["x"].as_f64().unwrap() + 16.0,
+        zone["x"].as_f64().unwrap() + zone["width"].as_f64().unwrap() / 2.0,
+        "centered in the zone"
+    );
+    assert_eq!(
+        glyph["y"].as_f64().unwrap(),
+        zone["y"].as_f64().unwrap() + 34.0,
+        "under the zone's border-2 and p-8"
+    );
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "image"
+            && n["image_id"] == "icon-folder"
+            && n["width"].as_f64() == Some(32.0)),
+        "the rest glyph yields while dragging"
+    );
+}
+
+#[test]
+fn the_uploading_button_paints_reacts_spinner_before_its_label() {
+    // React's uploading Upload: SpinnerIcon w-4 h-4, gap-2, Uploading...,
+    // inside the button's px-3.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search_folder_dialog(&mut d);
+    d.add_folder_upload_entries_native(&picked(1, &["Plans/a.pdf"]))
+        .unwrap();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        image_node(&nodes, "icon-spinner").is_none(),
+        "idle: no spinner"
+    );
+    let (ux, uy) = rect_center(&folder_upload(&mut d)["upload"]);
+    d.tap(ux, uy);
+    let upload = folder_upload(&mut d)["upload"].clone();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let glyph = image_node(&nodes, "icon-spinner").expect("the spinner paints");
+    assert_eq!(glyph["width"].as_f64().unwrap(), 16.0);
+    assert_eq!(
+        glyph["x"].as_f64().unwrap(),
+        upload["x"].as_f64().unwrap() + 12.0,
+        "after the button's px-3"
+    );
+    assert_eq!(
+        glyph["y"].as_f64().unwrap(),
+        upload["y"].as_f64().unwrap() + (upload["height"].as_f64().unwrap() - 16.0) / 2.0,
+        "centered in the button"
+    );
+}
+
 /// The folder-upload proof scenes (FOLDER_UPLOAD_PROOF_DIR): the /search
 /// band's open Add files menu, the dialog empty, with folders, mid-drag,
 /// and uploading — rendered by scene-png for the React side-by-sides.
