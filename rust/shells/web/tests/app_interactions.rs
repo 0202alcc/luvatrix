@@ -27519,3 +27519,183 @@ fn the_detail_rows_that_are_not_links_stay_inert() {
         );
     }
 }
+
+// ── Tags detail: the index-request card (React's "Index File Requests") ────
+// React's detail page lists the tag's learnFileRequests in their own card —
+// one row per request, `request.user.name || request.user.email` and
+// `new Date(request.requestedAt).toLocaleString()` — and renders the card
+// only while the list is non-empty. The rows ride the detail envelope under
+// React's own field name (`learnFileRequests: [{id, requestedAt, user:
+// {name, email}}]`); the getTag action on drive-next dev-alec QUERIES the
+// requests but does not return them yet, so an envelope without the field
+// publishes absence (null — never a guessed empty list) and paints no card.
+
+fn tag_detail_with_requests(requests: &str) -> String {
+    format!(
+        r#"{{
+        "id": "t-1", "name": "Sites", "namespace": "user",
+        "fileCount": 1, "indexed": true,
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "modifiedAt": "2026-12-02T11:00:00.000Z",
+        "files": [
+            {{"id": "f-1", "name": "alpha.pdf", "fileType": "DOCUMENT", "mimeType": "application/pdf"}}
+        ],
+        "learnFileRequests": {requests}
+    }}"#
+    )
+}
+
+const ALEC_REQUEST: &str = r#"{"id": "r-1", "requestedAt": "2026-12-01T10:05:00.000Z",
+    "user": {"name": "Alec Chen", "email": "alec@nomic.ai"}}"#;
+const OPS_REQUEST: &str = r#"{"id": "r-2", "requestedAt": "2026-12-03T15:30:09.000Z",
+    "user": {"name": null, "email": "ops@nomic.ai"}}"#;
+
+#[test]
+fn tag_detail_publishes_reacts_index_requests_when_the_envelope_carries_them() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let requests = format!(
+        r#"[{ALEC_REQUEST}, {OPS_REQUEST},
+            {{"requestedAt": "2026-12-03T15:30:09.000Z", "user": {{"name": "No id", "email": "a@b.c"}}}},
+            {{"id": "r-4", "user": {{"name": "No date", "email": "a@b.c"}}}},
+            {{"id": "r-5", "requestedAt": "2026-12-03T15:30:09.000Z", "user": {{"name": "", "email": ""}}}}]"#
+    );
+    open_tag_detail(&mut d, &tag_detail_with_requests(&requests));
+    let s = state(&mut d);
+    let published = s["tagDetail"]["indexRequests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the requests publish: {}", s["tagDetail"]));
+    assert_eq!(
+        published.len(),
+        2,
+        "a row without an id, a timestamp, or anyone to name never renders: {published:?}"
+    );
+    assert_eq!(published[0]["id"], "r-1");
+    assert_eq!(published[0]["requestedAt"], "2026-12-01T10:05:00.000Z");
+    assert_eq!(published[0]["user"]["name"], "Alec Chen");
+    assert_eq!(published[0]["user"]["email"], "alec@nomic.ai");
+    assert_eq!(published[1]["id"], "r-2");
+    assert!(
+        published[1]["user"]["name"].is_null(),
+        "a null name stays null (React falls back to the email at render)"
+    );
+    assert_eq!(published[1]["user"]["email"], "ops@nomic.ai");
+}
+
+#[test]
+fn tag_detail_without_index_requests_publishes_their_absence() {
+    // getTag's current shape: no learnFileRequests field at all.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "tag-detail", "the detail still opens");
+    assert!(
+        s["tagDetail"]["indexRequests"].is_null(),
+        "an unserved list is absence, never a guessed []: {}",
+        s["tagDetail"]
+    );
+    // An empty list is data: the tag has no requests.
+    d.apply_tag_detail_native(&tag_detail_with_requests("[]"))
+        .expect("an empty list adopts");
+    let s = state(&mut d);
+    assert_eq!(
+        s["tagDetail"]["indexRequests"],
+        json!([]),
+        "an empty list is published as data"
+    );
+}
+
+#[test]
+fn tag_detail_rejects_a_malformed_index_requests_field() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    for malformed in ["42", "{}", "null", r#""r-1""#] {
+        assert!(
+            d.apply_tag_detail_native(&tag_detail_with_requests(malformed))
+                .is_err(),
+            "learnFileRequests = {malformed} is not the page's contract"
+        );
+    }
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "tags", "a rejected detail never navigates");
+    assert!(s["tagDetail"].is_null(), "a rejected detail adopts nothing");
+}
+
+#[test]
+fn the_index_requests_card_paints_reacts_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(
+        &mut d,
+        &tag_detail_with_requests(&format!("[{ALEC_REQUEST}]")),
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The card's title paints as a section label in the compiled label's
+    // own style (the region's "Pinned"/"Past sessions" precedent).
+    let title = styled_text_nodes(&nodes, "Index File Requests");
+    assert_eq!(title.len(), 1, "React's CardTitle copy paints once: {texts:?}");
+    assert_eq!(title[0]["font_size_px"], 12.0, "the compiled label style");
+    assert_eq!(title[0]["font_weight"], 500, "the compiled label style");
+    // The row: React's `user.name || user.email`, then the request's
+    // toLocaleString() (en-US) in the stamp slot.
+    assert!(
+        texts.iter().any(|t| t == "Alec Chen"),
+        "the requester's name paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "12/1/2026, 10:05:00 AM"),
+        "the request's timestamp paints React's toLocaleString: {texts:?}"
+    );
+    let rows = tag_detail_rows(&mut d);
+    let kinds: Vec<&str> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert!(
+        kinds.ends_with(&["file", "requests-label", "request"]),
+        "the card follows the files table (React's page order): {kinds:?}"
+    );
+    let request = rows.iter().find(|r| r["kind"] == "request").unwrap();
+    assert_eq!(request["id"], "r-1");
+    // A request row is not a link (React's plain table cells).
+    tap_tag_detail_row(&mut d, "request", Some("r-1"));
+    assert_eq!(state(&mut d)["screen"], "tag-detail");
+
+    // A request with no name falls back to the email.
+    d.apply_tag_detail_native(&tag_detail_with_requests(&format!("[{OPS_REQUEST}]")))
+        .expect("the refetch adopts");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "ops@nomic.ai"),
+        "React's `name || email` fallback: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "12/3/2026, 3:30:09 PM"),
+        "the afternoon timestamp in React's 12-hour shape: {texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t == "Alec Chen"), "the refetch is the new truth");
+}
+
+#[test]
+fn the_index_requests_card_follows_reacts_length_rule() {
+    // React renders the card only while `learnFileRequests.length > 0`;
+    // an unserved list paints nothing either (absence is not a card).
+    for envelope in [tag_detail_with_requests("[]"), tag_detail_with_links()] {
+        let mut d = desktop();
+        register_test_font(&mut d);
+        open_tag_detail(&mut d, &envelope);
+        let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+        assert!(
+            !texts.iter().any(|t| t == "Index File Requests"),
+            "no requests, no card: {texts:?}"
+        );
+        assert!(
+            !tag_detail_rows(&mut d)
+                .iter()
+                .any(|r| r["kind"] == "requests-label" || r["kind"] == "request"),
+            "no card rows publish"
+        );
+    }
+}
