@@ -4609,3 +4609,38 @@ console.log(JSON.stringify(result));
     assert result["chatLongPress"] == ["row_menu"], result
     assert result["chatRightClick"] == ["row_menu"], result
     assert result["projectsLongPress"] == ["row_menu"], result
+
+_ICON_ASSET_FORM = re.compile(
+    r'<svg width="(\d+)" height="(\d+)" xmlns="http://www\.w3\.org/2000/svg" '
+    r'viewBox="0 0 256 256" fill="#[0-9a-f]{6}">(?:<path d="[^"<>]+"/>)+</svg>'
+)
+
+
+def test_every_declared_overlay_icon_ships_a_phosphor_asset():
+    """The icon lane's asset contract: every glyph id the interactions
+    layer declares (OVERLAY_IMAGE_IDS — the ids the boot pre-registers)
+    ships ``runtime_assets/icons/<id>.svg``, and every shipped asset is
+    declared. Each asset keeps the lane's capture form — React's Phosphor
+    path data (256 viewBox, plain paths) with one baked fill, square
+    raster, never font bytes — so a declared-but-missing glyph cannot
+    silently drop from the wire."""
+    src = (ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs").read_text(
+        encoding="utf-8"
+    )
+    block = re.search(r"const OVERLAY_IMAGE_IDS: &\[&str\] = &\[(.*?)\];", src, re.S)
+    assert block, "the register is declared"
+    declared = re.findall(r'"([^"]+)"', block.group(1))
+    assert len(declared) == len(set(declared)), "no id is declared twice"
+    icons_dir = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    shipped = {path.stem for path in icons_dir.glob("*.svg")}
+    missing = sorted(set(declared) - shipped)
+    assert not missing, f"declared glyphs without an asset: {missing}"
+    orphans = sorted(shipped - set(declared))
+    assert not orphans, f"shipped assets nothing declares: {orphans}"
+    malformed = []
+    for icon_id in declared:
+        text = (icons_dir / f"{icon_id}.svg").read_text(encoding="utf-8")
+        form = _ICON_ASSET_FORM.fullmatch(text)
+        if not form or form.group(1) != form.group(2):
+            malformed.append(icon_id)
+    assert not malformed, f"assets outside the lane's capture form: {malformed}"
