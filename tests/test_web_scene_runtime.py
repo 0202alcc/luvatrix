@@ -2308,6 +2308,12 @@ ADMIN_DATA_LANES = [
         "getAdminImplementationPageData",
         "apply_admin_implementation_data",
     ),
+    (
+        "analytics/outcomes",
+        "fetchAdminOutcomesData",
+        "getAdminOutcomesPageData",
+        "apply_admin_outcomes_data",
+    ),
 ]
 
 

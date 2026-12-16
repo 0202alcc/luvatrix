@@ -28791,3 +28791,186 @@ fn the_admin_implementation_page_paints_the_empty_plan_and_rejects_malformed() {
         assert!(d.apply_admin_implementation_data_native(malformed, NOW_MS).is_err(), "{malformed}");
     }
 }
+
+/// The gated Outcomes sub-row's y once the overview envelope carries the
+/// gate (the Analytics group's first sub-item slot).
+const ADMIN_ROW_OUTCOMES: f64 = 523.0;
+
+/// The /admin/analytics/outcomes page's scanned data: OutcomesPanel's
+/// `views` prop (period, overview, maturity) and the explorer's
+/// server-rendered headline tabs.
+fn admin_outcomes_envelope() -> String {
+    r#"{
+      "views": {
+        "period": {"start": "2026-09-14T00:00:00.000Z", "end": "2026-12-13T00:00:00.000Z"},
+        "overview": {
+          "topWorkflows": [
+            {"workflow": {"id": "w1", "name": "RFI Response"}, "creator": {"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co", "image": null}, "runs": 120, "people": 14},
+            {"workflow": {"id": "w2", "name": "Submittal Review"}, "creator": null, "runs": 40, "people": 6}
+          ],
+          "projects": {"current": 3, "total": 9},
+          "projectRows": {
+            "mostRuns": [
+              {"project": {"id": "p1", "name": "Bridge Project", "number": "BP-001"}, "members": 12, "activity": {"share": 0.42, "previousShare": 0.3}, "runs": 88, "runsByWeek": [2, 4, 8, 6, 10, 12, 4, 6, 8, 10, 6, 8, 4], "deliverables": 31, "mainWorkflow": {"workflow": {"id": "w1", "name": "RFI Response"}, "others": 2}, "daysSinceActive": 1}
+            ],
+            "widestUse": []
+          }
+        },
+        "maturity": {
+          "active": 20,
+          "levels": [
+            {"level": "active", "reached": 20, "arrived": 4},
+            {"level": "results", "reached": 12, "arrived": 3},
+            {"level": "reuse", "reached": 6, "arrived": 2},
+            {"level": "build", "reached": 3, "arrived": 1},
+            {"level": "spread", "reached": 1, "arrived": 0}
+          ],
+          "movedUp": 7,
+          "resultsMix": {"reviewed": 5, "both": 3, "created": 2},
+          "reusingByWeek": []
+        },
+        "explorer": {},
+        "insights": [],
+        "nextSteps": {}
+      },
+      "headlines": [
+        {"label": "Weekly users", "value": "18", "change": "20%", "up": true, "period": "vs the previous 13 weeks"},
+        {"label": "Workflow runs", "value": "412", "change": "8%", "up": false, "period": "vs the previous 13 weeks"}
+      ],
+      "chartTitle": "Weekly users, each week"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_outcomes_page_paints_the_scanned_views() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gate adopts");
+    open_admin_page(&mut d, ADMIN_ROW_OUTCOMES);
+    assert_eq!(state(&mut d)["admin"]["nav"], "analytics/outcomes");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_OUTCOMES_CARD), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_outcomes_data_native(&admin_outcomes_envelope())
+        .expect("the outcomes page adopts");
+    assert_eq!(adopted, 1, "the adopt reports the project rows");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_OUTCOMES_CARD), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Outcomes",
+        "How your organization uses Nomic, how far along the AI maturity ladder people are, and who to help next.",
+        // The panel's tabs, period, and search.
+        "Overview",
+        "Next steps",
+        "Sep 14 – Dec 13",
+        "· vs the 13 weeks before",
+        "Search",
+        // The explorer's headline tabs.
+        "Weekly users",
+        "18",
+        "20%",
+        "Workflow runs",
+        "412",
+        "8%",
+        "Weekly users, each week",
+        // The maturity ladder (highest level first).
+        "AI maturity",
+        "7 moved up in 13 weeks",
+        "Spread",
+        "Builds workflows colleagues run",
+        "5%",
+        "Build",
+        "15% or higher",
+        "Reuse",
+        "30% or higher",
+        "Gets results",
+        "60% or higher",
+        "Reviewed",
+        "Created",
+        "Both",
+        "Active",
+        "everyone active",
+        "+4 in 13 weeks",
+        "↑ 60% of active people get results",
+        "↑ 50% of those reuse a workflow",
+        "↑ 50% of those build their own",
+        "↑ 33% of those have a workflow colleagues run",
+        // Top workflows.
+        "Top workflows",
+        "People",
+        "Runs",
+        "RFI Response",
+        "120",
+        "Submittal Review",
+        "40",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the outcomes page carries '{expected}': {texts:?}"
+        );
+    }
+    let spread = texts.iter().position(|t| t == "Spread").unwrap();
+    let active = texts.iter().rposition(|t| t == "everyone active").unwrap();
+    assert!(spread < active, "the ladder climbs from the top level");
+    assert!(d.scroll_admin_native(2000.0), "the outcomes page scrolls");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Projects",
+        "3 of 9 projects ran a workflow in the last 13 weeks",
+        "Most runs",
+        "Widest use",
+        "Project",
+        "Active each week",
+        "Deliverables",
+        "Main workflow",
+        "Last active",
+        "Bridge Project",
+        "BP-001 · 12 members",
+        "42%",
+        "12 pts",
+        "88",
+        "31",
+        "+2 more",
+        "yesterday",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the projects card carries '{expected}': {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_admin_outcomes_page_paints_the_empty_copies_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gate adopts");
+    open_admin_page(&mut d, ADMIN_ROW_OUTCOMES);
+    let quiet = r#"{"views": {"period": {"start": "2026-09-14T00:00:00.000Z", "end": "2026-12-13T00:00:00.000Z"}, "overview": {"topWorkflows": [], "projects": {"current": 0, "total": 2}, "projectRows": {"mostRuns": [], "widestUse": []}}, "maturity": {"active": 0, "levels": [], "movedUp": 0, "resultsMix": {"reviewed": 0, "both": 0, "created": 0}}}}"#;
+    d.apply_admin_outcomes_data_native(quiet).expect("the quiet views adopt");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let mut texts = node_texts(&nodes);
+    if d.scroll_admin_native(2000.0) {
+        texts.extend(node_texts(&composed(&mut d, &representative_desktop_base())));
+    }
+    for expected in [
+        "Nobody was active in the last 26 weeks.",
+        "0 of 2 projects ran a workflow in the last 13 weeks",
+        "No project ran a workflow in the last 13 weeks.",
+    ] {
+        assert!(texts.iter().any(|t| t == expected), "the quiet views carry '{expected}': {texts:?}");
+    }
+    for malformed in ["{}", r#"{"views": {"period": {}}}"#, r#"{"views": []}"#] {
+        assert!(d.apply_admin_outcomes_data_native(malformed).is_err(), "{malformed}");
+    }
+}
