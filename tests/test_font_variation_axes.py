@@ -181,3 +181,58 @@ class TestStaticWeightFilesStillWin:
             assert Path(_resolve_system_font_path("StaticFamily", 600)).name == (
                 "StaticFamily-SemiBold.ttf"
             )
+
+
+class TestInstanceProbeIsBestEffort:
+    """The axis probe must never sink a font load.
+
+    A static face makes FreeType raise on `get_variation_axes` (no `fvar`
+    table), and a malformed axis table could raise on
+    `set_variation_by_axes`. Both are outside this module's control, so a
+    face that cannot be instanced keeps the loaded file exactly as before.
+    """
+
+    def test_static_face_probe_failure_keeps_the_face_loadable(self):
+        class StaticFace:
+            def get_variation_axes(self):
+                raise OSError("invalid argument")
+
+            def set_variation_by_axes(self, axes):  # pragma: no cover - unreached
+                raise AssertionError("must not instance a face that has no axes")
+
+        # Must not raise: the face still renders at its file default.
+        ff._instance_weight_axis(StaticFace(), 600)
+
+    def test_instancing_failure_keeps_the_face_loadable(self):
+        class HostileFace:
+            def get_variation_axes(self):
+                return _wght_axes(minimum=100, maximum=900)
+
+            def set_variation_by_axes(self, axes):
+                raise ValueError("bad axis table")
+
+        ff._instance_weight_axis(HostileFace(), 600)
+
+    def test_zero_weight_never_probes_the_face(self):
+        class ProbedFace:
+            probed = False
+
+            def get_variation_axes(self):
+                ProbedFace.probed = True
+                return _wght_axes()
+
+        ff._instance_weight_axis(ProbedFace(), 0)
+        assert ProbedFace.probed is False, "weight 0 means the file default, no probe"
+
+    def test_load_chain_font_with_a_static_file_is_unchanged(self):
+        # End to end through the real loader: the weight argument on a
+        # static file must produce the same metrics as no weight argument.
+        if not os.path.exists(STATIC_FONT):
+            pytest.skip("DejaVuSans missing")
+        with_weight = ff._load_chain_font(STATIC_FONT, 24.0, weight=600)
+        without_weight = ff._load_chain_font(STATIC_FONT, 24.0)
+        assert with_weight is not None and without_weight is not None
+        assert with_weight.getmetrics() == without_weight.getmetrics()
+        assert bytes(with_weight.pil.getmask("Hamburgefonstiv")) == bytes(
+            without_weight.pil.getmask("Hamburgefonstiv")
+        )
