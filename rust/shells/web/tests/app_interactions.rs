@@ -26549,7 +26549,7 @@ fn dump_codes_proof_scenes() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("the proof dir creates");
-    for page in ["explorer", "documents", "model-codes"] {
+    for page in ["explorer", "documents", "model-codes", "model-codes-fire-code"] {
         let mut d = desktop();
         match std::env::var("CODES_PROOF_FONT") {
             Ok(path) => {
@@ -26561,8 +26561,15 @@ fn dump_codes_proof_scenes() {
         }
         adopt_codes_link_data(&mut d);
         tap_menu_option(&mut d, "home-pill", "Codes");
-        if page != "explorer" {
-            tap_codes_tab(&mut d, page);
+        match page {
+            "explorer" => {}
+            "model-codes-fire-code" => {
+                tap_codes_tab(&mut d, "model-codes");
+                pick_codes_family(&mut d, "Fire Code");
+            }
+            _ => {
+                tap_codes_tab(&mut d, page);
+            }
         }
         let document = d
             .compose(mapped_desktop_base())
