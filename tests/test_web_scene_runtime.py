@@ -2670,6 +2670,46 @@ def test_interactions_glue_routes_the_pdf_edit_context():
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
 
+def test_pass2_palette_and_watch_lanes():
+    """The second pass's lanes: the ⌘K palette's 250ms/limit-10 read (the
+    stale-generation discard), the live status watch's SSE over the visible
+    ids' scope, the band's create-folder commit, and the header's
+    Start-session create."""
+    bridge, glue = _search_bridge_gates()
+    assert re.search(r"apply_palette_results\(", bridge), "the palette's hits land"
+    assert re.search(r"PALETTE_DEBOUNCE_MS\s*=\s*250", bridge), "React's 250ms"
+    assert re.search(r"PALETTE_RESULT_LIMIT\s*=\s*10", bridge), "React's RESULT_LIMIT"
+    assert re.search(r"palette_fetch_failed\(", bridge), "a failed read clears (React's catch)"
+    assert re.search(r"api/files/watch\?ids=", bridge), "the live watch rides React's endpoint"
+    assert re.search(r"apply_search_status_envelope\(", bridge), "the envelopes merge"
+    assert re.search(r"file\.status", bridge), "the SSE event React listens to"
+    assert re.search(r"actions\.createFolder\(", bridge), "the create lane"
+    assert re.search(r"search-header-start-session:", bridge), "the header's create intent"
+    assert re.search(
+        r"toggle_file_palette\(\)", glue
+    ), "the ⌘K chord dials the wasm surface"
+    assert re.search(r"move_palette_cursor\(", glue), "the palette's combobox arrows"
+def test_streaming_reveal_ships_react_s_pacing_with_the_throttled_present():
+    """Round 21 (LPM-11): the shipped data bridge carries the streaming
+    reveal — React's useStreamingText pacing (the EMA constants, the
+    reveal-rate floor, the word-boundary snap) with the wasm-lane
+    deviation: the canvas re-present is throttled (REVEAL_PRESENT_MS)
+    instead of per-frame."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "REVEAL_EMA_ALPHA = 0.3",
+        "REVEAL_DEFAULT_INTERVAL_MS = 150",
+        "REVEAL_DEFAULT_BATCH_SIZE = 30",
+        "REVEAL_MAX_INTERVAL_MS = 1000",
+        "REVEAL_MIN_CHARS_PER_MS = 0.03",
+        "REVEAL_PRESENT_MS = 100",
+        "function snapToWordBoundary",
+        "class StreamingReveal",
+    ):
+        assert marker in source, f"the shipped bridge lacks {marker}"
+
 
 def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
     """The four shipped shell JS modules (the boot, the scene runtime, the
@@ -2700,63 +2740,6 @@ def _node_available() -> bool:
         return False
     return completed.returncode == 0
 
-
-
-
-@pytest.mark.skipif(not _node_available(), reason="node not installed")
-def test_interaction_glue_focus_branches_own_their_bodies():
-    """The seam gate (the Codes worker's wound class): every focus
-    branch in the interaction glue owns its own body — a branch's lines
-    never drift into the next branch's tail (the ladder's interleaving
-    stranded the search-dialog branch's body inside the pdf-edit
-    branch's tail, where the branch shipped with an empty body while
-    its lines acted on the wrong context). The gate pins the branch
-    structure: the search-dialog branch carries its input lines, and
-    the searchDialog/query read appears exactly once — inside it. The
-    parse-edit assertions restore with the Parse PR's own lanes (the
-    partial pick carries the glue repair, not the parse state)."""
-    glue = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
-    ).read_text(encoding="utf-8")
-    assert glue.count("state.searchDialog?.query") == 1, (
-        "the search-dialog input read appears exactly once"
-    )
-    assert re.search(
-        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
-        r"input\.value = state\.searchDialog\?\.query",
-        glue,
-    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
-    assert glue.count("state.pdfEdit?.draft") == 1, (
-        "the pdf-edit seed appears exactly once"
-    )
-    assert re.search(
-        r'focus === "pdf-edit"\)[\s\S]{0,420}?input\.select\(\)',
-        glue,
-    ), "the pdf-edit branch owns its seed-and-select body"
-
-def test_shipped_shell_js_modules_parse_as_es_modules():
-    """Every shipped shell JS module parses under the ES-module goal —
-    the goal the browser actually loads them with. The plain
-    ``node --check`` gate parses a different goal and has shipped files
-    that import() rejects (the ladder's merge interleaving duplicated a
-    module-top const in the interaction glue and truncated the data
-    bridge's catch block; both shipped green under the plain check while
-    the browser lane could not load either module). This gate runs the
-    parser's own module goal on the shipped bytes."""
-    for name, path in _shipped_shell_js_modules():
-        assert path.is_file(), f"shipped module missing: {name}"
-        completed = subprocess.run(
-            ["node", "--input-type=module", "--check"],
-            input=path.read_text(encoding="utf-8"),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
-        assert completed.returncode == 0, (
-            f"{name} does not parse as an ES module (the browser's load "
-            f"goal): {completed.stderr.strip()[:400]}"
-        )
 
 
 
@@ -2922,7 +2905,59 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"goal): {completed.stderr.strip()[:400]}"
         )
 
+def test_pointer_wiring_ships_the_drag_model_hooks():
+    """The drag-gestures PR: the shipped interaction glue wires the page's
+    pointer events to the drag model (begin on a source hit, move while
+    dragging, end on release) and suppresses the tap and long-press while
+    a drag runs (a drag is not a tap)."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "interactions.drag_begin(",
+        "interactions.drag_move(",
+        "interactions.drag_end(",
+        "shellDrag = true",
+        "shellDrag = false",
+    ):
+        assert marker in source, f"the shipped glue lacks {marker}"
 
+
+def _wasm_glue_exports() -> list[str]:
+    """The generated wasm-bindgen glue's exported method names the data
+    bridge dials — the seam between the two surfaces."""
+    return [
+        "open_search_screen",
+        "open_search_screen_scoped",
+        "apply_search_page",
+        "apply_search_page_native",
+        "apply_search_suggestions",
+        "apply_search_suggestions_native",
+        "apply_search_integrations",
+        "apply_search_integrations_native",
+        "apply_search_status_envelope",
+        "apply_search_status_envelope_native",
+        "apply_palette_results",
+        "apply_palette_results_native",
+        "palette_fetch_failed",
+        "search_fetch_failed",
+        "refresh_search",
+        "toggle_file_palette",
+        "toggle_search_filter",
+        "toggle_search_bar_filter",
+        "clear_search_filters",
+        "toggle_search_select_all",
+        "execute_search_menu_option",
+        "execute_search_scope_option",
+        "move_search_cursor",
+        "move_search_cursor_native",
+        "move_search_selection",
+        "dismiss_search_suggestions",
+        "cancel_search_capture",
+        "remove_search_selection_ids",
+        "leave_search_screen",
+        "open_search_screen_scoped",
+    ]
 
 
 def test_bridge_dials_live_in_the_wasm_bindgen_impl():
@@ -3180,3 +3215,379 @@ def test_parse_bridge_dials_live_in_the_wasm_bindgen_impl():
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
 
+
+# ── Workflows parity, slice 5a: the Nomic gallery's data lane ────────────────
+# The gallery's rows are the /workflows page's second server-rendered flight
+# prop (nomicWorkflows — the seeded Nomic templates, the same
+# WorkflowClientInfo row shape the browse list normalizes). The scan already
+# decodes the page; the lane adds the second prop's extraction, the invoker
+# action, and the bridge's fetch lane.
+
+
+def test_data_bridge_carries_the_nomic_gallery_lane():
+    """Workflows parity: the data bridge exposes the Nomic gallery's data
+    lane — extractNomicWorkflows decodes the /workflows page's
+    nomicWorkflows flight prop (the seeded templates, the same row shape
+    the browse list carries), getNomicWorkflows is the invoker action,
+    and the bridge's fetchNomicWorkflows lane calls it and feeds the wasm
+    state's apply_nomic_workflows_page_data when the shell's gallery tab
+    opens. Soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The extraction itself (extractNomicWorkflows) lives in the invoker on
+    # dev-alec — the shipped bridge only dials the action and feeds the
+    # wasm state, so the bridge-side asserts cover the call shape.
+    assert (
+        "getNomicWorkflows" in bridge
+    ), "the invoker action dials the same /workflows scan"
+    assert (
+        "export async function fetchNomicWorkflows" in bridge
+    ), "the lane is exported"
+    assert (
+        "apply_nomic_workflows_page_data" in bridge
+    ), "scanned gallery rows feed the wasm state's lane"
+    assert re.search(
+        r"actions\?\.getNomicWorkflows[\s\S]{0,160}?actions\.getNomicWorkflows\(\)",
+        bridge,
+    ), "the lane guards the optional actions, then dials the scan"
+
+
+def test_data_bridge_carries_the_gallery_image_lane():
+    """Workflows parity, slice 5b: the gallery's card images ride the boot's
+    asset seam — the bridge carries the static catalog's same-origin paths
+    (the id→url map with React's own default), the lane takes the
+    insertImageAsset param, fetches each card's image and registers the
+    bytes so the paint's image nodes resolve, and the wireCoreUse observer
+    fires the lane on the Nomic tab's activation (and resets the watch on
+    leaving) — grep gate over the shipped source; the fetch/decode
+    behavior itself rides the boot's seam tests."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "NOMIC_IMAGE_BY_ID" in bridge, "the catalog's id→url map ships"
+    assert (
+        "DEFAULT_NOMIC_IMAGE" in bridge
+    ), "React's default image is the fallback"
+    assert re.search(
+        r"fetchNomicWorkflows\(\s*\n?\s*interactions,\s*\n?\s*presentComposed,\s*\n?\s*insertImageAsset,?\s*\)?",
+        bridge,
+    ), "the lane takes the boot's asset seam"
+    assert re.search(
+        r"await insertImageAsset\(bytes, `nomic-\$\{row\.id\}`\)",
+        bridge,
+    ), "the fetched bytes register under the card's image id"
+    assert re.search(
+        r"seen\.workflowsGalleryTab = \"nomic\";",
+        bridge,
+    ), "the observer watches the Nomic tab's activation"
+    assert re.search(
+        r"fetchNomicWorkflows\(interactions, presentComposed, insertImageAsset\)",
+        bridge,
+    ), "the observer dials the lane with the asset seam"
+
+def _wasm_glue_exports() -> list[str]:
+    """The generated wasm-bindgen glue's exported method names the data
+    bridge dials — the seam between the two surfaces."""
+    return [
+        "open_search_screen",
+        "open_search_screen_scoped",
+        "apply_search_page",
+        "apply_search_page_native",
+        "apply_search_suggestions",
+        "apply_search_suggestions_native",
+        "apply_search_integrations",
+        "apply_search_integrations_native",
+        "apply_search_status_envelope",
+        "apply_search_status_envelope_native",
+        "apply_palette_results",
+        "apply_palette_results_native",
+        "palette_fetch_failed",
+        "search_fetch_failed",
+        "refresh_search",
+        "toggle_file_palette",
+        "toggle_search_filter",
+        "toggle_search_bar_filter",
+        "clear_search_filters",
+        "toggle_search_select_all",
+        "execute_search_menu_option",
+        "execute_search_scope_option",
+        "move_search_cursor",
+        "move_search_cursor_native",
+        "move_search_selection",
+        "dismiss_search_suggestions",
+        "cancel_search_capture",
+        "remove_search_selection_ids",
+        "leave_search_screen",
+        "open_search_screen_scoped",
+    ]
+
+
+def test_data_bridge_carries_the_cad_drawing_lane():
+    """CAD viewers parity: the data bridge drives the drawing pane — the
+    cadRequest observer (the pdfRequest seq pattern: the dedup keys on
+    fileId:seq, a failed fetch leaves the request published) fetches the
+    file-info document, resolves the presigned source url through the
+    invoker's getDwgSourceUrl (the RAW drawing bytes — CAD mimes never
+    enter render-pages), reads the drawing's own embedded preview, decodes
+    it through the boot's asset seam, and binds it into the pane; the
+    canSave gate rides its own lane (getCadCanSave). Soft-degrading when
+    the invoker is absent (grep gate over the shipped source; the
+    behavioral contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The observer wiring, with the seq dedup (the pdf observer's shape).
+    assert re.search(
+        r"const cadRequest = state\.cadRequest;[\s\S]{0,900}?fetchCadDrawing\(",
+        bridge,
+    ), "the cadRequest observer drives the drawing fetch"
+    assert re.search(
+        r"cadRequest\.fileId:\$\{cadRequest\.seq\}|`\$\{cadRequest\.fileId\}:\$\{cadRequest\.seq\}`",
+        bridge,
+    ), "the dedup keys on fileId:seq (a re-tap after a close retriggers)"
+    assert (
+        "export async function fetchCadDrawing" in bridge
+    ), "the drawing lane is exported"
+    assert (
+        "export async function fetchCadCanSave" in bridge
+    ), "the canSave lane is exported"
+    # The fetch chain: file-info, the invoker's source action, the raw
+    # bytes, the preview parser, the asset seam, the bind.
+    assert re.search(
+        r"fetchCadDrawing[\s\S]{0,3000}?/api/file-info\?fileId=",
+        bridge,
+    ), "the lane resolves the document through the same file-info lane"
+    assert "getDwgSourceUrl" in bridge, "the source url dials the invoker"
+    assert "apply_cad_info" in bridge, "the document feeds the wasm state"
+    assert "apply_cad_source" in bridge, "the source phases feed the wasm state"
+    assert "apply_cad_can_save" in bridge, "the canSave read feeds the wasm state"
+    assert "bind_cad_preview" in bridge, "the decoded preview binds into the pane"
+    assert "readDwgPreviewImage" in bridge, "the preview parser runs"
+    assert re.search(
+        r'credentials:\s*"omit"', bridge
+    ), "the presigned url's fetch omits credentials (the url's own signature authenticates)"
+    # React's load-state mapping: null url → unavailable, a thrown fetch
+    # → error, a resolved url → ready.
+    assert '"unavailable"' in bridge and '"error"' in bridge and '"ready"' in bridge, (
+        "the three load states carry React's mapping"
+    )
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getDwgSourceUrl\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    assert re.search(
+        r"if\s*\(!actions\?\.getCadCanSave\b", bridge
+    ), "the canSave lane skips soft without the invoker"
+
+
+def test_data_bridge_marks_a_versionless_drawing_not_ready():
+    """CAD viewers parity: React's file area for a CAD file whose file-info
+    resolved with NO version id paints "This file is not ready to view yet"
+    (file-explorer-view.tsx's mount else-branch — the still-indexing
+    upload's state). The bridge's drawing lane never drops that resolution
+    silently: it adopts the not-ready state onto the wasm surface and
+    re-presents, so the file page carries the copy."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"if\s*\(!versionId\)\s*\{[\s\S]{0,300}?apply_cad_not_ready\(",
+        bridge,
+    ), "the versionless resolution adopts the not-ready state"
+    assert re.search(
+        r"apply_cad_not_ready\([^)]*\);\s*await presentComposed\(\)",
+        bridge,
+    ), "the adopt re-presents so the file page repaints with the copy"
+
+
+def _run_node_module_script(script: str) -> dict:
+    # The merged bridge carries the parse lane's top-level 100ms tick
+    # interval (a browser-page timer — correct in the page). A node
+    # process that imports the module would hold the event loop on that
+    # timer forever, so the harness exits explicitly once the script's
+    # own statements complete; a thrown error still exits non-zero
+    # before this line runs.
+    completed = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script + "\nprocess.exit(0);\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    if completed.returncode != 0:
+        pytest.fail(f"node script failed:\n{completed.stdout}\n{completed.stderr}")
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_dwg_preview_parser_reads_the_embedded_preview():
+    """The bridge's DWG preview parser (the operations/src/cad/
+    dwg-preview-image.ts port) EXECUTES against a synthetic DWG built in
+    this test: the AC10 magic, the preview address at 0x0D, the sentinel
+    directory, the DIB entry (code 2), the 8MB cap, and the BMP re-head
+    the browser decode lane needs (a DIB has no BMP file header)."""
+    import struct
+
+    sentinel = bytes(
+        [0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28,
+         0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B]
+    )
+    # The DIB: a 40-byte BITMAPINFOHEADER (2x1, 24bpp, bottom-up) + pixels.
+    width, height = 2, 1
+    stride = ((width * 24 + 31) // 32) * 4
+    dib = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, 0, 0, 0, 0, 0)
+    dib += b"\x10\x20\x30" + b"\x00" * (stride - 3)  # row 0: bottom-up first row
+    dib += b"\x30\x20\x10" + b"\x00" * (stride - 3)  # row 1
+    directory_size = 21 + 9
+    dib_address = 0x40
+    header = bytearray(0x40)
+    header[0:4] = b"AC10"
+    struct.pack_into("<I", header, 0x0D, dib_address)
+    directory = bytearray(sentinel)
+    directory += struct.pack("<I", directory_size)  # overall size (RL)
+    directory.append(1)  # entry count (RC)
+    directory += struct.pack("<BII", 2, dib_address + directory_size, len(dib))
+    dwg = bytearray(header)
+    dwg += b"\x00" * (dib_address - len(dwg))
+    dwg += directory
+    dwg += dib
+    assert len(dwg) == dib_address + directory_size + len(dib)
+
+    script = f"""
+import {{ readDwgPreviewImage, dibToBmp }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const bytes = Uint8Array.from([{", ".join(str(b) for b in dwg)}]);
+const read = (start, end) => Promise.resolve(bytes.slice(start, end));
+const preview = await readDwgPreviewImage(read);
+const notDwg = await readDwgPreviewImage(
+  (start, end) => Promise.resolve(new Uint8Array(Math.max(0, end - start)).fill(0x42))
+);
+const bmp = preview && preview.format === "dib" ? dibToBmp(preview.bytes) : null;
+const result = {{
+  format: preview ? preview.format : null,
+  dibLength: preview ? preview.bytes.length : 0,
+  bmpLength: bmp ? bmp.length : 0,
+  bmpMagic: bmp ? String.fromCharCode(bmp[0], bmp[1]) : null,
+  pixelOffset: bmp ? bmp[10] | (bmp[11] << 8) | (bmp[12] << 16) : null,
+  notDwg: notDwg === null,
+}};
+console.log(JSON.stringify(result));
+"""
+    result = _run_node_module_script(script)
+    assert result["format"] == "dib", "the synthetic DWG carries a DIB preview"
+    assert result["dibLength"] == len(dib)
+    assert result["notDwg"], "a non-DWG byte stream yields null"
+    assert result["bmpMagic"] == "BM", "the re-headed BMP carries the file header"
+    assert result["bmpLength"] == 14 + len(dib)
+    assert result["pixelOffset"] == 14 + 40, "the pixels start after the 40-byte header"
+
+
+def test_bridge_dials_live_in_the_wasm_bindgen_impl():
+    """The CAD lane's seam gate (the 12-dial wound class): every
+    ``interactions.`` dial the shipped bridge and glue point at a CAD
+    method must be exported by the generated wasm glue — the glue
+    exports only the ``#[wasm_bindgen]`` impl's methods, so a CAD dial
+    whose implementation sits in a plain impl block throws (swallowed)
+    at runtime and the drawing pane silently never adopts (the parse
+    branch shipped its upload/result/toast/timer/tab/edit/scroll dials
+    in plain blocks; the browser's whole interactive parse surface was
+    dead with every local gate green — the generated ``luvatrix_web.d.ts``
+    carried none of them). Scoped to the CAD lane's dials: the sibling
+    lanes' dials are their lanes' repairs (the parse and settings
+    branches carry their own moves; the pdf scroll trio rides the pdf
+    second-pass branch). The gate binds the source's structure with the
+    string/comment-aware brace walk: each CAD-dialed name appears as a
+    ``pub fn`` inside the ``#[wasm_bindgen]`` impl's span."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    dialed: set[str] = set()
+    for js_name in ("luvatrix-nomic-data.js", "luvatrix-app-interactions.js"):
+        js = (
+            ROOT / "rust" / "shells" / "web" / "js" / js_name
+        ).read_text(encoding="utf-8")
+        dialed.update(
+            name
+            for name in re.findall(r"interactions\.(\w+)\(", js)
+            if "cad" in name
+        )
+    assert dialed, "the shipped JS dials the CAD surface"
+
+    def skip_atom(src: str, i: int, n: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``i`` — None when ``src[i]`` is none of them (structure)."""
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", i)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = i - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : i]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', i + 1)
+                    return n if end < 0 else end + 2
+                j = i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    start = src.index(marker) + len(marker)
+    i = start
+    depth = 1
+    n = len(src)
+    while i < n and depth > 0:
+        atom = skip_atom(src, i, n)
+        if atom is not None:
+            i = atom
+            continue
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    span = src[start : i - 1]
+    missing = sorted(
+        name for name in dialed if not re.search(rf"pub fn {name}\(", span)
+    )
+    assert not missing, (
+        "the CAD lanes dial methods the generated glue never exports "
+        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+    )

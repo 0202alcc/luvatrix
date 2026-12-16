@@ -91,6 +91,25 @@ export function attachAppInteractions(env) {
     globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
   }
 
+  // Global-search second pass: the ⌘K / Ctrl+K chord (React's
+  // GlobalSearchShortcut) toggles the file palette from anywhere. A
+  // modifier chord claims itself even over a focused field (React's rule);
+  // it yields to an in-flight IME composition or a handler that already
+  // claimed the chord.
+  window.addEventListener("keydown", (event) => {
+    if (event.key?.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey)) {
+      return;
+    }
+    if (event.isComposing || event.defaultPrevented) {
+      return;
+    }
+    event.preventDefault();
+    interactions.toggle_file_palette();
+    const state = JSON.parse(interactions.ui_state_json());
+    globalThis[STATE_KEY] = state;
+    presentComposed();
+  });
+
   // Page CSS -> frame coordinates (the fitted canvas transform).
   function framePointWith(rect, clientX, clientY) {
     const state = globalThis[STATE_KEY];
@@ -98,6 +117,7 @@ export function attachAppInteractions(env) {
     const scale = rect.width / frameWidth;
     return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
   }
+
 
   // The double-tap lane (the select/open model): the second tap of a
   // double-click — the same point within React's dblclick window — dials
@@ -120,6 +140,10 @@ export function attachAppInteractions(env) {
       // row's current title as the draft.
       input.focus({ preventScroll: true });
       input.value = state.rename?.draft || "";
+    } else if (state.focus === "queue-edit") {
+      // Round 20: the queue row's inline editor takes the keyboard.
+      input.focus({ preventScroll: true });
+      input.value = state.queueEdit?.draft || "";
     } else if (state.focus === "search-dialog") {
       // Round 17: the search dialog's input takes the keyboard
       // (React's autoFocus).
@@ -140,7 +164,10 @@ export function attachAppInteractions(env) {
       input.focus({ preventScroll: true });
       input.value = state.parse?.editDraft || "";
       input.select();
-    } else if (state.searchPage?.barOpen) {
+    } else if (state.filePalette?.open) {
+      // The ⌘K palette's field takes the keyboard (React's autoFocus).
+      input.focus({ preventScroll: true });
+      input.value = state.filePalette.query || "";
       // Global-search parity: the results page's header bar binds the
       // live query (React's controlled input).
       input.focus({ preventScroll: true });
@@ -184,8 +211,7 @@ export function attachAppInteractions(env) {
     const state = JSON.parse(interactions.ui_state_json());
     globalThis[STATE_KEY] = state;
     if (outcome.executed() > 0) {
-      focusInputForState(state);
-      await presentComposed();
+      focusInputForState(state);      await presentComposed();
       } else if (state.lastAction === "pdf-download") {
         // PDF viewer second pass: the download intent carries the OPEN
         // document's version id; the browser download rides React's
@@ -236,10 +262,10 @@ export function attachAppInteractions(env) {
           canvas.requestFullscreen().catch(() => {});
         }
       } else if (env.onMiss) {
-      // A tap outside every app control: the page decides (the prototype
-      // replay lane, in the demo).
-      env.onMiss(x, y);
-    }
+        // A tap outside every app control: the page decides (the prototype
+        // replay lane, in the demo).
+        env.onMiss(x, y);
+      }
   }
 
   // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
@@ -253,6 +279,9 @@ export function attachAppInteractions(env) {
   // open pans the stack (both axes, the content following the pointer);
   // the release dispatches nothing — a drag is not a tap.
   let pdfDrag = null;
+  // Round 23: an active shell drag (the drag model's begin captured a
+  // source); the move and release route to the drag model while it runs.
+  let shellDrag = false;
   // PDF viewer second pass: the markup tools' DRAW lane — a pointer
   // that begins on a page while a markup tool is active draws that
   // tool's markup (begin/extend/end) instead of panning or tapping;
@@ -267,6 +296,16 @@ export function attachAppInteractions(env) {
       return;
     }
     press = { t: Date.now(), x: event.clientX, y: event.clientY };
+    // Round 23: the drag model's begin — a source hit starts a shell
+    // drag; the tap and long-press suppress while it runs (a drag is
+    // not a tap), and the pdf pane's pan waits for the next press.
+    const dragRect = canvas.getBoundingClientRect();
+    const dragPoint = framePointWith(dragRect, event.clientX, event.clientY);
+    if (interactions.drag_begin(dragPoint.x, dragPoint.y) === 1) {
+      shellDrag = true;
+      press = null;
+      return;
+    }
     const state = globalThis[STATE_KEY];
     if (state?.pdf?.open) {
       const rect = canvas.getBoundingClientRect();
@@ -301,6 +340,13 @@ export function attachAppInteractions(env) {
     }
   });
   canvas.addEventListener("pointermove", (event) => {
+    if (shellDrag) {
+      const dragRect = canvas.getBoundingClientRect();
+      const dragPoint = framePointWith(dragRect, event.clientX, event.clientY);
+      interactions.drag_move(dragPoint.x, dragPoint.y);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      return;
+    }
     const state = globalThis[STATE_KEY];
     if (pdfDraw) {
       // The draw's extension: the pointer's frame point feeds the
@@ -370,6 +416,20 @@ export function attachAppInteractions(env) {
     press = null;
     const drag = pdfDrag;
     pdfDrag = null;
+    // Round 23: an active shell drag's release drops (or cancels) — it
+    // never taps.
+    if (shellDrag) {
+      shellDrag = false;
+      const dragRect = canvas.getBoundingClientRect();
+      const dragPoint = framePointWith(dragRect, event.clientX, event.clientY);
+      const outcome = interactions.drag_end(dragPoint.x, dragPoint.y);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      if (outcome === 1) {
+        void presentComposed();
+      }
+      event.preventDefault();
+      return;
+    }
     if (drag?.dragged) {
       // A drag's release dispatches nothing (a drag is not a tap).
       event.preventDefault();
@@ -492,6 +552,22 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
   input.addEventListener("keydown", (event) => {
+    // Global-search second pass: the ⌘K palette's combobox rules — the
+    // arrows move the highlight, Enter opens through submit(), Escape
+    // closes the dialog.
+    const paletteState = globalThis[STATE_KEY]?.filePalette;
+    if (
+      paletteState?.open &&
+      paletteState.rows?.length > 0 &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      event.preventDefault();
+      interactions.move_palette_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      presentComposed();
+      return;
+    }
     // Drive slice 10: while a drive capture owns the input (the invite
     // combobox's keyboard nav), the arrows dial the wasm state's cursor
     // mover and never reach the text.
@@ -652,9 +728,12 @@ export function attachAppInteractions(env) {
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
+        state.focus === "search-dialog" ||
+        state.focus === "queue-edit" ||
         state.focus === "parse-edit" ||
         state.searchPage?.barOpen ||
-        state.searchPage?.rename)
+        state.searchPage?.rename ||
+        state.filePalette?.open)
     ) {
       interactions.toggle_caret();
       publish();
