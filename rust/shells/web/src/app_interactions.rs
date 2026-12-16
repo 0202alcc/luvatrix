@@ -446,7 +446,6 @@ const HOME_OPTIONS: &[&str] = &[
     "Notifications",
     "Workflows",
     "Tags",
-    "Tags",
     "Codes",
     "Developer",
     "Admin",
