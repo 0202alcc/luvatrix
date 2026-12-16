@@ -2335,6 +2335,10 @@ pub struct AppInteractions {
     /// Tags slice 3: the adopted tag detail — Some while the detail
     /// sub-screen is open (the screen opens when its data lands).
     tag_detail: Option<TagDetail>,
+    /// The detail's painted rows and their bands, captured at compose so
+    /// the taps follow the paint (reset every compose: a detail that stops
+    /// painting leaves no live targets behind).
+    tag_detail_targets: Vec<(TagDetailRow, (f64, f64, f64, f64))>,
     /// Codes parity: the shell's screen — the home-pill's Codes
     /// destination opens the codes family (the four /codes pages
     /// React serves under one layout); Home and a new session return
@@ -7588,6 +7592,30 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // The open detail's painted rows (the publish-the-rects
+            // contract): each row's kind, its entity id, and its band —
+            // the targets the detail's taps hit-test (empty while no
+            // detail paints).
+            "tagDetailRows": if self.tags_screen && self.tag_detail.is_some() {
+                self.tag_detail_targets
+                    .iter()
+                    .map(|(row, (x, y, w, h))| {
+                        let mut target = json!({
+                            "kind": row.kind(),
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        });
+                        if let Some(id) = self.tag_detail_row_id(*row) {
+                            target["id"] = Value::from(id);
+                        }
+                        target
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            },
             // Tags slice 3: the open tag-create capture (the fourth input
             // context) and its one-shot commit observable.
             "tagCreate": match &self.tag_create {
@@ -10097,6 +10125,7 @@ impl AppInteractions {
             tags_screen: false,
             selected_tag: None,
             tag_detail: None,
+            tag_detail_targets: Vec::new(),
             tag_create: None,
             tag_create_committed: None,
             codes_screen: false,
@@ -12206,6 +12235,74 @@ impl AppInteractions {
         let count = detail.files.len() as u32;
         self.tag_detail = Some(detail);
         Ok(count)
+    }
+
+    /// The open detail's rows in React's page order.
+    fn tag_detail_rows(&self) -> Vec<TagDetailRow> {
+        let Some(detail) = &self.tag_detail else {
+            return Vec::new();
+        };
+        (0..detail.files.len()).map(TagDetailRow::File).collect()
+    }
+
+    /// The entity a detail row stands for (a file's id), when it has one.
+    fn tag_detail_row_id(&self, row: TagDetailRow) -> Option<String> {
+        let detail = self.tag_detail.as_ref()?;
+        match row {
+            TagDetailRow::File(index) => detail.files.get(index).map(|file| file.id.clone()),
+        }
+    }
+
+    /// The detail's tap: the painted targets answer (a file row is React's
+    /// Link); every other tap in the region is dead — the masked sessions
+    /// rows never answer through the detail.
+    fn dispatch_tag_detail_tap(&mut self, x: f64, y: f64) {
+        let hit = self
+            .tag_detail_targets
+            .iter()
+            .find(|(_, (tx, ty, tw, th))| x >= *tx && x <= tx + tw && y >= *ty && y < ty + th)
+            .map(|(row, _)| *row);
+        if let Some(TagDetailRow::File(index)) = hit {
+            self.open_tag_file(index);
+        }
+    }
+
+    /// Follow a file row's link (React's /dev/drive/{file.id} — the
+    /// sysadmin explorer at that entry, mapped onto the drive chain the
+    /// search lanes already route into): a folder navigates the drive list
+    /// into it, any other entry opens its file page. React's explorer page
+    /// for a document mounts no viewer, so no viewer request fires. The
+    /// destinations are exclusive: the tags area leaves with the link.
+    fn open_tag_file(&mut self, index: usize) {
+        let Some(file) = self
+            .tag_detail
+            .as_ref()
+            .and_then(|detail| detail.files.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.tag_detail_targets.clear();
+        self.drive_search = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_screen = true;
+        let entry = drive_row_from_tag_file(&file);
+        if entry.kind == DriveKind::Directory {
+            self.drive_file = None;
+            self.drive_seq += 1;
+            self.drive_nav = Some(DriveNav {
+                path: None,
+                id: Some(entry.id),
+                seq: self.drive_seq,
+            });
+        } else {
+            let listed = self.drive_rows.iter().find(|row| row.id == entry.id).cloned();
+            self.drive_file = Some(listed.unwrap_or(entry));
+        }
+        self.last_action = format!("tag-file-open:{}", file.id);
     }
     /// The portable core behind `apply_drive_directory` (String errors).
     fn apply_drive_directory_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
@@ -16209,7 +16306,9 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    if self.tags_screen && self.tag_detail.is_none() {
+                    if self.tags_screen && self.tag_detail.is_some() {
+                        self.dispatch_tag_detail_tap(x, y);
+                    } else if self.tags_screen && self.tag_detail.is_none() {
                         // Tags slice 3: the tags LIST's rows select the
                         // tapped tag — the selection carries the tag's id
                         // (the detail surface's affordance). The slot
@@ -21366,7 +21465,11 @@ impl AppInteractions {
         // Tags slice 3: the DETAIL screen — the region label weaves the
         // tag's own name, and the tag's files render through the row
         // donors (name in the title slot, the file's type in the stamp
-        // slot — the fields the React detail table renders).
+        // slot — the fields the React detail table renders). Each file
+        // row is React's Link: the Folder/File glyph (h-4 w-4), gap-2,
+        // then the name. The painted rows' bands are captured for the
+        // taps (the sessions rows' painted grid).
+        self.tag_detail_targets.clear();
         if let (Some(donors), Some(detail)) = (self.session_donors.clone(), self.tag_detail.clone())
         {
             nodes.push(clone_text_node(
@@ -21377,13 +21480,6 @@ impl AppInteractions {
                 None,
                 Z_OVERLAY + 40,
             ));
-            let rows_to_paint: Vec<(usize, TagFile)> = detail
-                .files
-                .clone()
-                .into_iter()
-                .enumerate()
-                .take(donors.capacity)
-                .collect();
             let stamp_donor_text = match &donors.stamp {
                 SceneNode::Text { text, .. } => text.clone(),
                 _ => String::new(),
@@ -21393,25 +21489,59 @@ impl AppInteractions {
                 _ => 18.0,
             };
             let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
-            for (index, file) in rows_to_paint {
-                let row_y = donors.first_title_y + index as f64 * donors.pitch;
-                nodes.push(clone_text_node(
-                    &donors.title,
-                    file.name.clone(),
-                    None,
-                    Some(row_y),
-                    Some((donors.dot_center.0 - 26.0).max(40.0)),
-                    Z_OVERLAY + 41,
-                ));
-                let stamp_width = self.measure_width(&file.file_type).max(1.0);
-                nodes.push(clone_text_node(
-                    &donors.stamp,
-                    file.file_type.clone(),
-                    Some((stamp_right_x - stamp_width).max(18.0)),
-                    Some(row_y),
-                    None,
-                    Z_OVERLAY + 42,
-                ));
+            let title_x = match &donors.title {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let (control_x, control_w) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| matches!(c.kind, Kind::Rows(_)))
+                .map(|c| (c.x, c.w))
+                .unwrap_or((0.0, self.spec.sidebar_width));
+            let rows = self.tag_detail_rows();
+            for (slot, row) in rows.into_iter().enumerate().take(donors.capacity) {
+                let row_y = donors.first_title_y + slot as f64 * donors.pitch;
+                match row {
+                    TagDetailRow::File(index) => {
+                        let Some(file) = detail.files.get(index) else {
+                            continue;
+                        };
+                        let glyph = if file.file_type == "FOLDER" {
+                            "icon-folder"
+                        } else {
+                            "icon-file"
+                        };
+                        nodes.push(SceneNode::Image {
+                            image_id: glyph.to_string(),
+                            x: title_x,
+                            y: row_y + donors.dot_center.1 - 8.0,
+                            width: 16.0,
+                            height: 16.0,
+                            z_index: Z_OVERLAY + 41,
+                        });
+                        nodes.push(clone_text_node(
+                            &donors.title,
+                            file.name.clone(),
+                            Some(title_x + 24.0),
+                            Some(row_y),
+                            Some((donors.dot_center.0 - 26.0 - 24.0).max(40.0)),
+                            Z_OVERLAY + 41,
+                        ));
+                        let stamp_width = self.measure_width(&file.file_type).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            file.file_type.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                }
+                self.tag_detail_targets
+                    .push((row, (control_x, row_y, control_w, donors.pitch)));
             }
         }
 
@@ -28144,6 +28274,53 @@ struct TagDetail {
     created_at: Option<String>,
     modified_at: Option<String>,
     files: Vec<TagFile>,
+}
+
+/// One painted row of the open tag detail, in paint order — the layout
+/// the paint and the tap dispatch share so they never drift.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagDetailRow {
+    /// A files-table row: React's Link to /dev/drive/{file.id}.
+    File(usize),
+}
+
+impl TagDetailRow {
+    fn kind(self) -> &'static str {
+        match self {
+            TagDetailRow::File(_) => "file",
+        }
+    }
+}
+
+/// The DriveRow a tag's file opens as — the getTag files fields only. The
+/// capability inputs fail closed (the envelope carries none), the way the
+/// search hit's missing ownership does.
+fn drive_row_from_tag_file(file: &TagFile) -> DriveRow {
+    DriveRow {
+        id: file.id.clone(),
+        name: file.name.clone(),
+        kind: if file.file_type == "FOLDER" {
+            DriveKind::Directory
+        } else {
+            DriveKind::File
+        },
+        mime_type: Some(file.mime_type.clone()),
+        size: None,
+        updated_at: None,
+        stamp: String::new(),
+        path: None,
+        parent_id: None,
+        can_write: false,
+        can_admin: false,
+        download: None,
+        creator: None,
+        source_service: None,
+        source_url: None,
+        status: None,
+        indexing_failed: false,
+        owner_id: None,
+        session_id: None,
+    }
 }
 
 /// Parse the scanned tags-page array (a bare JSON array — the bridge
