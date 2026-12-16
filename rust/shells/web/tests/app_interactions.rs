@@ -28188,6 +28188,51 @@ fn dump_assistant_picker_proof_scenes() {
     write_scene(&mut d, "picker-tools-only");
 }
 
+// ── The Phosphor icon lane: the shell chrome's remaining stand-ins ──────────
+// The icon lane (#447) is the project-wide glyph source: React's own
+// Phosphor sources (@phosphor-icons/core 2.1.1, regular weight unless React
+// passes a weight) captured as vector assets with the ink baked per use.
+// These slices swap the chrome's documented stand-ins — label-only
+// interims, outlined circles, text glyphs — for the real glyph nodes at
+// React's geometry. Every painted icon id must be declared: the boot only
+// registers declared ids, and an undeclared one drops from the wire.
+
+fn icon_nodes<'a>(nodes: &'a [Value], id: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == id)
+        .collect()
+}
+fn icon_node_of<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == id)
+        .unwrap_or_else(|| panic!("the {id} glyph paints"))
+}
+fn text_node_of<'a>(nodes: &'a [Value], text: &str) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == text)
+        .unwrap_or_else(|| panic!("the {text:?} text paints"))
+}
+fn assert_icons_declared(d: &AppInteractions, nodes: &[Value]) {
+    let declared = d.overlay_image_ids();
+    for node in nodes.iter().filter(|n| n["type"] == "image") {
+        let id = node["image_id"].as_str().unwrap_or("");
+        if id.starts_with("icon-") {
+            assert!(
+                declared.contains(&id.to_string()),
+                "{id} paints but the boot never registers it: {declared:?}"
+            );
+        }
+    }
+}
+fn num(node: &Value, key: &str) -> f64 {
+    node[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{key} on {node}"))
+}
+
 // The search dialog (round 17's reported glyphs): React's SearchChatsDialog
 // is a cmdk palette — CommandInput's MagnifyingGlass (pl-3, size-4), the
 // leading New chat item's PlusIcon and each result's ChatTextIcon (the

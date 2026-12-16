@@ -39492,8 +39492,11 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     // color suffix names the baked ink when it is not the foreground:
     // -muted #a3a39a, -faint #c0c2c1 (the select caret's 50%-opacity
     // muted), -primary #699a89, -white, -success #48816d, -warning
-    // #a16207). The search dialog: the New chat item, the result rows,
-    // the Searching… state.
+    // #a16207). The share dialog's SelectTrigger caret (the Projects
+    // slice's id — the share glyphs ride it).
+    "icon-caret-down-faint",
+    // The search dialog: the New chat item, the result rows, the
+    // Searching… state.
     "icon-plus-muted",
     "icon-chat-text-muted",
     "icon-spinner-muted",
