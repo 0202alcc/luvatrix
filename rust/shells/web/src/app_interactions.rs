@@ -9008,6 +9008,15 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/analytics/outcomes' server-rendered
+    /// page data (getAdminOutcomesPageData() — OutcomesPanel's `views`
+    /// prop and the explorer's headline tabs). Returns the project rows; a
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_admin_outcomes_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_outcomes_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10955,6 +10964,11 @@ impl AppInteractions {
     /// Admin data lanes: the implementation page's native adopt.
     pub fn apply_admin_implementation_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_admin_implementation_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the outcomes page's native adopt.
+    pub fn apply_admin_outcomes_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_admin_outcomes_data_core(page_json)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33393,7 +33407,7 @@ impl AppInteractions {
             "usage" => self.admin_usage_page_body(),
             "forecast" => self.admin_forecast_page_body(),
             "analytics" => self.admin_analytics_page_body(),
-            "analytics/outcomes" => Self::admin_outcomes_skeleton_body(),
+            "analytics/outcomes" => self.admin_outcomes_page_body(),
             "projects" => self.admin_projects_page_body(),
             "workflows" => self.admin_workflows_page_body(),
             "parsing" => self.admin_parsing_page_body(),

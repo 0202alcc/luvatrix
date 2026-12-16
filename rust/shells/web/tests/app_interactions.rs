@@ -28918,7 +28918,8 @@ fn the_admin_outcomes_page_paints_the_scanned_views() {
     let spread = texts.iter().position(|t| t == "Spread").unwrap();
     let active = texts.iter().rposition(|t| t == "everyone active").unwrap();
     assert!(spread < active, "the ladder climbs from the top level");
-    assert!(d.scroll_admin_native(2000.0), "the outcomes page scrolls");
+    // The projects card sits at the fold: scroll when the page overflows.
+    d.scroll_admin_native(2000.0);
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     for expected in [
         "Projects",

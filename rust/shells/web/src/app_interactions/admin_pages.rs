@@ -26,6 +26,7 @@ pub(super) struct AdminPagesData {
     parsing: Option<ParsingPage>,
     forecast: Option<ForecastPage>,
     implementation: Option<ImplementationPage>,
+    outcomes: Option<OutcomesPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -5436,5 +5437,575 @@ impl AppInteractions {
         nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
         nodes.extend(body);
         bottom
+    }
+}
+
+// ── the outcomes page (outcomes-panel-server.tsx) ───────────────────────────
+
+/// The outcomes window (firm.ts): WEEKS, QUARTER_WEEKS, and the minimum
+/// team size the widest-use order reads.
+const OUTCOMES_WEEKS: i64 = 26;
+const OUTCOMES_QUARTER_WEEKS: i64 = 13;
+
+/// LEVEL_INFO: each level's name, description, and climb copy.
+fn level_info(level: &str) -> Option<(usize, &'static str, &'static str, Option<&'static str>)> {
+    Some(match level {
+        "active" => (0, "Active", "Asks questions over project files", None),
+        "results" => (1, "Gets results", "Gets markups, findings or documents out", Some("of active people get results")),
+        "reuse" => (2, "Reuse", "Runs a workflow again, not from scratch", Some("of those reuse a workflow")),
+        "build" => (3, "Build", "Writes workflows they rely on", Some("of those build their own")),
+        "spread" => (4, "Spread", "Builds workflows colleagues run", Some("of those have a workflow colleagues run")),
+        _ => return None,
+    })
+}
+
+/// formatPercent: the rounded share.
+fn format_percent(share: f64) -> String {
+    format!("{}%", (share * 100.0).round() as i64)
+}
+
+/// formatDaysAgo.
+fn format_days_ago(days: i64) -> String {
+    if days <= 0 {
+        "today".to_string()
+    } else if days == 1 {
+        "yesterday".to_string()
+    } else if days < 14 {
+        format!("{days} days ago")
+    } else if days < 60 {
+        format!("{} weeks ago", (days as f64 / 7.0).round() as i64)
+    } else {
+        format!("{} months ago", (days as f64 / 30.0).round() as i64)
+    }
+}
+
+/// Change (the points format, no period): the rounded points with the
+/// direction, None where React renders nothing.
+fn change_points(current: f64, previous: f64) -> Option<(String, bool)> {
+    if previous == 0.0 {
+        return None;
+    }
+    let change = current - previous;
+    let rounded = (change.abs() * 100.0).round() as i64;
+    if rounded == 0 {
+        return None;
+    }
+    Some((format!("{rounded} {}", if rounded == 1 { "pt" } else { "pts" }), change > 0.0))
+}
+
+#[derive(Clone, Debug)]
+struct OutcomesProjectRow {
+    name: String,
+    detail: String,
+    share: Option<(f64, f64)>,
+    runs: i64,
+    runs_by_week: Vec<f64>,
+    deliverables: i64,
+    main_workflow: Option<(String, i64)>,
+    days_since_active: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+struct OutcomesPage {
+    period: (i64, i64),
+    headlines: Vec<(String, String, Option<(String, bool)>, String)>,
+    chart_title: Option<String>,
+    active: i64,
+    /// The ladder's rungs, lowest first: (level, reached, arrived).
+    levels: Vec<(String, i64, i64)>,
+    moved_up: i64,
+    results_mix: (i64, i64, i64),
+    top_workflows: Vec<(String, Option<(Option<String>, String)>, i64, i64)>,
+    projects_current: i64,
+    projects_total: i64,
+    project_rows: Vec<OutcomesProjectRow>,
+}
+
+/// Parse the outcomes page's scan: the `views` prop with its period,
+/// overview, and maturity (required) plus the explorer's headline tabs.
+fn parse_outcomes_page(json: &str) -> Result<OutcomesPage, String> {
+    let object = parse_object(json, "outcomes")?;
+    let views = object
+        .get("views")
+        .filter(|views| views.is_object())
+        .ok_or_else(|| "outcomes page data carries no views".to_string())?;
+    let period = views.get("period").cloned().unwrap_or(Value::Null);
+    let start = str_field(&period, "start")
+        .and_then(|at| epoch_day(&at))
+        .ok_or_else(|| "the outcomes views carry no period start".to_string())?;
+    let end = str_field(&period, "end")
+        .and_then(|at| epoch_day(&at))
+        .ok_or_else(|| "the outcomes views carry no period end".to_string())?;
+    let overview = views
+        .get("overview")
+        .filter(|overview| overview.is_object())
+        .ok_or_else(|| "the outcomes views carry no overview".to_string())?;
+    let maturity = views
+        .get("maturity")
+        .filter(|maturity| maturity.is_object())
+        .ok_or_else(|| "the outcomes views carry no maturity".to_string())?;
+    let mix = maturity.get("resultsMix").cloned().unwrap_or(Value::Null);
+    let projects = overview.get("projects").cloned().unwrap_or(Value::Null);
+    let int = |value: &Value, key: &str| value.get(key).and_then(Value::as_i64).unwrap_or(0);
+    Ok(OutcomesPage {
+        period: (start, end),
+        headlines: object
+            .get("headlines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|tab| {
+                let change = str_field(tab, "change").map(|change| (change, bool_field(tab, "up")));
+                Some((str_field(tab, "label")?, str_field(tab, "value")?, change, str_field(tab, "period").unwrap_or_default()))
+            })
+            .collect(),
+        chart_title: str_field(&Value::Object(object.clone()), "chartTitle"),
+        active: int(maturity, "active"),
+        levels: maturity
+            .get("levels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some((str_field(entry, "level")?, int(entry, "reached"), int(entry, "arrived"))))
+            .filter(|(level, _, _)| level_info(level).is_some())
+            .collect(),
+        moved_up: int(maturity, "movedUp"),
+        results_mix: (int(&mix, "reviewed"), int(&mix, "created"), int(&mix, "both")),
+        top_workflows: overview
+            .get("topWorkflows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.get("workflow").and_then(|workflow| str_field(workflow, "name"))?;
+                let creator = entry
+                    .get("creator")
+                    .filter(|creator| creator.is_object())
+                    .and_then(|creator| Some((str_field(creator, "name"), str_field(creator, "email")?)));
+                Some((name, creator, int(entry, "runs"), int(entry, "people")))
+            })
+            .collect(),
+        projects_current: int(&projects, "current"),
+        projects_total: int(&projects, "total"),
+        project_rows: overview
+            .get("projectRows")
+            .and_then(|rows| rows.get("mostRuns"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let project = row.get("project")?;
+                let members = int(row, "members");
+                let detail = [
+                    str_field(project, "number"),
+                    Some(format!("{} {}", grouped(members), if members == 1 { "member" } else { "members" })),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+                Some(OutcomesProjectRow {
+                    name: str_field(project, "name")?,
+                    detail,
+                    share: row
+                        .get("activity")
+                        .filter(|activity| activity.is_object())
+                        .map(|activity| (num_field(activity, "share").unwrap_or(0.0), num_field(activity, "previousShare").unwrap_or(0.0))),
+                    runs: int(row, "runs"),
+                    runs_by_week: row
+                        .get("runsByWeek")
+                        .and_then(Value::as_array)
+                        .map(|weeks| weeks.iter().filter_map(Value::as_f64).collect())
+                        .unwrap_or_default(),
+                    deliverables: int(row, "deliverables"),
+                    main_workflow: row.get("mainWorkflow").filter(|main| main.is_object()).and_then(|main| {
+                        Some((main.get("workflow").and_then(|workflow| str_field(workflow, "name"))?, int(main, "others")))
+                    }),
+                    days_since_active: row.get("daysSinceActive").and_then(Value::as_i64),
+                })
+            })
+            .collect(),
+    })
+}
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_outcomes_data`.
+    /// Returns the project rows.
+    pub(super) fn apply_admin_outcomes_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_outcomes_page(page_json)?;
+        let count = parsed.project_rows.len() as u32;
+        self.admin_pages.outcomes = Some(parsed);
+        self.admin_pages.generation += 1;
+        Ok(count)
+    }
+
+    /// A SectionCard's header: the text-sm title + info slot, the optional
+    /// xs description. Returns the content's top.
+    fn admin_section_card_header(&mut self, nodes: &mut Vec<SceneNode>, title: &str, description: Option<&str>, x: f64, top: f64) -> f64 {
+        nodes.push(text_node_weighted(title, x + 20.0, top + 16.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+        Self::admin_icon_slot(nodes, x + 20.0 + self.measure_width_at(title, 14.0) + 12.0, top + 26.0, 5.0, z_admin(3));
+        match description {
+            Some(description) => {
+                nodes.push(text_node(description, x + 20.0, top + 38.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                top + 16.0 + 40.0 + 12.0
+            }
+            None => top + 16.0 + 20.0 + 12.0,
+        }
+    }
+
+    /// The outcomes page's body: the panel's tabs + period + search, the
+    /// explorer's headline tabs, the maturity ladder, the top workflows,
+    /// and the projects card; React's OutcomesPanelSkeleton until the scan
+    /// lands.
+    pub(super) fn admin_outcomes_page_body(&mut self) -> Vec<SceneNode> {
+        const DESCRIPTION: &str = "How your organization uses Nomic, how far along the AI maturity ladder people are, and who to help next.";
+        let Some(page) = self.admin_pages.outcomes.clone() else {
+            return Self::admin_outcomes_skeleton_body();
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_title(&mut nodes, "Outcomes", Some(DESCRIPTION), z_admin(2));
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let mut y = ADMIN_CARDS_TOP;
+        // The tabs row: Overview / Next steps, the period, Search.
+        self.admin_tabs(&mut nodes, &["Overview", "Next steps"], Some(0), x, y, z_admin(3));
+        let search_w = self.admin_button_width("Search") + 20.0;
+        let search_x = x + w - search_w;
+        self.admin_button(&mut nodes, "Search", search_x, y + 2.0, false, z_admin(3));
+        let suffix = "· vs the 13 weeks before";
+        let suffix_w = self.measure_width_at(suffix, 12.0);
+        let suffix_x = search_x - 12.0 - suffix_w;
+        nodes.push(text_node(suffix, suffix_x, y + center_text(36.0, 12.0), 12.0, Rgba(163, 163, 154, 178), z_admin(3), None));
+        let range = format!("{} – {}", month_day(page.period.0), month_day(page.period.1));
+        let range_w = self.measure_width_at(&range, 12.0);
+        nodes.push(text_node(&range, suffix_x - 4.0 - range_w, y + center_text(36.0, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+        y += 36.0 + 20.0;
+        // MetricExplorer's headline tabs (the scanned figures) and the chart
+        // title.
+        if !page.headlines.is_empty() {
+            let top = y;
+            let tab_w = w / 4.0;
+            for (index, (label, value, change, period)) in page.headlines.iter().take(4).enumerate() {
+                let tx = x + tab_w * index as f64;
+                if index == 0 {
+                    nodes.push(SceneNode::Rect {
+                        x: tx,
+                        y: top,
+                        width: tab_w,
+                        height: 96.0,
+                        color_rgba: Rgba(238, 238, 233, 77),
+                        z_index: z_admin(3),
+                    });
+                    nodes.push(SceneNode::Rect {
+                        x: tx,
+                        y: top,
+                        width: tab_w,
+                        height: 2.0,
+                        color_rgba: COLOR_PRIMARY,
+                        z_index: z_admin(4),
+                    });
+                }
+                nodes.push(text_node_weighted(label, tx + 20.0, top + 16.0, 12.0, if index == 0 { COLOR_TEXT } else { COLOR_MUTED }, z_admin(4), None, 500));
+                nodes.push(text_node_weighted(value, tx + 20.0, top + 36.0, 24.0, COLOR_TEXT, z_admin(4), None, 600));
+                if let Some((text, up)) = change {
+                    let color = if *up { ADMIN_COLOR_SUCCESS } else { COLOR_MUTED };
+                    Self::admin_icon_slot(&mut nodes, tx + 25.0, top + 79.0, 4.0, z_admin(4));
+                    nodes.push(text_node_weighted(text, tx + 34.0, top + 71.0, 12.0, color, z_admin(4), None, 500));
+                    let cw = self.measure_width_at(text, 12.0);
+                    nodes.push(text_node(period, tx + 38.0 + cw, top + 71.0, 12.0, COLOR_MUTED, z_admin(4), None));
+                }
+            }
+            nodes.push(SceneNode::Rect {
+                x,
+                y: top + 96.0,
+                width: w,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            let mut bottom = top + 96.0;
+            if let Some(title) = &page.chart_title {
+                nodes.push(text_node(title, x + 20.0, bottom + 20.0, 14.0, COLOR_MUTED, z_admin(3), None));
+                bottom += 20.0 + 20.0 + 20.0;
+            }
+            nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+            y = bottom + 24.0;
+        }
+        // The maturity ladder + the top workflows (the 2:1 grid).
+        let third = (w - 48.0) / 3.0;
+        let ladder_w = third * 2.0 + 24.0;
+        let top = y;
+        let mut ladder: Vec<SceneNode> = Vec::new();
+        let mut ly = self.admin_section_card_header(&mut ladder, "AI maturity", None, x, top);
+        let moved = format!("{} moved up in {OUTCOMES_QUARTER_WEEKS} weeks", grouped(page.moved_up));
+        let moved_w = self.measure_width_at(&moved, 12.0);
+        ladder.push(text_node(&moved, x + ladder_w - 20.0 - moved_w, top + 18.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        if page.active == 0 {
+            ladder.push(text_node(
+                &format!("Nobody was active in the last {OUTCOMES_WEEKS} weeks."),
+                x + 20.0,
+                ly,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            ly += 20.0;
+        } else {
+            let track_x = x + 20.0 + 240.0 + 16.0;
+            let right_w = 96.0;
+            let track_w = ladder_w - 40.0 - 240.0 - 32.0 - right_w - 112.0;
+            for (index, (level, reached, arrived)) in page.levels.iter().enumerate().rev() {
+                let Some((step, name, description, climb)) = level_info(level) else {
+                    continue;
+                };
+                let share = *reached as f64 / page.active as f64;
+                ladder.push(text_node(&format!("{step}"), x + 20.0, ly + 6.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                ladder.push(text_node_weighted(name, x + 34.0, ly + 4.0, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                ladder.push(text_node(description, x + 20.0, ly + 24.0, 12.0, COLOR_MUTED, z_admin(3), Some(240.0)));
+                // The bar (the results level splits by its mix).
+                ladder.push(rounded(track_x, ly + 14.0, track_w, 20.0, 3.0, Rgba(238, 238, 233, 128), Rgba::TRANSPARENT, 0.0, z_admin(3)));
+                let bar_w = (track_w * share).max(2.0);
+                let mut segments: Vec<(Option<&str>, i64, Rgba)> = Vec::new();
+                if level == "results" {
+                    let (reviewed, created, both) = page.results_mix;
+                    for (label, people, alpha) in [("Reviewed", reviewed, 255u8), ("Created", created, 178), ("Both", both, 115)] {
+                        if people > 0 {
+                            segments.push((Some(label), people, Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, alpha)));
+                        }
+                    }
+                }
+                let named: i64 = segments.iter().map(|(_, people, _)| *people).sum();
+                if *reached - named > 0 {
+                    segments.push((None, *reached - named, Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 64)));
+                }
+                let mut sx = track_x;
+                for (label, people, color) in &segments {
+                    let seg_w = bar_w * *people as f64 / (*reached).max(1) as f64;
+                    ladder.push(SceneNode::Rect {
+                        x: sx,
+                        y: ly + 14.0,
+                        width: (seg_w - 1.0).max(1.0),
+                        height: 20.0,
+                        color_rgba: *color,
+                        z_index: z_admin(4),
+                    });
+                    if label.is_some() {
+                        let count = grouped(*people);
+                        if seg_w >= self.measure_width_at(&count, 10.0) + 8.0 {
+                            ladder.push(text_node(&count, sx + 4.0, ly + 16.0, 10.0, COLOR_WHITE, z_admin(5), None));
+                        }
+                    }
+                    sx += seg_w;
+                }
+                if *arrived > 0 {
+                    ladder.push(text_node(
+                        &format!("+{} in {OUTCOMES_QUARTER_WEEKS} weeks", grouped(*arrived)),
+                        track_x + track_w + 8.0,
+                        ly + 16.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                        None,
+                    ));
+                }
+                let rx = x + ladder_w - 20.0;
+                let count = grouped(*reached);
+                let cw = self.measure_width_at(&count, 14.0);
+                ladder.push(text_node_weighted(&count, rx - cw, ly + 4.0, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+                let caption = if step == 0 {
+                    "everyone active".to_string()
+                } else if step == 4 {
+                    format_percent(share)
+                } else {
+                    format!("{} or higher", format_percent(share))
+                };
+                let capw = self.measure_width_at(&caption, 12.0);
+                ladder.push(text_node(&caption, rx - capw, ly + 24.0, 12.0, COLOR_MUTED, z_admin(3), None));
+                let mut legend_y = ly + 48.0;
+                if level == "results" && segments.iter().any(|(label, _, _)| label.is_some()) {
+                    let mut lx = x + 20.0;
+                    for (label, _, color) in segments.iter().filter(|(label, _, _)| label.is_some()) {
+                        ladder.push(rounded(lx, legend_y + 2.0, 8.0, 8.0, 2.0, *color, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+                        let label = label.unwrap_or("");
+                        ladder.push(text_node(label, lx + 12.0, legend_y - 1.0, 10.0, COLOR_MUTED, z_admin(3), None));
+                        lx += 12.0 + self.measure_width_at(label, 10.0) + 10.0;
+                    }
+                    legend_y += 14.0;
+                }
+                if let (Some(climb), Some((_, below, _))) = (climb, index.checked_sub(1).and_then(|below| page.levels.get(below))) {
+                    let ratio = if *below > 0 { *reached as f64 / *below as f64 } else { 0.0 };
+                    ladder.push(text_node(
+                        &format!("↑ {} {climb}", format_percent(ratio)),
+                        track_x,
+                        legend_y,
+                        10.0,
+                        COLOR_MUTED,
+                        z_admin(3),
+                        None,
+                    ));
+                    legend_y += 16.0;
+                }
+                ly = legend_y + 4.0;
+            }
+        }
+        let mut workflows: Vec<SceneNode> = Vec::new();
+        let wx = x + ladder_w + 24.0;
+        let mut wy = self.admin_section_card_header(&mut workflows, "Top workflows", None, wx, top);
+        let max_runs = page.top_workflows.iter().map(|(_, _, runs, _)| *runs).max().unwrap_or(1).max(1);
+        let right = wx + third - 20.0;
+        let runs_w = self.measure_width_at("Runs", 10.0);
+        workflows.push(text_node("Runs", right - 10.0 - runs_w, wy, 10.0, COLOR_MUTED, z_admin(3), None));
+        workflows.push(text_node("People", right - 48.0 - 12.0 - self.measure_width_at("People", 10.0), wy, 10.0, COLOR_MUTED, z_admin(3), None));
+        wy += 20.0;
+        for (name, creator, runs, people) in &page.top_workflows {
+            let row_w = third - 40.0;
+            workflows.push(rounded(wx + 20.0, wy, row_w * *runs as f64 / max_runs as f64, 32.0, 6.0, Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 26), Rgba::TRANSPARENT, 0.0, z_admin(3)));
+            match creator {
+                Some((creator_name, email)) => Self::admin_avatar(&mut workflows, wx + 40.0, wy + 16.0, 10.0, creator_name.as_deref(), email, z_admin(4)),
+                None => {
+                    workflows.push(SceneNode::Circle {
+                        cx: wx + 40.0,
+                        cy: wy + 16.0,
+                        radius: 10.0,
+                        fill_rgba: COLOR_TRACK,
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: z_admin(4),
+                    });
+                    Self::admin_icon_slot(&mut workflows, wx + 40.0, wy + 16.0, 4.0, z_admin(5));
+                }
+            }
+            workflows.push(text_node(name, wx + 62.0, wy + center_text(32.0, 14.0), 14.0, COLOR_TEXT, z_admin(4), Some(row_w - 140.0)));
+            let runs_text = grouped(*runs);
+            let rw = self.measure_width_at(&runs_text, 14.0);
+            workflows.push(text_node_weighted(&runs_text, right - 10.0 - rw, wy + center_text(32.0, 14.0), 14.0, COLOR_TEXT, z_admin(4), None, 500));
+            let people_text = grouped(*people);
+            let pw = self.measure_width_at(&people_text, 12.0);
+            workflows.push(text_node(&people_text, right - 48.0 - 12.0 - pw, wy + center_text(32.0, 12.0), 12.0, COLOR_MUTED, z_admin(4), None));
+            wy += 36.0;
+        }
+        let grid_bottom = (ly + 20.0).max(wy + 20.0);
+        nodes.push(rounded(x, top, ladder_w, grid_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.push(rounded(wx, top, third, grid_bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(ladder);
+        nodes.extend(workflows);
+        y = grid_bottom + 24.0;
+        // The projects card (Most runs order).
+        let top = y;
+        let mut body: Vec<SceneNode> = Vec::new();
+        let description = format!(
+            "{} of {} projects ran a workflow in the last {OUTCOMES_QUARTER_WEEKS} weeks",
+            grouped(page.projects_current),
+            grouped(page.projects_total)
+        );
+        let mut py = self.admin_section_card_header(&mut body, "Projects", Some(&description), x, top);
+        let options = ["Most runs", "Widest use"];
+        let seg_w = options.iter().map(|o| self.measure_width_at(o, 12.0) + 20.0).sum::<f64>() + 4.0;
+        let seg_x = x + w - 20.0 - seg_w;
+        body.push(rounded(seg_x, top + 14.0, seg_w, 28.0, 8.0, COLOR_TRACK, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+        let mut ox = seg_x + 2.0;
+        for (index, option) in options.iter().enumerate() {
+            let ow = self.measure_width_at(option, 12.0) + 20.0;
+            if index == 0 {
+                body.push(rounded(ox, top + 16.0, ow, 24.0, 6.0, COLOR_WHITE, Rgba::TRANSPARENT, 0.0, z_admin(4)));
+            }
+            body.push(text_node_weighted(option, ox + 10.0, top + 16.0 + center_text(24.0, 12.0), 12.0, if index == 0 { COLOR_TEXT } else { COLOR_MUTED }, z_admin(5), None, 500));
+            ox += ow;
+        }
+        if page.project_rows.is_empty() {
+            body.push(text_node(
+                &format!("No project ran a workflow in the last {OUTCOMES_QUARTER_WEEKS} weeks."),
+                x + 20.0,
+                py,
+                14.0,
+                COLOR_MUTED,
+                z_admin(3),
+                None,
+            ));
+            py += 20.0;
+        } else {
+            let columns = admin_columns(
+                x + 20.0,
+                w - 40.0,
+                &[
+                    ("Project", None, false),
+                    ("Active each week", Some(192.0), false),
+                    ("Runs", Some(128.0), false),
+                    ("Deliverables", Some(112.0), true),
+                    ("Main workflow", None, false),
+                    ("Last active", Some(112.0), true),
+                ],
+            );
+            for column in &columns {
+                if column.right {
+                    let lw = self.measure_width_at(&column.label, 12.0);
+                    body.push(text_node(&column.label, column.x + column.w - 8.0 - lw, py, 12.0, COLOR_MUTED, z_admin(3), None));
+                } else {
+                    body.push(text_node(&column.label, column.x + 8.0, py, 12.0, COLOR_MUTED, z_admin(3), None));
+                }
+            }
+            py += 26.0;
+            Self::admin_row_rule(&mut body, &columns, py, z_admin(3));
+            const ROW_H: f64 = 48.0;
+            for row in &page.project_rows {
+                if self.admin_row_visible(py, ROW_H) {
+                    let c = &columns;
+                    body.push(text_node_weighted(&row.name, c[0].x + 8.0, py + 6.0, 14.0, COLOR_TEXT, z_admin(3), Some(c[0].w - 16.0), 500));
+                    body.push(text_node(&row.detail, c[0].x + 8.0, py + 26.0, 12.0, COLOR_MUTED, z_admin(3), Some(c[0].w - 16.0)));
+                    match row.share {
+                        Some((share, previous)) => {
+                            Self::admin_progress(&mut body, c[1].x + 8.0, py + 22.0, 72.0, 4.0, share * 100.0, z_admin(3));
+                            let pct = format_percent(share);
+                            body.push(text_node_weighted(&pct, c[1].x + 88.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3), None, 500));
+                            if let Some((text, up)) = change_points(share, previous) {
+                                body.push(text_node_weighted(&text, c[1].x + 128.0, py + center_text(ROW_H, 12.0), 12.0, if up { ADMIN_COLOR_SUCCESS } else { COLOR_MUTED }, z_admin(3), None, 500));
+                            }
+                        }
+                        None => body.push(text_node("No members", c[1].x + 8.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None)),
+                    }
+                    let runs = grouped(row.runs);
+                    body.push(text_node_weighted(&runs, c[2].x + 8.0, py + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3), None, 500));
+                    // The sparkline as weekly ticks (the bar interim).
+                    let spark_x = c[2].x + 52.0;
+                    let peak = row.runs_by_week.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
+                    for (week, value) in row.runs_by_week.iter().enumerate() {
+                        let h = (16.0 * value / peak).max(1.0);
+                        body.push(SceneNode::Rect {
+                            x: spark_x + week as f64 * 4.0,
+                            y: py + 32.0 - h,
+                            width: 3.0,
+                            height: h,
+                            color_rgba: Rgba(COLOR_PRIMARY.0, COLOR_PRIMARY.1, COLOR_PRIMARY.2, 153),
+                            z_index: z_admin(3),
+                        });
+                    }
+                    self.admin_cell(&mut body, &c[3], &grouped(row.deliverables), py + center_text(ROW_H, 14.0), 14.0, COLOR_TEXT, z_admin(3));
+                    match &row.main_workflow {
+                        Some((name, others)) => {
+                            body.push(text_node(name, c[4].x + 8.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3), None));
+                            if *others > 0 {
+                                let nw = self.measure_width_at(name, 12.0);
+                                body.push(text_node(&format!("+{} more", grouped(*others)), c[4].x + 8.0 + nw + 4.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                            }
+                        }
+                        None => body.push(text_node("No runs", c[4].x + 8.0, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None)),
+                    }
+                    let last = match row.days_since_active {
+                        Some(days) => format_days_ago(days),
+                        None => format!("Over {OUTCOMES_WEEKS} weeks ago"),
+                    };
+                    self.admin_cell(&mut body, &c[5], &last, py + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3));
+                    Self::admin_row_rule(&mut body, &columns, py + ROW_H, z_admin(3));
+                }
+                py += ROW_H;
+            }
+        }
+        let bottom = py + 20.0;
+        nodes.push(rounded(x, top, w, bottom - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        self.admin_pages.content_bottom = bottom;
+        nodes
     }
 }
