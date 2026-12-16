@@ -8959,6 +8959,16 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin data lanes: adopt /admin/analytics' server-rendered page data
+    /// (getAdminAnalyticsPageData() — AnalyticsPageClient's props and the
+    /// UsageLeaderboard's users). The heatmap's year rides `now_ms`.
+    /// Returns the active-users days with activity; a malformed envelope
+    /// adopts nothing and errors.
+    pub fn apply_admin_analytics_data(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_admin_analytics_data_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Adopt the /dev tools landing's scanned state from the bridge's
     /// `getDevPageData()` output (the page's own server-rendered render).
     /// Returns 1 when the landing adopts. The scan fails closed: a field
@@ -10881,6 +10891,11 @@ impl AppInteractions {
     /// Admin data lanes: the projects page's native adopt.
     pub fn apply_admin_projects_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_admin_projects_data_core(page_json, now_ms)
+    }
+
+    /// Admin data lanes: the analytics page's native adopt.
+    pub fn apply_admin_analytics_data_native(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        self.apply_admin_analytics_data_core(page_json, now_ms)
     }
 
     /// The dev-landing parse with plain error text, for the native
@@ -33324,7 +33339,7 @@ impl AppInteractions {
                 ),
                 Self::admin_usage_skeleton_body(),
             ),
-            "analytics" => Self::admin_analytics_skeleton_body(),
+            "analytics" => self.admin_analytics_page_body(),
             "analytics/outcomes" => Self::admin_outcomes_skeleton_body(),
             "projects" => self.admin_projects_page_body(),
             "workflows" => self.admin_workflows_page_body(),

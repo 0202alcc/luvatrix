@@ -5145,6 +5145,16 @@ export async function fetchAdminProjectsData(interactions, presentComposed) {
   );
 }
 
+export async function fetchAdminAnalyticsData(interactions, presentComposed) {
+  await adminPageLane(
+    "analytics",
+    "getAdminAnalyticsPageData",
+    (json) => interactions.apply_admin_analytics_data(json, Date.now()),
+    interactions,
+    presentComposed,
+  );
+}
+
 /// The admin nav slug → the page's lane (the pages whose data is served
 /// by an existing invoker, or that carry no server data, have none).
 const ADMIN_PAGE_LANES = {
@@ -5153,6 +5163,7 @@ const ADMIN_PAGE_LANES = {
   budgets: fetchAdminBudgetsData,
   workflows: fetchAdminWorkflowsData,
   projects: fetchAdminProjectsData,
+  analytics: fetchAdminAnalyticsData,
 };
 
 // ── Workflows parity: the workflows lanes ──────────────────────────────

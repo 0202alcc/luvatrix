@@ -21,6 +21,7 @@ pub(super) struct AdminPagesData {
     budgets: Option<BudgetsPage>,
     workflows: Option<WorkflowsPage>,
     projects: Option<ProjectsPage>,
+    analytics: Option<AnalyticsPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -29,6 +30,11 @@ pub(super) struct AdminPagesData {
     /// wheel's clamp).
     scroll: f64,
     content_bottom: f64,
+    /// Bumped on every adopt and remount; the paint records the
+    /// generation its bottom measured, so the wheel re-measures a page
+    /// whose data changed since (the clamp never reads a stale bottom).
+    generation: u64,
+    painted_generation: u64,
 }
 
 impl AdminPagesData {
@@ -37,12 +43,14 @@ impl AdminPagesData {
     pub(super) fn reset_page_state(&mut self) {
         self.requests_history = false;
         self.scroll = 0.0;
+        self.generation += 1;
     }
 
     /// The paint's per-frame reset: only a scanned body records its
     /// bottom (skeleton and fixed pages never scroll).
     pub(super) fn begin_frame(&mut self) {
         self.content_bottom = 0.0;
+        self.painted_generation = self.generation;
     }
 }
 
@@ -222,6 +230,48 @@ fn formatted_date_default(iso: &str) -> String {
             format!("{} {d}, {hour:02}:{mm:02} {meridiem}", MONTHS_SHORT[(m - 1) as usize])
         }
         None => "Never".to_string(),
+    }
+}
+
+/// Days since the epoch of a civil UTC date.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The epoch day of an ISO date or date-time ("2026-12-10" or a full
+/// stamp — the UTC day it falls on).
+fn epoch_day(text: &str) -> Option<i64> {
+    if text.len() == 10 {
+        let mut parts = text.split('-');
+        let y = parts.next()?.parse().ok()?;
+        let m = parts.next()?.parse().ok()?;
+        let d = parts.next()?.parse().ok()?;
+        return Some(days_from_civil(y, m, d));
+    }
+    iso8601_to_epoch_ms(text).map(|ms| (ms / 86_400_000.0).floor() as i64)
+}
+
+/// "Nov 14" (the chart ticks' and FormattedDateRange's same-year form).
+fn month_day(day: i64) -> String {
+    let (_, m, d, ..) = utc_civil(day as f64 * 86_400_000.0);
+    format!("{} {d}", MONTHS_SHORT[(m - 1) as usize])
+}
+
+/// FormattedDateRange: "Nov 14 – Dec 14" in one year, else both ends
+/// carry their years.
+fn formatted_date_range(from_day: i64, to_day: i64) -> String {
+    let (fy, ..) = utc_civil(from_day as f64 * 86_400_000.0);
+    let (ty, ..) = utc_civil(to_day as f64 * 86_400_000.0);
+    if fy == ty {
+        format!("{} – {}", month_day(from_day), month_day(to_day))
+    } else {
+        format!("{}, {fy} – {}, {ty}", month_day(from_day), month_day(to_day))
     }
 }
 
@@ -571,6 +621,10 @@ impl AppInteractions {
     pub(super) fn scroll_admin_core(&mut self, dy: f64) -> bool {
         if !self.admin_screen {
             return false;
+        }
+        if self.admin_pages.painted_generation != self.admin_pages.generation {
+            // The page changed since its last paint: measure it afresh.
+            let _ = self.admin_overlay_nodes();
         }
         let max = self.admin_scroll_max();
         let next = (self.admin_pages.scroll + dy).clamp(0.0, max);
@@ -1051,6 +1105,7 @@ impl AppInteractions {
             MembersList::Invites(rows) => rows.len(),
         } as u32;
         self.admin_pages.members = Some(parsed);
+        self.admin_pages.generation += 1;
         Ok(count)
     }
 
@@ -1634,6 +1689,7 @@ impl AppInteractions {
         let parsed = parse_requests_page(page_json)?;
         let count = parsed.requests.len() as u32;
         self.admin_pages.action_requests = Some(parsed);
+        self.admin_pages.generation += 1;
         Ok(count)
     }
 
@@ -1987,6 +2043,7 @@ impl AppInteractions {
         let parsed = parse_budgets_page(page_json)?;
         let count = parsed.rows.len() as u32;
         self.admin_pages.budgets = Some(parsed);
+        self.admin_pages.generation += 1;
         Ok(count)
     }
 
@@ -2378,6 +2435,7 @@ impl AppInteractions {
         let parsed = parse_workflows_admin_page(page_json, now_ms)?;
         let count = parsed.rows.len() as u32;
         self.admin_pages.workflows = Some(parsed);
+        self.admin_pages.generation += 1;
         Ok(count)
     }
 
@@ -2701,6 +2759,7 @@ impl AppInteractions {
         let parsed = parse_projects_page(page_json, now_ms)?;
         let count = parsed.rows.len() as u32;
         self.admin_pages.projects = Some(parsed);
+        self.admin_pages.generation += 1;
         Ok(count)
     }
 
@@ -2799,5 +2858,583 @@ impl AppInteractions {
         nodes.extend(body);
         self.admin_pages.content_bottom = y;
         nodes
+    }
+}
+
+// ── the analytics page (analytics-page-server.tsx + the leaderboard) ────────
+
+const MONTHS_LONG: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+    "November", "December",
+];
+
+#[derive(Clone, Debug)]
+struct LeaderboardUser {
+    email: String,
+    name: Option<String>,
+    session_count: i64,
+    message_count: i64,
+    file_count: i64,
+    favorite_model: Option<String>,
+}
+
+/// The ActivityHeatmapChart's computed year: the 53-week grid's cells
+/// (week, weekday, total), the month labels, the in-grid total, and the
+/// stats row.
+#[derive(Clone, Debug, Default)]
+struct HeatmapYear {
+    cells: Vec<(usize, usize, f64)>,
+    weeks: usize,
+    month_labels: Vec<(String, usize)>,
+    total: f64,
+    max: f64,
+    most_active_month: Option<String>,
+    most_active_day: Option<i64>,
+    longest_streak: i64,
+    current_streak: i64,
+}
+
+#[derive(Clone, Debug)]
+struct AnalyticsPage {
+    from_day: i64,
+    to_day: i64,
+    quick_select: Option<String>,
+    user_filtered: bool,
+    /// The ActiveUsersChart's filled series (every day in range, weekends
+    /// per the filter; missing days count zero).
+    series: Vec<(i64, f64)>,
+    totals: (f64, f64, f64, f64),
+    heatmap: HeatmapYear,
+    leaderboard: Option<Vec<LeaderboardUser>>,
+}
+
+/// The heatmap's year: today back 364 days, widened to the week's Sunday
+/// (React's startOfWeek), one column per week; stats over the grid days.
+fn heatmap_year(data: &[(i64, f64)], today: i64) -> HeatmapYear {
+    let start = today - 364;
+    let weekday = |day: i64| (day + 4).rem_euclid(7) as usize;
+    let first = start - weekday(start) as i64;
+    let mut year = HeatmapYear::default();
+    let mut week = 0usize;
+    let mut last_month = 0i64;
+    let mut month_totals: Vec<(i64, f64)> = Vec::new();
+    let mut streak = 0i64;
+    let mut most_day: (Option<i64>, f64) = (None, 0.0);
+    for day in first..=today {
+        let total = data.iter().filter(|(d, _)| *d == day).map(|(_, t)| *t).sum::<f64>();
+        let (_, month, ..) = utc_civil(day as f64 * 86_400_000.0);
+        if month != last_month {
+            year.month_labels.push((MONTHS_SHORT[(month - 1) as usize].to_string(), week));
+            last_month = month;
+        }
+        let dow = weekday(day);
+        year.cells.push((week, dow, total));
+        year.total += total;
+        year.max = year.max.max(total);
+        match month_totals.iter_mut().find(|(m, _)| *m == month) {
+            Some((_, sum)) => *sum += total,
+            None => month_totals.push((month, total)),
+        }
+        if total > most_day.1 {
+            most_day = (Some(day), total);
+        }
+        if total > 0.0 {
+            streak += 1;
+            year.longest_streak = year.longest_streak.max(streak);
+        } else {
+            streak = 0;
+        }
+        if dow == 6 {
+            week += 1;
+        }
+    }
+    year.weeks = if weekday(today) == 6 { week } else { week + 1 };
+    year.current_streak = streak;
+    year.most_active_day = most_day.0;
+    let mut best: (Option<i64>, f64) = (None, 0.0);
+    for (month, sum) in &month_totals {
+        if *sum > best.1 {
+            best = (Some(*month), *sum);
+        }
+    }
+    year.most_active_month = best.0.map(|month| MONTHS_LONG[(month - 1) as usize].to_string());
+    year
+}
+
+/// Parse the analytics page's scan: the date range and the active-users
+/// series + totals are required; the heatmap days and the leaderboard
+/// (its own boundary) are optional.
+fn parse_analytics_page(json: &str, now_ms: f64) -> Result<AnalyticsPage, String> {
+    let object = parse_object(json, "analytics")?;
+    let range = object
+        .get("dateRange")
+        .filter(|range| range.is_object())
+        .ok_or_else(|| "analytics page data carries no dateRange".to_string())?;
+    let from_day = str_field(range, "from")
+        .and_then(|from| epoch_day(&from))
+        .ok_or_else(|| "the analytics dateRange carries no from".to_string())?;
+    let to_day = str_field(range, "to")
+        .and_then(|to| epoch_day(&to))
+        .ok_or_else(|| "the analytics dateRange carries no to".to_string())?;
+    let points = object
+        .get("activeUsersData")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "analytics page data carries no activeUsersData".to_string())?;
+    let totals = object
+        .get("activeUserTotals")
+        .filter(|totals| totals.is_object())
+        .ok_or_else(|| "analytics page data carries no activeUserTotals".to_string())?;
+    let include_weekends = object
+        .get("includeWeekends")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let counts: Vec<(i64, f64)> = points
+        .iter()
+        .filter(|point| {
+            point.get("category").and_then(Value::as_str).unwrap_or("all") == "all"
+        })
+        .filter_map(|point| Some((epoch_day(&str_field(point, "date")?)?, num_field(point, "count")?)))
+        .collect();
+    let series: Vec<(i64, f64)> = (from_day..=to_day)
+        .filter(|day| {
+            let dow = (day + 4).rem_euclid(7);
+            include_weekends || (dow != 0 && dow != 6)
+        })
+        .map(|day| {
+            let count = counts.iter().rev().find(|(d, _)| *d == day).map(|(_, c)| *c).unwrap_or(0.0);
+            (day, count)
+        })
+        .collect();
+    let heat: Vec<(i64, f64)> = object
+        .get("activityHeatmapData")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|point| {
+            let day = epoch_day(&str_field(point, "date")?)?;
+            let total = num_field(point, "sessions").unwrap_or(0.0) + num_field(point, "workflows").unwrap_or(0.0);
+            Some((day, total))
+        })
+        .collect();
+    let today = (now_ms / 86_400_000.0).floor() as i64;
+    let leaderboard = object.get("leaderboard").and_then(Value::as_array).map(|users| {
+        users
+            .iter()
+            .filter_map(|user| {
+                Some(LeaderboardUser {
+                    email: str_field(user, "email")?,
+                    name: str_field(user, "name").filter(|name| !name.is_empty()),
+                    session_count: user.get("sessionCount").and_then(Value::as_i64).unwrap_or(0),
+                    message_count: user.get("messageCount").and_then(Value::as_i64).unwrap_or(0),
+                    file_count: user.get("fileCount").and_then(Value::as_i64).unwrap_or(0),
+                    favorite_model: str_field(user, "favoriteModel").filter(|model| !model.is_empty()),
+                })
+            })
+            .collect()
+    });
+    Ok(AnalyticsPage {
+        from_day,
+        to_day,
+        quick_select: object.get("quickSelect").and_then(Value::as_str).map(str::to_string),
+        user_filtered: object.get("selectedUserId").and_then(Value::as_str).is_some(),
+        totals: (
+            num_field(totals, "period").unwrap_or(0.0),
+            num_field(totals, "last24h").unwrap_or(0.0),
+            num_field(totals, "last7d").unwrap_or(0.0),
+            num_field(totals, "last30d").unwrap_or(0.0),
+        ),
+        series,
+        heatmap: heatmap_year(&heat, today),
+        leaderboard,
+    })
+}
+
+/// HEATMAP_COLORS over the white card (the rgba fills' own alphas).
+fn heatmap_color(total: f64, max: f64) -> Rgba {
+    if total <= 0.0 {
+        return Rgba(128, 128, 128, 38);
+    }
+    let ratio = total / max.max(1.0);
+    let alpha = if ratio < 0.25 {
+        102
+    } else if ratio < 0.5 {
+        153
+    } else if ratio < 0.75 {
+        204
+    } else {
+        255
+    };
+    Rgba(52, 120, 90, alpha)
+}
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_analytics_data`
+    /// (the heatmap's year rides `now_ms`, React's `new Date()`). Returns
+    /// the active-users point count.
+    pub(super) fn apply_admin_analytics_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_analytics_page(page_json, now_ms)?;
+        let count = parsed
+            .series
+            .iter()
+            .filter(|(_, count)| *count > 0.0)
+            .count() as u32;
+        self.admin_pages.analytics = Some(parsed);
+        self.admin_pages.generation += 1;
+        Ok(count)
+    }
+
+    /// An outline icon button (React's size="icon", the icon slot inside).
+    fn admin_icon_button(nodes: &mut Vec<SceneNode>, x: f64, y: f64, active: bool) {
+        nodes.push(rounded(
+            x,
+            y,
+            36.0,
+            36.0,
+            6.0,
+            if active { COLOR_TRACK } else { COLOR_WHITE },
+            COLOR_BORDER,
+            1.0,
+            z_admin(3),
+        ));
+        Self::admin_icon_slot(nodes, x + 18.0, y + 18.0, 6.0, z_admin(4));
+    }
+
+    /// The analytics page's body: the filter bar, the active users card,
+    /// the heatmap card, and the leaderboard (or its skeleton while that
+    /// boundary streams); React's skeletons until the scan lands.
+    pub(super) fn admin_analytics_page_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.analytics.clone() else {
+            return Self::admin_analytics_skeleton_body();
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_header(&mut nodes, "Analytics", z_admin(2));
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let mut y = ADMIN_CARDS_TOP;
+        // AnalyticsFilterBar: the range button, the quick-select, and the
+        // user/settings icon buttons at the right.
+        let range = formatted_date_range(page.from_day, page.to_day);
+        let range_w = self.measure_width_at(&range, 13.0) + 44.0;
+        nodes.push(rounded(x, y, range_w, 32.0, 6.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(3)));
+        nodes.push(text_node(&range, x + 12.0, y + center_text(32.0, 13.0), 13.0, COLOR_TEXT, z_admin(4), None));
+        nodes.push(text_node("v", x + range_w - 20.0, y + 9.0, 10.0, COLOR_MUTED, z_admin(4), None));
+        let active = ["1d", "7d", "30d"]
+            .iter()
+            .position(|option| page.quick_select.as_deref() == Some(*option));
+        self.admin_quick_select(&mut nodes, &["1d", "7d", "30d"], active, x + range_w + 12.0, y - 2.0);
+        Self::admin_icon_button(&mut nodes, x + w - 84.0, y - 2.0, page.user_filtered);
+        Self::admin_icon_button(&mut nodes, x + w - 36.0, y - 2.0, false);
+        y += 32.0 + 24.0;
+        y = self.admin_active_users_card(&mut nodes, &page, y) + 24.0;
+        y = self.admin_heatmap_card(&mut nodes, &page.heatmap, y) + 24.0;
+        y = match &page.leaderboard {
+            Some(users) => self.admin_leaderboard_card(&mut nodes, users, y),
+            None => Self::admin_leaderboard_skeleton(&mut nodes, y),
+        };
+        self.admin_pages.content_bottom = y;
+        nodes
+    }
+
+    /// ActiveUsersChart: the title + the period total, the plot (the
+    /// point-marker interim for Observable Plot's line — scene v0 has no
+    /// path nodes), and the window totals + export zones. Returns the
+    /// card's bottom.
+    fn admin_active_users_card(&mut self, nodes: &mut Vec<SceneNode>, page: &AnalyticsPage, top: f64) -> f64 {
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let ix = x + 20.0;
+        let iw = w - 40.0;
+        let card_h = 505.0;
+        Self::admin_body_card(nodes, x, top, w, card_h, z_admin(2));
+        nodes.push(text_node_weighted("Active users", ix, top + 20.0, 18.0, COLOR_TEXT, z_admin(3), None, 500));
+        Self::admin_icon_slot(nodes, ix + self.measure_width_at("Active users", 18.0) + 16.0, top + 33.0, 6.0, z_admin(3));
+        nodes.push(text_node_weighted(&grouped(page.totals.0 as i64), ix, top + 52.0, 24.0, COLOR_TEXT, z_admin(3), None, 600));
+        let (px, py, pw, ph) = (ix, top + 104.0, iw, 288.0);
+        if page.series.is_empty() {
+            Self::admin_centered_paragraph(nodes, "No activity data for this period", px, py + ph / 2.0 - 10.0, pw, 14.0, COLOR_MUTED, 400);
+            return top + card_h;
+        }
+        let max_count = page.series.iter().map(|(_, c)| *c).fold(0.0_f64, f64::max);
+        let y_max = (max_count * 1.15).ceil().max(1.0);
+        let plot_top = py + ADMIN_CHART_MARGIN_TOP;
+        let plot_h = ph - ADMIN_CHART_MARGIN_TOP - ADMIN_CHART_MARGIN_BOTTOM;
+        let plot_left = px + ADMIN_CHART_MARGIN_LEFT;
+        let span = pw - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT;
+        let ticks = y_max.min(4.0) as u32;
+        for tick in 0..=ticks {
+            let value = if ticks == 0 { 0.0 } else { y_max * tick as f64 / ticks as f64 };
+            let ty = plot_top + plot_h * (1.0 - value / y_max);
+            nodes.push(SceneNode::Rect {
+                x: plot_left,
+                y: ty,
+                width: span,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z_admin(3),
+            });
+            nodes.push(text_node(&format!("{}", value.round() as i64), px + 4.0, ty - 7.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        }
+        let count = page.series.len();
+        let point = |index: usize, value: f64| {
+            let t = if count <= 1 { 0.0 } else { index as f64 / (count - 1) as f64 };
+            (plot_left + t * span, plot_top + plot_h * (1.0 - value / y_max))
+        };
+        for (index, (_, value)) in page.series.iter().enumerate() {
+            let (cx, cy) = point(index, *value);
+            if index > 0 {
+                let (lx, ly) = point(index - 1, page.series[index - 1].1);
+                let steps = ((cx - lx).abs() / 8.0).ceil().max(1.0);
+                for step in 1..steps as usize {
+                    let t = step as f64 / steps;
+                    nodes.push(SceneNode::Circle {
+                        cx: lx + (cx - lx) * t,
+                        cy: ly + (cy - ly) * t,
+                        radius: 1.5,
+                        fill_rgba: COLOR_PRIMARY,
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: z_admin(4),
+                    });
+                }
+            }
+            nodes.push(SceneNode::Circle {
+                cx,
+                cy,
+                radius: 3.0,
+                fill_rgba: COLOR_PRIMARY,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z_admin(5),
+            });
+        }
+        // The x ticks: the first, middle, and last days (the documented
+        // interim for Plot's time ticks).
+        let picks = if count == 1 { vec![0] } else { vec![0, count / 2, count - 1] };
+        let label_y = py + ph - ADMIN_CHART_MARGIN_BOTTOM + 10.0;
+        for (slot, index) in picks.iter().enumerate() {
+            let label = month_day(page.series[*index].0);
+            let (cx, _) = point(*index, 0.0);
+            let lw = self.measure_width_at(&label, 12.0);
+            let lx = if slot == 0 {
+                cx
+            } else if slot == picks.len() - 1 {
+                cx - lw
+            } else {
+                cx - lw / 2.0
+            };
+            nodes.push(text_node(&label, lx, label_y, 12.0, COLOR_MUTED, z_admin(3), None));
+        }
+        let footer_y = py + ph + 20.0;
+        nodes.push(SceneNode::Rect {
+            x: ix,
+            y: footer_y,
+            width: iw,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z_admin(3),
+        });
+        let windows = [
+            ("Last 24h", page.totals.1),
+            ("Last 7d", page.totals.2),
+            ("Last 30d", page.totals.3),
+        ];
+        let mut wx = ix;
+        for (label, value) in windows {
+            nodes.push(text_node(label, wx, footer_y + 21.0, 14.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node_weighted(&grouped(value as i64), wx, footer_y + 45.0, 18.0, COLOR_TEXT, z_admin(3), None, 600));
+            wx += self.measure_width_at(label, 14.0).max(80.0) + 20.0;
+        }
+        Self::admin_icon_slot(nodes, ix + iw - 62.0, footer_y + 54.0, 6.0, z_admin(3));
+        Self::admin_icon_slot(nodes, ix + iw - 18.0, footer_y + 54.0, 6.0, z_admin(3));
+        top + card_h
+    }
+
+    /// ActivityHeatmapChart: the total + the view toggle, the 53-week grid
+    /// (month labels, the M/W/F day labels, the level fills), and the stats
+    /// row with the legend. Returns the card's bottom.
+    fn admin_heatmap_card(&mut self, nodes: &mut Vec<SceneNode>, year: &HeatmapYear, top: f64) -> f64 {
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let card_h = 331.0;
+        Self::admin_body_card(nodes, x, top, w, card_h, z_admin(2));
+        nodes.push(text_node("Total Activity", ix, top + 24.0, 14.0, COLOR_MUTED, z_admin(3), None));
+        Self::admin_icon_slot(nodes, ix + self.measure_width_at("Total Activity", 14.0) + 14.0, top + 34.0, 6.0, z_admin(3));
+        nodes.push(text_node_weighted(&grouped(year.total as i64), ix, top + 44.0, 24.0, COLOR_TEXT, z_admin(3), None, 700));
+        let toggle_w = ["All", "Assistant", "Workflows"]
+            .iter()
+            .map(|label| self.measure_width_at(label, 12.0) + 24.0)
+            .sum::<f64>()
+            + 8.0;
+        self.admin_quick_select(nodes, &["All", "Assistant", "Workflows"], Some(0), ix + iw - toggle_w, top + 24.0);
+        // The grid, centered in the content (cell 12 + gap 3).
+        const PITCH: f64 = 15.0;
+        let grid_w = 16.0 + year.weeks as f64 * PITCH;
+        let gx = ix + ((iw - grid_w) / 2.0).max(0.0);
+        let labels_y = top + 108.0;
+        let cells_x = gx + 16.0;
+        let cells_y = labels_y + 20.0;
+        for (index, (label, week)) in year.month_labels.iter().enumerate() {
+            let next = year.month_labels.get(index + 1).map(|(_, w)| *w).unwrap_or(year.weeks);
+            if ((next - week) as f64) * PITCH >= 30.0 {
+                nodes.push(text_node(label, cells_x + *week as f64 * PITCH, labels_y, 12.0, COLOR_MUTED, z_admin(3), None));
+            }
+        }
+        for (row, label) in [(1usize, "M"), (3, "W"), (5, "F")] {
+            nodes.push(text_node(label, gx, cells_y + row as f64 * PITCH - 3.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        }
+        for (week, dow, total) in &year.cells {
+            nodes.push(rounded(
+                cells_x + *week as f64 * PITCH,
+                cells_y + *dow as f64 * PITCH,
+                12.0,
+                12.0,
+                2.0,
+                heatmap_color(*total, year.max),
+                Rgba::TRANSPARENT,
+                0.0,
+                z_admin(3),
+            ));
+        }
+        // The stats row.
+        let stats_y = cells_y + 7.0 * PITCH + 24.0;
+        nodes.push(SceneNode::Rect {
+            x: ix,
+            y: stats_y,
+            width: iw,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z_admin(3),
+        });
+        let mut sx = ix;
+        let stats = [
+            ("Most Active Month", year.most_active_month.clone().unwrap_or_else(|| "-".to_string())),
+            (
+                "Most Active Day",
+                year.most_active_day
+                    .map(|day| {
+                        let (y, ..) = utc_civil(day as f64 * 86_400_000.0);
+                        format!("{}, {y}", month_day(day))
+                    })
+                    .unwrap_or_else(|| "-".to_string()),
+            ),
+            ("Longest Streak", format!("{}d", year.longest_streak)),
+            ("Current Streak", format!("{}d", year.current_streak)),
+        ];
+        for (label, value) in &stats {
+            nodes.push(text_node(label, sx, stats_y + 17.0, 12.0, COLOR_MUTED, z_admin(3), None));
+            nodes.push(text_node_weighted(value, sx, stats_y + 35.0, 14.0, COLOR_TEXT, z_admin(3), None, 600));
+            sx += self.measure_width_at(label, 12.0).max(self.measure_width_at(value, 14.0)) + 32.0;
+        }
+        let legend_y = stats_y + 38.0;
+        let mut lx = ix + iw - 44.0;
+        let more_w = self.measure_width_at("More", 12.0);
+        lx -= more_w;
+        nodes.push(text_node("More", lx, legend_y - 3.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        for level in [4.0, 3.0, 2.0, 1.0, 0.0] {
+            lx -= 16.0;
+            let fill = if level == 0.0 { heatmap_color(0.0, 4.0) } else { heatmap_color(level - 0.01, 4.0) };
+            nodes.push(rounded(lx, legend_y, 12.0, 12.0, 2.0, fill, Rgba::TRANSPARENT, 0.0, z_admin(3)));
+        }
+        let fewer_w = self.measure_width_at("Fewer", 12.0);
+        nodes.push(text_node("Fewer", lx - 4.0 - fewer_w, legend_y - 3.0, 12.0, COLOR_MUTED, z_admin(3), None));
+        Self::admin_icon_slot(nodes, ix + iw - 16.0, legend_y + 6.0, 6.0, z_admin(3));
+        top + card_h
+    }
+
+    /// UsageLeaderboard: the header + export, the top ten by messages
+    /// (React's default sort), and the count footer. Returns the card's
+    /// bottom.
+    fn admin_leaderboard_card(&mut self, nodes: &mut Vec<SceneNode>, users: &[LeaderboardUser], top: f64) -> f64 {
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        body.push(text_node("Usage Leaderboard", ix, top + 24.0 + center_text(32.0, 14.0), 14.0, COLOR_MUTED, z_admin(3), None));
+        let export_w = self.admin_button_width("Export CSV");
+        self.admin_button(&mut body, "Export CSV", ix + iw - export_w, top + 24.0, false, z_admin(3));
+        let mut sorted: Vec<&LeaderboardUser> = users.iter().collect();
+        sorted.sort_by(|a, b| b.message_count.cmp(&a.message_count));
+        let columns = admin_columns(
+            ix,
+            iw,
+            &[
+                ("", Some(32.0), false),
+                ("User", None, false),
+                ("Favorite Model", Some(260.0), false),
+                ("Assistant Messages", Some(190.0), true),
+                ("Assistant Sessions", Some(190.0), true),
+                ("Files Uploaded", Some(170.0), true),
+            ],
+        );
+        let mut y = top + 24.0 + 32.0 + 8.0 + 24.0;
+        self.admin_table_header(&mut body, &columns, y, z_admin(3));
+        y += 41.0;
+        const ROW_H: f64 = 52.0;
+        for (rank, user) in sorted.iter().take(10).enumerate() {
+            if self.admin_row_visible(y, ROW_H) {
+                let text_y = y + center_text(ROW_H, 14.0);
+                body.push(text_node_weighted(&format!("{}", rank + 1), columns[0].x + 8.0, text_y, 14.0, COLOR_MUTED, z_admin(3), None, 500));
+                let user_col = &columns[1];
+                Self::admin_avatar(&mut body, user_col.x + 20.0, y + ROW_H / 2.0, 12.0, user.name.as_deref(), &user.email, z_admin(3));
+                let display = user
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| user.email.split('@').next().unwrap_or("").to_string());
+                body.push(text_node_weighted(&display, user_col.x + 40.0, y + 8.0, 14.0, COLOR_TEXT, z_admin(3), Some(user_col.w - 48.0), 500));
+                body.push(text_node(&user.email, user_col.x + 40.0, y + 28.0, 12.0, COLOR_MUTED, z_admin(3), Some(user_col.w - 48.0)));
+                let model = user.favorite_model.clone().unwrap_or_else(|| "—".to_string());
+                body.push(text_node_weighted(&model, columns[2].x + 8.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3), Some(columns[2].w - 16.0), 500));
+                self.admin_cell(&mut body, &columns[3], &grouped(user.message_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[4], &grouped(user.session_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[5], &grouped(user.file_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
+            }
+            y += ROW_H;
+        }
+        if users.is_empty() {
+            self.admin_empty_row(&mut body, "No usage data for this period.", ix, iw, y, z_admin(3));
+            y += 84.0;
+        }
+        body.push(text_node(
+            &format!("Top {} of {} Members", users.len().min(10), users.len()),
+            ix,
+            y + 16.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        y += 16.0 + 20.0 + ADMIN_UI_CARD_INSET;
+        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        y
+    }
+
+    /// UsageLeaderboardSkeleton under the landed charts (its boundary
+    /// still streaming). Returns the card's bottom.
+    fn admin_leaderboard_skeleton(nodes: &mut Vec<SceneNode>, top: f64) -> f64 {
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        Self::admin_body_card(nodes, x, top, w, 480.0, z_admin(2));
+        Self::admin_skeleton_rect(nodes, x + 16.0, top + 16.0, 160.0, 24.0, z_admin(3));
+        Self::admin_skeleton_rect(nodes, x + 16.0, top + 56.0, w - 32.0, 40.0, z_admin(3));
+        for row in 0..8 {
+            nodes.push(SceneNode::Circle {
+                cx: x + 32.0,
+                cy: top + 112.0 + 52.0 * row as f64 + 16.0,
+                radius: 16.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z_admin(3),
+            });
+        }
+        top + 480.0
     }
 }
