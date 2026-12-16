@@ -27802,3 +27802,180 @@ fn dump_admin_proof_scenes() {
     open_page(&mut d, 523.0);
     write_scene(&mut d, "admin-analytics-outcomes");
 }
+
+// ── the 2D viewer's DXF bounds and paint cost (Stage A) ─────────────────────
+
+/// A DXF whose ENTITIES section is one LWPOLYLINE with `vertices` points.
+fn dxf_one_huge_polyline(vertices: usize) -> Vec<u8> {
+    let mut s = String::from("0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\nA\n70\n0\n90\n");
+    s.push_str(&vertices.to_string());
+    s.push('\n');
+    for i in 0..vertices {
+        s.push_str(&format!("10\n{}\n20\n{}\n", i as f64 * 0.5, (i % 64) as f64));
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s.into_bytes()
+}
+
+/// A DXF whose ENTITIES section is `inserts` INSERTs of one block holding
+/// `block_lines` LINE entities — the block-expansion amplification shape.
+fn dxf_heavy_block_inserts(block_lines: usize, inserts: usize) -> Vec<u8> {
+    let mut s = String::from("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB0\n70\n0\n10\n0\n20\n0\n30\n0\n");
+    for i in 0..block_lines {
+        s.push_str(&format!(
+            "0\nLINE\n8\nL\n10\n{}\n20\n0\n30\n0\n11\n{}\n21\n1\n31\n0\n",
+            i, i
+        ));
+    }
+    s.push_str("0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+    for i in 0..inserts {
+        s.push_str(&format!("0\nINSERT\n2\nB0\n10\n{}\n20\n0\n30\n0\n", i));
+    }
+    s.push_str("0\nENDSEC\n0\nEOF\n");
+    s.into_bytes()
+}
+
+/// A pdf whose `pages` pages all have a render url but no bound raster —
+/// the state a document sits in while its rasters are still arriving.
+fn open_rasterless_pdf(ix: &mut AppInteractions, pages: u64) {
+    ix.apply_file_info_native(
+        "f-many",
+        &format!(
+            r#"{{"file":{{"name":"many.pdf","mimeType":"application/pdf"}},
+                "fileVersion":{{"id":"fv-many","size":10,"shortId":"many"}},
+                "pageImageUrl":null,"view":"full","pageCount":{pages}}}"#
+        ),
+    )
+    .expect("the document opens");
+    let mut results = String::from(r#"{"results":["#);
+    for page in 1..=pages {
+        if page > 1 {
+            results.push(',');
+        }
+        results.push_str(&format!(
+            r#"{{"page":{page},"status":"rendered","url":"https://s3.test/r{page}.jpg"}}"#
+        ));
+    }
+    results.push_str("]}");
+    ix.apply_render_pages_native("fv-many", &results)
+        .expect("the page results adopt");
+}
+
+/// The composed document's `rect` nodes that belong to the drawing: the
+/// chained-rect hairline convention paints one rect per segment.
+fn drawing_rects(nodes: &[Value]) -> usize {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && (n["height"].as_f64().unwrap_or(0.0) - 1.5).abs() < 0.01)
+        .count()
+}
+
+#[test]
+fn a_huge_polyline_is_capped_so_one_entity_cannot_flood_the_paint() {
+    // The sheet budget is per ELEMENT (6000 strokes + circles + texts),
+    // but a single LWPOLYLINE is ONE element however many vertices it
+    // carries — and the paint emits one chained rect per segment with no
+    // segment cap on the main paint path. A crafted 20k-vertex polyline
+    // therefore buys ~20k scene nodes for the price of one budget unit,
+    // and the renderer and the markup layer both walk them every frame.
+    //
+    // The per-stroke cap bounds one entity's emission, and the sheet
+    // must report itself truncated (the honest signal the paint draws
+    // what landed rather than silently dropping the rest).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    d.apply_dxf_source_native("fv-dxf-1", &dxf_one_huge_polyline(20_000))
+        .expect("the drawing parses");
+    let sheet = state(&mut d)["pdf"]["dxf"]["sheets"][0].clone();
+    assert_eq!(
+        sheet["strokeCount"], 1,
+        "the polyline is one element (the budget is per element)"
+    );
+    assert_eq!(
+        sheet["truncated"], true,
+        "a capped stroke reports the sheet truncated (the paint's honest signal)"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let rects = drawing_rects(&nodes);
+    assert!(
+        rects <= 4_096,
+        "one entity's emission is bounded ({} chained rects painted)",
+        rects
+    );
+}
+
+#[test]
+fn a_heavy_block_insert_stops_expanding_when_the_budget_is_spent() {
+    // Each INSERT expands its block's entities, and expansion clones the
+    // block's whole entity vector before the budget is consulted. With a
+    // spent budget the pass keeps cloning and transforming every
+    // remaining block entity and only then discards it — so a crafted
+    // file multiplies a block's size by its insert count, at parse time,
+    // for zero painted output.
+    //
+    // Bounded by construction: once the sheet budget is spent the
+    // expansion stops. The parse must also stay well clear of the
+    // quadratic shape the unbounded walk produced (~1.0s at this size).
+    let bytes = dxf_heavy_block_inserts(3_000, 600);
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    let started = std::time::Instant::now();
+    d.apply_dxf_source_native("fv-dxf-1", &bytes)
+        .expect("the drawing parses");
+    let elapsed = started.elapsed();
+    let sheet = state(&mut d)["pdf"]["dxf"]["sheets"][0].clone();
+    assert_eq!(
+        sheet["truncated"], true,
+        "the sheet budget stops the expansion and says so"
+    );
+    assert!(
+        sheet["strokeCount"].as_u64().unwrap() <= 6_000,
+        "the element budget bounds the painted strokes"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "a spent budget stops the block expansion early ({:?} spent cloning discarded entities)",
+        elapsed
+    );
+}
+
+#[test]
+fn the_sheet_paint_walks_the_page_stack_once_per_paint() {
+    // Every drawing sheet's box is resolved through `pdf_page_box`, and
+    // that helper rebuilds the whole page stack (clone + sort of every
+    // page) to find one card. Called once per page inside the paint
+    // loop, a paint becomes quadratic in the page count — on the pan and
+    // zoom hot path, where a scroll step repaints every frame.
+    //
+    // The stack is computed once per paint; each page then reads its own
+    // card from it. Scaling the page count 4x must stay near-linear
+    // (a quadratic paint measures ~12-16x at this size).
+    let measure = |pages: u64| -> std::time::Duration {
+        let mut best = std::time::Duration::from_secs(60);
+        for _ in 0..2 {
+            let mut d = desktop();
+            register_test_font(&mut d);
+            open_rasterless_pdf(&mut d, pages);
+            let base = mapped_desktop_base();
+            let _ = d.compose(base.clone()).expect("warm compose");
+            let started = std::time::Instant::now();
+            let _ = d.compose(base).expect("compose");
+            best = best.min(started.elapsed());
+        }
+        best
+    };
+    let small = measure(1_000).as_secs_f64();
+    let large = measure(4_000).as_secs_f64();
+    assert!(
+        large < small * 8.0,
+        "a 4x page count must not multiply the paint cost quadratically \
+         ({:.1}ms at 1000 pages, {:.1}ms at 4000)",
+        small * 1000.0,
+        large * 1000.0
+    );
+}
+
