@@ -119,6 +119,18 @@ export function attachAppInteractions(env) {
   }
 
 
+  // The context-menu gesture (the long-press and the right-click): the
+  // drive list's rows carry their own menu (React's
+  // FileListRowActionMenu), so the drive surface dials drive_row_menu and
+  // every other surface the row menu.
+  function contextMenuAt(x, y) {
+    const state = globalThis[STATE_KEY];
+    if (state?.screen === "drive" || state?.driveRowMenu) {
+      return interactions.drive_row_menu(x, y);
+    }
+    return interactions.row_menu(x, y);
+  }
+
   // The double-tap lane (the select/open model): the second tap of a
   // double-click — the same point within React's dblclick window — dials
   // the wasm surface's double_tap instead of a second tap.
@@ -443,7 +455,7 @@ export function attachAppInteractions(env) {
         event.preventDefault();
         const rect = canvas.getBoundingClientRect();
         const { x, y } = framePointWith(rect, event.clientX, event.clientY);
-        const outcome = interactions.row_menu(x, y);
+        const outcome = contextMenuAt(x, y);
         globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
         if (outcome.executed() > 0) {
           presentComposed();
@@ -457,7 +469,7 @@ export function attachAppInteractions(env) {
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
-    const outcome = interactions.row_menu(x, y);
+    const outcome = contextMenuAt(x, y);
     globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
     if (outcome.executed() > 0) {
       presentComposed();
