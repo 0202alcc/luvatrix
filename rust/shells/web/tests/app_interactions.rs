@@ -27971,3 +27971,102 @@ fn the_index_switch_lives_only_on_the_open_detail() {
         "the old spot commits nothing once the detail is gone"
     );
 }
+
+// ── Tags detail: the destinations-exclusive and at-rest invariants ──────────
+
+#[test]
+fn a_detail_landing_after_the_viewer_left_adopts_nothing() {
+    // The detail opens data-driven, so a fetch (the row tap's, or the
+    // toggle's authoritative refetch) that lands after the viewer left the
+    // tags area must not resurrect it — a phantom tag-detail would
+    // resurface the moment the newer surface closes.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let adopted = d
+        .apply_tag_detail_native(&tag_detail_with_links())
+        .expect("a well-formed late detail is not an error");
+    assert_eq!(adopted, 0, "the late detail adopts nothing");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "chat", "no phantom detail: {}", s["screen"]);
+    assert!(s["tagDetail"].is_null());
+    // The same after following a file link into the drive chain.
+    open_tag_detail(&mut d, &tag_detail_with_links());
+    tap_tag_detail_row(&mut d, "file", Some("f-1"));
+    d.apply_tag_detail_native(&tag_detail_with_links())
+        .expect("not an error");
+    let s = state(&mut d);
+    assert!(s["tagDetail"].is_null(), "the drive page keeps the screen");
+    tap(&mut d, "drive");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "leaving the file page never resurfaces the tag"
+    );
+    // A malformed late envelope still fails closed.
+    assert!(d.apply_tag_detail_native("{ not json").is_err());
+}
+
+#[test]
+fn the_tags_detail_state_leaves_no_paint_at_rest() {
+    // The detail's paint, targets, and switch exist only while it owns the
+    // region: after a full detail session (requests, a toggle in flight),
+    // Home composes the exact frame a plain Tags -> Home visit composes.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_tag_detail(
+        &mut d,
+        &tag_detail_with_requests(&format!("[{ALEC_REQUEST}]")),
+    );
+    tap_tag_index_switch(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let after = d.compose(mapped_desktop_base()).expect("compose");
+
+    let mut fresh = desktop();
+    register_test_font(&mut fresh);
+    fresh
+        .apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut fresh, "home-pill", "Tags");
+    tap_menu_option(&mut fresh, "home-pill", "Home");
+    let reference = fresh.compose(mapped_desktop_base()).expect("compose");
+    assert_eq!(
+        after, reference,
+        "the detail leaves nothing behind in the composed frame"
+    );
+    assert!(state(&mut d)["tagDetailSwitch"].is_null());
+}
+
+#[test]
+fn the_detail_index_surfaces_stay_state_only_on_mobile() {
+    // The mobile compile has no list region (the tags surfaces' documented
+    // constraint): the detail's requests and flag ride ui_state, the
+    // painted frame gains nothing but the pre-existing selection ring.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut m, "home-pill", "Tags");
+    m.apply_tag_detail_native(&tag_detail_with_requests(&format!("[{ALEC_REQUEST}]")))
+        .expect("the detail adopts");
+    let s = state(&mut m);
+    assert_eq!(s["screen"], "tag-detail");
+    assert_eq!(s["tagDetail"]["indexRequests"][0]["id"], "r-1");
+    let base = mapped_mobile_base();
+    let before = composed_nodes(&base).len();
+    let after = composed(&mut m, &base);
+    assert_eq!(after.len(), before + 1, "exactly the selection ring is added");
+    let texts = node_texts(&after);
+    for copy in [
+        "Indexed Status:",
+        "Index File Requests",
+        "Files in this tag will be auto-indexed",
+        "alpha.pdf",
+    ] {
+        assert!(!texts.iter().any(|t| t == copy), "{copy} stays state-only: {texts:?}");
+    }
+    let s = state(&mut m);
+    assert!(s["tagDetailSwitch"].is_null());
+    assert_eq!(s["tagDetailRows"], json!([]));
+}
