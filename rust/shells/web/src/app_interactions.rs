@@ -65,6 +65,25 @@ const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
 /// not invented ones.
 const COLOR_PRIMARY: Rgba = Rgba(105, 154, 137, 255);
 const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
+
+// ── Developer parity: the /dev screen's paint tokens (React's own light
+// theme, apps/drive-next globals.css; the v3 Figma snapshot carries no
+// Developer-area frames, so the page paint is React-derived — the
+// standing call) ─────────────────────────────────────────────────────────────
+/// --background = gray-50 oklch(98.5% 0.001 106) → sRGB.
+const DEV_BG: Rgba = Rgba(250, 250, 249, 255);
+/// --accent = gray-100 oklch(95.6% 0.009 107) — the Skeleton's own fill.
+const DEV_SKELETON: Rgba = Rgba(241, 241, 234, 255);
+/// --muted-foreground = gray-600 @ 60% over the card's white (the cards'
+/// muted text; the projects slice measured the same composite).
+const DEV_MUTED: Rgba = Rgba(130, 133, 131, 255);
+/// --border = #E1E1E1.
+const DEV_BORDER: Rgba = Rgba(225, 225, 225, 255);
+/// The overlay z-band the dev page paints in (above every screen band).
+const DEV_Z_BASE: i64 = 400;
+/// The shell's 14px line box (the runtime's own metric, size × 1.45) —
+/// the height the wrapped description stacks by.
+const DEV_LINE_14: f64 = 14.0 * 1.45;
 // The painted placeholder's own style, measured from the real frames'
 // scenes (both frames identical): 14px Switzer, dark text at 60% alpha,
 // 20px line height, vertically centered in a 135x20 box. The focused /
@@ -82,6 +101,345 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
+/// React's DEV_TOOL_LINKS (dev-tools-chrome.tsx), in its exact order —
+/// the chrome link rail; the sandbox-gated analytics link rides first
+/// when the page is sandbox.
+const DEV_ANALYTICS_LINK: (&str, &str) = ("Self-serve Analytics", "/dev/analytics");
+const DEV_RAIL_LINKS: &[(&str, &str)] = &[
+    ("Drive Explorer", "/dev/drive"),
+    ("Operations", "/dev/operations"),
+    ("Index Operations", "/dev/index"),
+    ("Background Tasks", "/dev/tasks"),
+    ("Index File Requests", "/dev/index-file-requests"),
+    ("Assistant Sessions", "/dev/assistant"),
+    ("Agent Traces", "/dev/agent-traces"),
+    ("Trace Replay", "/dev/trace-replay"),
+    ("Workflows", "/dev/workflows"),
+    ("Skills", "/dev/skills"),
+    ("Agent Role Play", "/dev/agent/role-play"),
+    ("Artifacts", "/dev/artifacts"),
+    ("Drive Syncs", "/dev/drive-syncs"),
+    ("Temporary Files", "/dev/temporary-files"),
+    ("Permissions", "/dev/permissions"),
+    ("Projects", "/dev/projects"),
+    ("Organizations", "/dev/organizations"),
+    ("Billing Debug", "/dev/admin/billing"),
+    ("Test Spend", "/dev/spend"),
+    ("Spend Pools", "/dev/pools"),
+    ("Contracts", "/dev/contract"),
+    ("Stripe", "/dev/stripe"),
+    ("Integrations", "/dev/integrations"),
+    ("MCP Usage", "/dev/mcp"),
+    ("Usage", "/dev/usage"),
+    ("Onboarding", "/dev/onboarding"),
+    ("Announcements", "/dev/announcements"),
+];
+
+/// One landing card (page.tsx's render order): the title, the
+/// description, the count key (None = the glyph slot React renders for
+/// the cards with no DB count), the slot's own text, the button label,
+/// and the route. The sandbox-gated analytics card rides first when the
+/// scanned page is sandbox.
+struct DevCard {
+    title: &'static str,
+    description: &'static str,
+    count_key: Option<&'static str>,
+    slot: &'static str,
+    button: &'static str,
+    href: &'static str,
+    sandbox_only: bool,
+}
+
+const DEV_CARDS: &[DevCard] = &[
+    DevCard {
+        title: "Drive Explorer",
+        description: "Navigate the file system just like the main app, but with development info, file IDs, processing status, and debug tools.",
+        count_key: Some("folderCount"),
+        slot: "",
+        button: "Explore Drive",
+        href: "/dev/drive",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "MCP Usage",
+        description: "See who has configured MCPs, which servers they use, and recorded tool-call activity.",
+        count_key: Some("mcpConnectionCount"),
+        slot: "",
+        button: "View MCP Usage",
+        href: "/dev/mcp",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Operations Explorer",
+        description: "Explore how long operations take per file version, including size and page counts.",
+        count_key: None,
+        slot: "\u{23f1}\u{fe0f}",
+        button: "Open Explorer",
+        href: "/dev/operations",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "PDF Load Test",
+        description: "Fire a configurable burst of pdf-jobs-queue operations across render-pages, page-count, full-file and page-with-bounding-box pdftotext, and page-dimensions to validate queue scaling and throughput.",
+        count_key: None,
+        slot: "\u{26a1}",
+        button: "Open Load Test",
+        href: "/dev/pdf-load-test",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Drive Syncs",
+        description: "Manage integration drive syncs. View sync status, timestamps, and perform actions like resetting or deleting syncs.",
+        count_key: Some("driveSyncCount"),
+        slot: "",
+        button: "Manage Syncs",
+        href: "/dev/drive-syncs",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Folder Syncs",
+        description: "Sync folders from any integration to upload integration. Files are copied every 10 minutes with all metadata preserved.",
+        count_key: None,
+        slot: "\u{1f504}",
+        button: "Manage Folder Syncs",
+        href: "/dev/folderSyncs",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Index File Requests",
+        description: "View all index file requests, their runs, and processing status. Track file operations and debug indexing issues.",
+        count_key: Some("indexFileRequestCount"),
+        slot: "",
+        button: "View Requests",
+        href: "/dev/index-file-requests",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Permission Sets",
+        description: "Explore how permissions are structured across files, groups, and users. View permission sets and their relationships.",
+        count_key: Some("permissionSetCount"),
+        slot: "",
+        button: "Explore Permissions",
+        href: "/dev/permissions",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Workflows",
+        description: "Inspect the Workflow + WorkflowVersion tables. Read-only view into versions, attached resources, and permission roles.",
+        count_key: Some("workflowCount"),
+        slot: "",
+        button: "Browse Workflows",
+        href: "/dev/workflows",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Artifacts",
+        description: "Manage artifacts - markdown documents and templates that can be seeded to assistants or used standalone.",
+        count_key: Some("artifactCount"),
+        slot: "",
+        button: "Manage Artifacts",
+        href: "/dev/artifacts",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Tags",
+        description: "Manage file tags, add/remove files from tags, and toggle indexed status for tag-based indexing.",
+        count_key: Some("tagCount"),
+        slot: "",
+        button: "Manage Tags",
+        href: "/dev/tags",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Projects",
+        description: "Manage projects to organize files, tags, and assistant sessions with shared permissions.",
+        count_key: Some("projectCount"),
+        slot: "",
+        button: "Manage Projects",
+        href: "/dev/projects",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Integrations",
+        description: "View configured integrations, their status, and connected users. Manage SharePoint, Egnyte, and other service connections.",
+        count_key: Some("integrationCount"),
+        slot: "",
+        button: "View Integrations",
+        href: "/dev/integrations",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Spend Events",
+        description: "Track spend events by model, user, assistant, and project. View per-request cost breakdowns.",
+        count_key: Some("spendEventCount"),
+        slot: "",
+        button: "View Usage",
+        href: "/dev/usage",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Spend Pools",
+        description: "Inspect pool hierarchy, permissions, balances, and immutable funding history across this instance.",
+        count_key: Some("poolCount"),
+        slot: "",
+        button: "Browse Pools",
+        href: "/dev/pools",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Onboarding",
+        description: "Inspect sandbox signup metadata, run Exa company/people/deep/agent enrichment against the current user, and jump straight to any onboarding tour step without walking the whole checklist.",
+        count_key: None,
+        slot: "\u{1f393}",
+        button: "Control Steps",
+        href: "/dev/onboarding",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Announcements",
+        description: "See why each modal, chat banner, changelog card, and hint dot would or wouldn't show for you, preview it, and reset its seen state.",
+        count_key: None,
+        slot: "\u{1f4e3}",
+        button: "Manage",
+        href: "/dev/announcements",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Platform Upsell",
+        description: "Preview the Business / Enterprise upsell modal shown when users hit gated features.",
+        count_key: None,
+        slot: "\u{2191}",
+        button: "Open Preview",
+        href: "/dev/upsell",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Sandbox Setup",
+        description: "Preview the self-serve user collection modal shown to new sandbox users.",
+        count_key: None,
+        slot: "\u{25ce}",
+        button: "Open Preview",
+        href: "/dev/sandbox-setup",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Free-plan Billing",
+        description: "Preview the sandbox billing page for Free users: usage card plus Free / Individual / Business / Enterprise plan options.",
+        count_key: None,
+        slot: "Free",
+        button: "Open Preview",
+        href: "/dev/billing-preview",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Self-serve Stripe",
+        description: "Unified Stripe HTTP client, env/config health, and the billing call sites that share the transport.",
+        count_key: None,
+        slot: "$",
+        button: "Open Stripe Map",
+        href: "/dev/stripe",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Self-serve Analytics",
+        description: "PLG dashboard for sandbox accounts: activation funnel, monetization, growth trends, and users grouped by company.",
+        count_key: None,
+        slot: "\u{2197}",
+        button: "Open Dashboard",
+        href: "/dev/analytics",
+        sandbox_only: true,
+    },
+];
+
+/// One rail link's laid-out rect (the paint and the tap dispatch share
+/// the layout).
+struct DevRailLink {
+    label: &'static str,
+    href: String,
+    x: f64,
+    y: f64,
+    w: f64,
+}
+
+/// One card button's laid-out rect.
+struct DevCardButton {
+    href: &'static str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// One card's laid-out frame (the paint's geometry bundle).
+struct DevCardFrame {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    z: i64,
+}
+
+/// The dev page's shared layout: the rail's link rects, the grid's
+/// start, the card buttons' rects, and the content's bottom edge (the
+/// scroll clamp's input). The paint and the tap dispatch consume the
+/// same computation, so a painted target is exactly a tappable one.
+struct DevLayout {
+    rail: Vec<DevRailLink>,
+    grid_y: f64,
+    buttons: Vec<DevCardButton>,
+    content_bottom: f64,
+}
+
+/// The Development Tools card's three columns (page.tsx's own copy).
+const DEV_TOOLS_CARD_COLUMNS: &[(&str, &[&str])] = &[
+    (
+        "Drive Explorer",
+        &[
+            "Navigate folders like the main app",
+            "View file IDs and version IDs",
+            "Copy IDs to clipboard",
+            "Quick links to debug tools",
+        ],
+    ),
+    (
+        "File Management",
+        &[
+            "View all uploaded files and their versions",
+            "Check processing status (lance, parsing, embedding)",
+            "Preview documents with chunk bbox overlays",
+            "Inspect page texts and metadata",
+        ],
+    ),
+    (
+        "Database Exploration",
+        &[
+            "Browse Lance tables with pagination",
+            "View table schemas and indices",
+            "Inspect row data with smart formatting",
+            "Handle vectors, objects, and large text fields",
+        ],
+    ),
+];
+
+/// The Build Information card's rows: the bold label + the scanned value.
+const DEV_BUILD_ROWS: &[(&str, &str)] = &[
+    ("Namespace:", "namespace"),
+    ("Build Source:", "buildSource"),
+    ("Git Commit SHA:", "gitCommitSha"),
+    ("Environment:", "environment"),
+];
+
+/// The three variable cards' own headers (their SSR state: the loading
+/// skeleton — the client fetch lands with the variables lane).
+const DEV_VARIABLE_CARDS: &[(&str, &str)] = &[
+    (
+        "Organization Settings",
+        "Manage configuration variables scoped to a single organization",
+    ),
+    ("General Settings", "Manage general configuration variables"),
+    ("Dev configuration", "Manage configuration variables"),
+];
+
 const HOME_OPTIONS: &[&str] = &[
     "Home",
     "Projects",
@@ -90,6 +448,7 @@ const HOME_OPTIONS: &[&str] = &[
     "Tags",
     "Tags",
     "Codes",
+    "Developer",
     "Parse",
 ];
 // ── Parse parity: React's provider constants (parse-settings-provider.tsx) ──
@@ -2216,6 +2575,23 @@ pub struct AppInteractions {
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
     /// adopted from the served flight stream (dedicated until it lands).
     self_serve: bool,
+    // ── Developer parity: the /dev tools screen (React's spec) ───────────────
+    /// The screen flag: drive-next's /dev route group is the sysadmin
+    /// tools surface, a full-bleed layout with NO dashboard sidebar and
+    /// no composer — while it is open the compiled app chrome yields the
+    /// whole frame (the paint follows). Home and a new session return to
+    /// the chat surface.
+    dev_screen: bool,
+    /// The scanned /dev landing state (the bridge's getDevPageData()
+    /// output): the sandbox gate, the twelve rendered counts (None = the
+    /// scan read nothing — a visible gap, never a guessed zero), and the
+    /// build info strings. The screen's loading shape (React's own
+    /// Suspense skeleton) paints until this lands.
+    dev_page: Option<DevPageData>,
+    /// The dev page's scroll offset (React's document scroll: the wheel
+    /// moves the ~2500px page under a fixed viewport, clamped at both
+    /// ends; a fresh open resets it — React's remount rule).
+    dev_scroll: f64,
     // ── Global-search parity: the /search results page (the drive-search
     // submit intent's consumer; React is the spec) ───────────────────────────
     /// The screen flag: the /search results page owns the main column the
@@ -2645,6 +3021,23 @@ impl AppInteractions {
         is_double: bool,
         modifiers: Option<TapModifiers>,
     ) -> TapOutcome {
+        // Developer parity: the /dev page owns the whole frame while it
+        // is open (React's own layout — no dashboard chrome under it).
+        // Its affordances dispatch first; every other tap absorbs (the
+        // covered chrome must not respond through the page). The open
+        // menu routes first (the destinations' option select; an outside
+        // tap closes it and counts as executed, the house dismissal).
+        if self.dev_screen {
+            if let Some(menu_index) = self.menu {
+                if let Some(option) = self.menu_option_at(menu_index, x, y) {
+                    self.select_menu_option(menu_index, &option);
+                    return self.outcome(1);
+                }
+                self.menu = None;
+                return self.outcome(1);
+            }
+            return self.dev_surface_tap(x, y);
+        }
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
             if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
@@ -6261,7 +6654,9 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.workflows_screen {
+            "screen": if self.dev_screen {
+                "dev"
+            } else if self.workflows_screen {
                 "workflows"
             } else if self.share_panel.is_some() {
                 "drive-share"
@@ -6287,6 +6682,77 @@ impl AppInteractions {
                 "parse"
             } else {
                 "chat"
+            },
+            // Developer parity: the scanned /dev landing state (the
+            // cards' counts, the sandbox gate, the build info) — null
+            // until a scan lands (the screen's loading shape paints
+            // React's own Suspense skeleton until then).
+            "devPage": match &self.dev_page {
+                Some(page) => {
+                    let count = |value: Option<f64>| match value {
+                        // A prisma count renders as an integer; keep the
+                        // published number integral so consumers read 41,
+                        // never 41.0 (a fractional count keeps its fraction).
+                        Some(number) if number.fract() == 0.0 => json!(number as u64),
+                        Some(number) => json!(number),
+                        None => Value::Null,
+                    };
+                    let text = |value: &Option<String>| match value {
+                        Some(text) => Value::from(text.clone()),
+                        None => Value::Null,
+                    };
+                    json!({
+                        "sandbox": page.sandbox,
+                        "counts": {
+                            "folderCount": count(page.counts.folder_count),
+                            "mcpConnectionCount": count(page.counts.mcp_connection_count),
+                            "driveSyncCount": count(page.counts.drive_sync_count),
+                            "indexFileRequestCount": count(page.counts.index_file_request_count),
+                            "permissionSetCount": count(page.counts.permission_set_count),
+                            "workflowCount": count(page.counts.workflow_count),
+                            "artifactCount": count(page.counts.artifact_count),
+                            "tagCount": count(page.counts.tag_count),
+                            "projectCount": count(page.counts.project_count),
+                            "integrationCount": count(page.counts.integration_count),
+                            "spendEventCount": count(page.counts.spend_event_count),
+                            "poolCount": count(page.counts.pool_count),
+                        },
+                        "build": {
+                            "namespace": text(&page.build.namespace),
+                            "buildSource": text(&page.build.build_source),
+                            "gitCommitSha": text(&page.build.git_commit_sha),
+                            "environment": text(&page.build.environment),
+                        },
+                    })
+                }
+                None => Value::Null,
+            },
+            // Developer parity: the page's own affordances' rects (the
+            // publish-the-rects contract): the rail's links and the
+            // cards' buttons, each with its route — the harness surface
+            // of the intents the tap dispatch publishes.
+            "devTargets": if self.dev_screen {
+                let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+                let layout = self.dev_layout(page_sandbox);
+                json!({
+                    "rail": layout.rail.iter().map(|link| json!({
+                        "label": link.label,
+                        "href": link.href,
+                        "x": link.x,
+                        "y": link.y,
+                        "width": link.w,
+                        "height": 24.0,
+                    })).collect::<Vec<_>>(),
+                    "buttons": layout.buttons.iter().map(|button| json!({
+                        "href": button.href,
+                        "x": button.x,
+                        "y": button.y,
+                        "width": button.w,
+                        "height": button.h,
+                    })).collect::<Vec<_>>(),
+                })
+            } else {
+                Value::Null
             },
             "driveNav": match &self.drive_nav {
                 Some(nav) => {
@@ -7667,6 +8133,24 @@ impl AppInteractions {
         self.outcome(0)
     }
 
+    /// The dev page's wheel scroll (React's document scroll): clamped
+    /// at the content's bottom and at the top; true when the offset
+    /// changed (the glue re-presents only then).
+    pub fn scroll_dev(&mut self, dy: f64) -> bool {
+        if !self.dev_screen {
+            return false;
+        }
+        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+        let content_bottom = self.dev_layout(page_sandbox).content_bottom;
+        let max = (content_bottom - self.spec.height).max(0.0);
+        let next = (self.dev_scroll + dy).clamp(0.0, max);
+        let changed = (next - self.dev_scroll).abs() > f64::EPSILON;
+        if changed {
+            self.dev_scroll = next;
+        }
+        changed
+    }
+
     /// Pan the open pane horizontally (the glue's wheel deltaX lane —
     /// the WebViewer pan over a zoomed document). A pane whose cards fit
     /// (no overflow) never pans.
@@ -8064,6 +8548,16 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, JsValue> {
         self.apply_workflows_page_data_core(&workflows_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the /dev tools landing's scanned state from the bridge's
+    /// `getDevPageData()` output (the page's own server-rendered render).
+    /// Returns 1 when the landing adopts. The scan fails closed: a field
+    /// the scan could not read structurally publishes null — a visible
+    /// gap, never a guessed zero (a real zero publishes zero).
+    pub fn apply_dev_page_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_dev_page_data_core(&page_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -8495,6 +8989,16 @@ impl AppInteractions {
         // open at a time, the destinations-exclusive lifecycle).
         let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
         for node in document.frame.nodes.iter() {
+            // Developer parity: the /dev page replaces the app chrome
+            // ENTIRELY (React's own layout — the dev route group renders
+            // no dashboard sidebar and no composer on either viewport).
+            // The clear-before-paint rule: text renders in its own pass,
+            // so no shape can mask covered text — every base node drops
+            // while the dev screen owns the frame (the page paints its
+            // own full-bleed background over the whole canvas).
+            if self.dev_screen && !matches!(node, SceneNode::Clear { .. }) {
+                continue;
+            }
             if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
@@ -8856,6 +9360,9 @@ impl AppInteractions {
             model_recommended: Vec::new(),
             share_dialog: None,
             self_serve: false,
+            dev_screen: false,
+            dev_page: None,
+            dev_scroll: 0.0,
             search_screen: false,
             search_query: String::new(),
             search_bar_open: false,
@@ -9349,6 +9856,12 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, String> {
         self.apply_workflows_page_data_core(workflows_json, now_ms)
+    }
+
+    /// The dev-landing parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_dev_page_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_dev_page_data_core(page_json)
     }
 }
 // ── internal: state machine ─────────────────────────────────────────────────
@@ -13649,6 +14162,7 @@ impl AppInteractions {
         // the other screens' view state the way React's navigation does.
         if id == "home-pill" && option == "Codes" {
             self.enter_codes_screen();
+            self.leave_dev_screen();
             self.leave_parse_screen();
             self.leave_workflows_screen();
             self.leave_search_screen();
@@ -13683,12 +14197,27 @@ impl AppInteractions {
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.leave_codes_screen();
         }
+        // Developer parity: the shell's screen follows its destinations —
+        // the home-pill's Developer entry opens the /dev tools surface
+        // (React's sysadmin route group), the same menu's Home and a new
+        // session return to the chat surface. Entering is
+        // destinations-exclusive: the dev surface replaces the app chrome
+        // entirely (React's own layout), so every other screen leaves.
+        if id == "home-pill" && option == "Developer" {
+            self.enter_dev_screen();
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_dev_screen();
+        }
         // Parse parity: the home-pill's Parse destination opens the parse
         // playground; the destinations are exclusive (React navigates
         // away), so opening Parse leaves every other screen.
         if id == "home-pill" && option == "Parse" {
             self.enter_parse_screen();
             self.leave_codes_screen();
+            // Developer parity: the destinations are exclusive both ways —
+            // opening Parse leaves the dev surface too.
+            self.leave_dev_screen();
             self.leave_workflows_screen();
             self.leave_search_screen();
             self.tags_screen = false;
@@ -14459,6 +14988,9 @@ impl AppInteractions {
                     self.project_create = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
+                    // Developer parity: a new session navigates back into
+                    // the chat surface, wherever the viewer was.
+                    self.leave_dev_screen();
                     self.text = String::new();
                     self.focus = true;
                     // Drive slice 1: a new session navigates back into the
@@ -15536,6 +16068,16 @@ impl AppInteractions {
             }
         }
         Ok(count)
+    }
+
+    /// The portable core behind `apply_dev_page_data` (String errors).
+    /// The landing's scanned state replaces the shell's wholesale (the
+    /// page render is the truth); the screen opens only through its own
+    /// navigation, the data fills it.
+    fn apply_dev_page_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_dev_page_data(page_json)?;
+        self.dev_page = Some(parsed);
+        Ok(1)
     }
 
     /// The portable core behind `apply_nomic_workflows_page_data`
@@ -21620,6 +22162,12 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+        // Developer parity: the /dev page replaces the whole frame (both
+        // viewports — React's dev route group renders no dashboard chrome
+        // at all), its own z-band above everything.
+        if self.dev_screen {
+            nodes.extend(self.dev_overlay_nodes());
+        }
 
         // Global-search second pass: the ⌘K palette paints over ANY surface
         // (React's dialog hosts app-wide; the shortcut works on every
@@ -22916,6 +23464,44 @@ impl AppInteractions {
     }
 }
 // ── node constructors ─────────────────────────────────────────────────────
+
+// The node constructors mirror the scene fields one-to-one; packing them
+// into a builder struct adds nothing over the field list.
+#[allow(clippy::too_many_arguments)]
+/// React's GitHub link URL the build card's SHA link carries
+/// (page.tsx's own href shape) and its commit-shaped test (the
+/// /^[0-9a-f]{7}/ rule).
+const DEV_GITHUB_URL_PREFIX: &str = "https://github.com/nomic-ai/drive-next/commit/";
+
+/// React's own commit-SHA test for the build card's GitHub link
+/// (the /^[0-9a-f]{7}/ rule: the first seven chars are lowercase hex).
+fn dev_sha_is_commit(sha: &str) -> bool {
+    sha.len() >= 7
+        && sha[..7]
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// One build info field's scanned value ("").
+fn dev_build_value(page: &DevPageData, key: &str) -> Option<String> {
+    match key {
+        "namespace" => page.build.namespace.clone(),
+        "buildSource" => page.build.build_source.clone(),
+        "gitCommitSha" => page.build.git_commit_sha.clone(),
+        "environment" => page.build.environment.clone(),
+        _ => None,
+    }
+}
+
+/// A scanned count's display text: a prisma count renders as an integer
+/// (41, never 41.0); a fractional count keeps its fraction.
+fn dev_count_text(number: f64) -> String {
+    if number.fract() == 0.0 {
+        format!("{}", number as u64)
+    } else {
+        format!("{number}")
+    }
+}
 
 // The node constructors mirror the scene fields one-to-one; packing them
 // into a builder struct adds nothing over the field list.
@@ -24370,6 +24956,63 @@ impl AppInteractions {
     /// The scoped entry (the producer's TAB-suffix intent:
     /// `drive-search-submit:<query>\t<slug>`). An empty slug degrades to
     /// the unscoped page.
+    // ── Developer parity: the /dev tools screen ──────────────────────────────
+    /// Open the dev screen the way React mounts /dev: a fresh page view,
+    /// the composer unfocused (the page has neither a sidebar nor a
+    /// composer). The destinations are exclusive — entering leaves every
+    /// other screen the way React's navigation leaves them (the Tags
+    /// destination's own rule, applied to the full replacement surface).
+    fn enter_dev_screen(&mut self) {
+        if self.dev_screen {
+            return;
+        }
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        // Parse parity (the ladder's #459): the destinations are
+        // exclusive both ways — entering the dev surface leaves the
+        // parse playground too.
+        self.leave_parse_screen();
+        // Codes parity (the ladder's merge): the destinations are
+        // exclusive both ways — entering the dev surface leaves the
+        // codes destination too.
+        self.leave_codes_screen();
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.tag_create = None;
+        self.tag_create_committed = None;
+        self.dev_screen = true;
+        self.dev_scroll = 0.0;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Leave the dev screen (React's navigation away unmounts the page).
+    fn leave_dev_screen(&mut self) {
+        self.dev_screen = false;
+        self.dev_scroll = 0.0;
+    }
+
     pub fn open_search_screen_scoped(&mut self, query: String, slug: String) -> bool {
         let trimmed_slug = slug.trim().to_string();
         self.open_search_screen_core(&query, Some(trimmed_slug).filter(|s| !s.is_empty()))
@@ -26454,6 +27097,778 @@ fn single_download_target(selected: &[String], rows: &[SearchHit]) -> Option<Str
 
 // ── Global-search parity: the /search page's paint ──────────────────────────
 impl AppInteractions {
+    // ── Developer parity: the /dev screen's paint (React-derived; the v3
+    // snapshot carries no Developer-area frames) ─────────────────────────────
+
+    /// The /dev page's overlay paint (React's dev-tools-chrome.tsx +
+    /// dev/(tools)/page.tsx mapped onto the whole frame; z >= Z_OVERLAY +
+    /// DEV_Z_BASE). No Figma frames exist for the Developer area — the
+    /// chrome is React-derived. While no scan has landed the page paints
+    /// React's own loading shape (the layout's h-screen Skeleton). The
+    /// Phosphor card icons are not in the icon register — the interim
+    /// paints the titles without the glyphs (documented); the emoji/word
+    /// glyph slots paint React's own text.
+    fn dev_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + DEV_Z_BASE + offset;
+        let (width, height) = (self.spec.width, self.spec.height);
+        // React's body: bg-background (gray-50) full-bleed.
+        nodes.push(SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            color_rgba: DEV_BG,
+            z_index: z(1),
+        });
+        let Some(page) = self.dev_page.clone() else {
+            // React's layout Suspense fallback: one full-height Skeleton
+            // (bg-accent, rounded-md) — the whole page, chrome included.
+            nodes.push(rounded(
+                0.0,
+                0.0,
+                width,
+                height,
+                8.0,
+                DEV_SKELETON,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(2),
+            ));
+            return nodes;
+        };
+        let (content_x, content_w, pad) = self.dev_container();
+        let x = content_x + pad;
+        let w = content_w - 2.0 * pad;
+        let scroll = self.dev_scroll;
+        // ── the chrome header (DevToolsChrome) — the page's own content,
+        // scrolling under the fixed viewport like React's document ──
+        nodes.push(text_node_weighted(
+            "Development Tools",
+            x,
+            pad - scroll,
+            30.0,
+            COLOR_TEXT,
+            z(2),
+            Some(w),
+            700,
+        ));
+        nodes.push(text_node(
+            "Internal debugging and data exploration tools",
+            x,
+            pad + 36.0 + 8.0 - scroll,
+            16.0,
+            DEV_MUTED,
+            z(2),
+            Some(w),
+        ));
+        // The rail and the card grid: one shared layout computation feeds
+        // the paint and the tap dispatch alike (a painted target is
+        // exactly a tappable one).
+        let layout = self.dev_layout(page.sandbox);
+        for link in &layout.rail {
+            nodes.push(text_node(
+                link.label,
+                link.x,
+                link.y,
+                16.0,
+                COLOR_PRIMARY,
+                z(3),
+                None,
+            ));
+        }
+        let cards: Vec<&DevCard> = DEV_CARDS
+            .iter()
+            .filter(|card| !card.sandbox_only || page.sandbox)
+            .collect();
+        let cols: usize = if self.spec.name == "desktop" { 3 } else { 1 };
+        let card_gap = 24.0;
+        let card_w = (w - (cols as f64 - 1.0) * card_gap) / cols as f64;
+        let mut index = 0;
+        let mut row_y = layout.grid_y;
+        while index < cards.len() {
+            let row = &cards[index..(index + cols).min(cards.len())];
+            // Each row's cards stretch to the row's tallest (React's grid
+            // stretch); the content flows from each card's own top.
+            let row_h = row
+                .iter()
+                .map(|card| self.dev_card_height(card, card_w))
+                .fold(0.0_f64, f64::max);
+            for (col, card) in row.iter().enumerate() {
+                let card_x = x + col as f64 * (card_w + card_gap);
+                let frame = DevCardFrame {
+                    x: card_x,
+                    y: row_y,
+                    w: card_w,
+                    h: row_h,
+                    z: z(10),
+                };
+                self.dev_card_nodes(card, &frame, &mut nodes);
+            }
+            row_y += row_h + card_gap;
+            index += cols;
+        }
+        // ── the tail: Build Information, Development Tools, the variable cards ──
+        self.dev_tail_nodes(row_y, &mut nodes);
+        nodes
+    }
+
+    /// The landing's tail blocks (React's space-y-6 rhythm): the Build
+    /// Information card (the scanned build strings), the Development
+    /// Tools card (React's own static three-column copy), and the three
+    /// variable cards (their own SSR state — the loading skeleton; the
+    /// variables lane fills them in a follow-up slice).
+    fn dev_tail_nodes(&mut self, start_y: f64, nodes: &mut Vec<SceneNode>) {
+        let (content_x, content_w, _pad) = self.dev_container();
+        let x = content_x + _pad;
+        let w = content_w - 2.0 * _pad;
+        let z = Z_OVERLAY + DEV_Z_BASE + 10;
+        let page = self.dev_page.clone();
+        let mut y = start_y;
+
+        // ── the Build Information card ──
+        let build_h = self.dev_build_card_height(w);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            build_h,
+            20.0,
+            COLOR_WHITE,
+            DEV_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Build Information",
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        // The muted box (bg-muted = teal-600 @ 8% over the white card),
+        // rounded-lg, p-4.
+        let box_x = x + 20.0;
+        let box_y = y + 20.0 + 20.0 + 20.0 + 16.0;
+        let box_w = w - 40.0;
+        let box_h = build_h - (box_y - y) - 16.0 - 20.0 - 20.0;
+        nodes.push(rounded(
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            8.0,
+            Rgba(240, 245, 243, 255),
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(text_node_weighted(
+            "Environment Information",
+            box_x + 16.0,
+            box_y + 16.0,
+            16.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(box_w - 32.0),
+            500,
+        ));
+        let mut row_y = box_y + 16.0 + 24.0 + 8.0;
+        if let Some(page) = &page {
+            for (label, key) in DEV_BUILD_ROWS {
+                let value = dev_build_value(page, key).unwrap_or_default();
+                nodes.push(text_node_weighted(
+                    label,
+                    box_x + 16.0,
+                    row_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 2,
+                    None,
+                    700,
+                ));
+                let label_w = self.measure_width_at(label, 14.0);
+                if !value.is_empty() {
+                    nodes.push(text_node(
+                        &value,
+                        box_x + 16.0 + label_w + 4.0,
+                        row_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 2,
+                        Some(box_w - 32.0 - label_w - 4.0),
+                    ));
+                }
+                row_y += DEV_LINE_14 + 4.0;
+            }
+        }
+        y += build_h + 24.0;
+
+        // ── the Development Tools card ──
+        let tools_h = self.dev_tools_card_height(w);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            tools_h,
+            20.0,
+            COLOR_WHITE,
+            DEV_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Development Tools",
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        let cols = 3.0;
+        let col_gap = 16.0;
+        let col_w = (w - 40.0 - (cols - 1.0) * col_gap) / cols;
+        for (col, (heading, bullets)) in DEV_TOOLS_CARD_COLUMNS.iter().enumerate() {
+            let col_x = x + 20.0 + col as f64 * (col_w + col_gap);
+            let col_y = y + 20.0 + 20.0 + 20.0 + 20.0;
+            nodes.push(text_node_weighted(
+                heading,
+                col_x,
+                col_y,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(col_w),
+                500,
+            ));
+            let mut bullet_y = col_y + 24.0;
+            for bullet in *bullets {
+                nodes.push(text_node(
+                    &format!("• {bullet}"),
+                    col_x,
+                    bullet_y,
+                    14.0,
+                    DEV_MUTED,
+                    z + 1,
+                    Some(col_w),
+                ));
+                bullet_y += self.measure_lines(bullet, col_w) as f64 * DEV_LINE_14 + 4.0;
+            }
+        }
+        y += tools_h + 24.0;
+
+        // ── the three variable cards (their own SSR loading state) ──
+        for (title, description) in DEV_VARIABLE_CARDS {
+            let card_h = self.dev_variable_card_height(title, description, w);
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                card_h,
+                20.0,
+                COLOR_WHITE,
+                DEV_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                x + 20.0,
+                y + 22.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(w - 40.0),
+                500,
+            ));
+            nodes.push(text_node(
+                description,
+                x + 20.0,
+                y + 22.0 + 28.0 + 8.0,
+                14.0,
+                DEV_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+            // The Separator under the header.
+            let sep_y = y + 22.0 + 28.0 + 8.0 + 20.0 + 17.0;
+            nodes.push(SceneNode::Rect {
+                x: x + 20.0,
+                y: sep_y,
+                width: w - 40.0,
+                height: 1.0,
+                color_rgba: DEV_BORDER,
+                z_index: z + 1,
+            });
+            // React's own skeleton content: four skeleton variable items
+            // (the key bar, the description bar, the value field, the
+            // action pill), pulse-filled in the accent fill.
+            let content_y = sep_y + 20.0;
+            let inner_w = w - 40.0;
+            let mut item_y = content_y;
+            for _i in 0..4 {
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y,
+                    128.0,
+                    20.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y + 28.0,
+                    192.0,
+                    16.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y + 52.0,
+                    inner_w - 72.0,
+                    40.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0 + inner_w - 64.0,
+                    item_y + 54.0,
+                    64.0,
+                    36.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                item_y += 92.0 + 16.0;
+            }
+            y += card_h + 24.0;
+        }
+    }
+
+    /// The dev page's shared layout (the paint and the tap dispatch's
+    /// one computation): the rail's link rects, the grid's start, the
+    /// card buttons' rects, and the content's bottom edge (the scroll
+    /// clamp's input; the tail cards extend it as they land).
+    fn dev_layout(&mut self, sandbox: bool) -> DevLayout {
+        let (content_x, content_w, pad) = self.dev_container();
+        let x = content_x + pad;
+        let w = content_w - 2.0 * pad;
+        let rail_top = pad + 36.0 + 8.0 + 24.0 + 16.0;
+        let gap = 16.0;
+        let mut rail = Vec::new();
+        let mut lx = x;
+        let mut ly = rail_top;
+        let links: Vec<(&'static str, &'static str)> = if sandbox {
+            let mut links = vec![DEV_ANALYTICS_LINK];
+            links.extend_from_slice(DEV_RAIL_LINKS);
+            links
+        } else {
+            DEV_RAIL_LINKS.to_vec()
+        };
+        for (label, href) in links {
+            let lw = self.measure_width_at(label, 16.0);
+            if lx > x && lx + lw > x + w {
+                lx = x;
+                ly += 24.0 + gap;
+            }
+            rail.push(DevRailLink {
+                label,
+                href: href.to_string(),
+                x: lx,
+                y: ly,
+                w: lw,
+            });
+            lx += lw + gap;
+        }
+        let grid_y = ly + 24.0 + 24.0;
+        // The card grid's buttons, in render order; each button rides its
+        // card's stat row (the paint's own geometry).
+        let mut buttons = Vec::new();
+        let cards: Vec<&DevCard> = DEV_CARDS
+            .iter()
+            .filter(|card| !card.sandbox_only || sandbox)
+            .collect();
+        let cols: usize = if self.spec.name == "desktop" { 3 } else { 1 };
+        let card_gap = 24.0;
+        let card_w = (w - (cols as f64 - 1.0) * card_gap) / cols as f64;
+        let mut index = 0;
+        let mut row_y = grid_y;
+        while index < cards.len() {
+            let row = &cards[index..(index + cols).min(cards.len())];
+            let row_h = row
+                .iter()
+                .map(|card| self.dev_card_height(card, card_w))
+                .fold(0.0_f64, f64::max);
+            for (col, card) in row.iter().enumerate() {
+                let card_x = x + col as f64 * (card_w + card_gap);
+                let btn_w = self.measure_width_at(card.button, 14.0) + 24.0;
+                let desc_lines = self.measure_lines(card.description, card_w - 40.0) as f64;
+                let stat_y = row_y + 60.0 + desc_lines * DEV_LINE_14 + 16.0;
+                buttons.push(DevCardButton {
+                    href: card.href,
+                    x: card_x + card_w - 20.0 - btn_w,
+                    y: stat_y + 10.0,
+                    w: btn_w,
+                    h: 32.0,
+                });
+            }
+            row_y += row_h + card_gap;
+            index += cols;
+        }
+        // The tail blocks (space-y-6 rhythm): the Build Information
+        // card, the Development Tools card, and the three variable
+        // cards — their heights feed the content bottom (the scroll
+        // clamp's input), and the GitHub link rides the rail when the
+        // scanned SHA is commit-shaped (React's own /^[0-9a-f]{7}/
+        // rule).
+        let mut tail_y = row_y;
+        tail_y += self.dev_build_card_height(w) + card_gap;
+        tail_y += self.dev_tools_card_height(w) + card_gap;
+        for (title, description) in DEV_VARIABLE_CARDS {
+            tail_y += self.dev_variable_card_height(title, description, w) + card_gap;
+        }
+        let sha = self
+            .dev_page
+            .as_ref()
+            .and_then(|page| page.build.git_commit_sha.clone());
+        if let Some(sha) = sha {
+            if dev_sha_is_commit(&sha) {
+                // The link rides its SHA row (React renders it beside the
+                // code element): the build box's top + the heading + the
+                // SHA row's pitch, the x after the bold label + the SHA.
+                let build_y = row_y;
+                let box_x = x + 20.0 + 16.0;
+                let sha_row_y = build_y
+                    + 20.0
+                    + 20.0
+                    + 20.0
+                    + 16.0
+                    + 16.0
+                    + 24.0
+                    + 8.0
+                    + 2.0 * (DEV_LINE_14 + 4.0);
+                let label_w = self.measure_width_at("Git Commit SHA:", 14.0);
+                let sha_w = self.measure_width_at(&sha, 14.0);
+                let link_w = self.measure_width_at("(View on GitHub)", 14.0);
+                rail.push(DevRailLink {
+                    label: "(View on GitHub)",
+                    href: format!("{DEV_GITHUB_URL_PREFIX}{sha}"),
+                    x: box_x + label_w + 4.0 + sha_w + 8.0,
+                    y: sha_row_y,
+                    w: link_w,
+                });
+            }
+        }
+        // The scroll shift: the rects publish in the VISIBLE band (the
+        // tap dispatch hit-tests what the paint drew); the content
+        // bottom stays the true content height (the clamp's input).
+        let scroll = self.dev_scroll;
+        for link in rail.iter_mut() {
+            link.y -= scroll;
+        }
+        for button in buttons.iter_mut() {
+            button.y -= scroll;
+        }
+        DevLayout {
+            rail,
+            grid_y: grid_y - scroll,
+            buttons,
+            content_bottom: tail_y,
+        }
+    }
+
+    /// The Build Information card's height: the title row, the gap-5,
+    /// the muted Environment Information box (the heading, the four
+    /// label+value rows, the p-4 paddings), and the card's own paddings.
+    fn dev_build_card_height(&mut self, card_w: f64) -> f64 {
+        let inner = card_w - 2.0 * 20.0 - 2.0 * 16.0;
+        let mut rows = 0.0;
+        for (label, _key) in DEV_BUILD_ROWS {
+            let label_w = self.measure_width_at(label, 14.0);
+            let _ = label_w;
+            rows += DEV_LINE_14 + 4.0;
+        }
+        let _ = inner;
+        20.0 + 20.0 + 20.0 + 16.0 + 16.0 + 24.0 + 8.0 + rows + 16.0 + 16.0 + 20.0 + 20.0
+    }
+
+    /// The Development Tools card's height: the title row, the gap-5,
+    /// the three-column grid (the tallest column's heading + its four
+    /// bullets), and the paddings.
+    fn dev_tools_card_height(&mut self, card_w: f64) -> f64 {
+        let cols = 3.0;
+        let col_w = (card_w - 2.0 * 20.0 - 2.0 * 16.0 - (cols - 1.0) * 16.0) / cols;
+        let mut tallest = 0.0_f64;
+        for (_heading, bullets) in DEV_TOOLS_CARD_COLUMNS {
+            let mut h = 24.0; // the heading's line
+            for bullet in *bullets {
+                let _lines = self.measure_lines(bullet, col_w);
+                h += 4.0 + self.measure_lines(bullet, col_w) as f64 * DEV_LINE_14;
+            }
+            tallest = tallest.max(h);
+        }
+        20.0 + 20.0 + 20.0 + 20.0 + tallest + 20.0 + 20.0
+    }
+
+    /// One variable card's height: the 18px title + the description +
+    /// the separator + React's own skeleton content (four skeleton
+    /// variable items).
+    fn dev_variable_card_height(&mut self, _title: &str, description: &str, card_w: f64) -> f64 {
+        let _lines = self.measure_lines(description, card_w - 40.0);
+        20.0 + 28.0 + 8.0 + 20.0 + 17.0 + 20.0 + 416.0 + 20.0 + 20.0
+    }
+
+    /// React's `container mx-auto p-6` at this frame: (content_x,
+    /// content_width, padding). The container caps at Tailwind's 2xl
+    /// (1536px) centered in the 1920 frame; the 390 frame is full-width.
+    fn dev_container(&self) -> (f64, f64, f64) {
+        if self.spec.name == "desktop" {
+            (192.0, 1536.0, 24.0)
+        } else {
+            (0.0, 390.0, 24.0)
+        }
+    }
+
+    /// One card's content height: the header row (the 16px title, the
+    /// icon slot's 20px row), the gap-5, the wrapped description, the
+    /// mb-4, the stat row (the 32px count line + the 20px label line),
+    /// and the py-5 paddings.
+    fn dev_card_height(&mut self, card: &DevCard, card_w: f64) -> f64 {
+        let inner = card_w - 2.0 * 20.0;
+        let desc_lines = self.measure_lines(card.description, inner) as f64;
+        20.0 + 20.0 + 20.0 + desc_lines * DEV_LINE_14 + 16.0 + 52.0 + 20.0
+    }
+
+    /// One card's paint: the white rounded card (radius-card 20, the
+    /// #E1E1E1 border), the title (16px semibold; the icon slot's interim
+    /// is documented), the wrapped muted description, and the stat row —
+    /// the count (24px bold) + label (14px muted) at the left, React's
+    /// default Button (h-8 px-3, teal, white 14px label) at the right.
+    fn dev_card_nodes(&mut self, card: &DevCard, frame: &DevCardFrame, nodes: &mut Vec<SceneNode>) {
+        let (x, y, w, h, z) = (frame.x, frame.y, frame.w, frame.h, frame.z);
+        nodes.push(rounded(x, y, w, h, 20.0, COLOR_WHITE, DEV_BORDER, 1.0, z));
+        nodes.push(text_node_weighted(
+            card.title,
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        let desc_y = y + 20.0 + 20.0 + 20.0;
+        nodes.push(text_node(
+            card.description,
+            x + 20.0,
+            desc_y,
+            14.0,
+            DEV_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        let desc_lines = self.measure_lines(card.description, w - 40.0) as f64;
+        let stat_y = desc_y + desc_lines * DEV_LINE_14 + 16.0;
+        let slot = match card.count_key {
+            Some(key) => {
+                let value = self.dev_count_value(key);
+                match value {
+                    Some(number) => dev_count_text(number),
+                    None => String::new(),
+                }
+            }
+            None => card.slot.to_string(),
+        };
+        if !slot.is_empty() {
+            nodes.push(text_node_weighted(
+                &slot,
+                x + 20.0,
+                stat_y,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(w - 40.0),
+                700,
+            ));
+        }
+        nodes.push(text_node(
+            self.dev_stat_label(card),
+            x + 20.0,
+            stat_y + 32.0,
+            14.0,
+            DEV_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        // React's default Button (h-8 px-3, radius-md 8): the teal pill
+        // with the white 14px medium label, bottom-right of the stat row.
+        let btn_w = self.measure_width_at(card.button, 14.0) + 24.0;
+        let btn_h = 32.0;
+        let btn_x = x + w - 20.0 - btn_w;
+        let btn_y = stat_y + (52.0 - btn_h) / 2.0;
+        nodes.push(rounded(
+            btn_x,
+            btn_y,
+            btn_w,
+            btn_h,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            card.button,
+            btn_x + 12.0,
+            btn_y + 9.0,
+            14.0,
+            COLOR_WHITE,
+            z + 2,
+            Some(btn_w - 24.0),
+        ));
+    }
+
+    /// The card's stat label (React's own count-slot label; the glyph
+    /// slots carry their own labels).
+    fn dev_stat_label(&self, card: &DevCard) -> &'static str {
+        match card.count_key {
+            Some("folderCount") => "Folders",
+            Some("mcpConnectionCount") => "Enabled Connections",
+            Some("driveSyncCount") => "Active Syncs",
+            Some("indexFileRequestCount") => "Total Requests",
+            Some("permissionSetCount") => "Permission Sets",
+            Some("workflowCount") => "Workflows",
+            Some("artifactCount") => "Artifacts",
+            Some("tagCount") => "Tags",
+            Some("projectCount") => "Projects",
+            Some("integrationCount") => "Integrations",
+            Some("spendEventCount") => "Spend Events",
+            Some("poolCount") => "Pools",
+            // The glyph cards' own labels (React's stat rows).
+            None => match card.title {
+                "Operations Explorer" => "Recent Ops",
+                "PDF Load Test" => "Queue Scaling",
+                "Folder Syncs" => "Folder Syncs",
+                "Onboarding" => "Tour Steps",
+                "Announcements" => "Catalog",
+                "Platform Upsell" => "Upsell Modal",
+                "Sandbox Setup" => "Setup Modal",
+                "Free-plan Billing" => "Plan ladder",
+                "Self-serve Stripe" => "Billing",
+                "Self-serve Analytics" => "Growth & revenue",
+                _ => "",
+            },
+            _ => "",
+        }
+    }
+
+    /// The scanned count for one stats key; None publishes as an empty
+    /// slot (a visible gap — never a guessed zero).
+    fn dev_count_value(&self, key: &str) -> Option<f64> {
+        let page = self.dev_page.as_ref()?;
+        let counts = &page.counts;
+        match key {
+            "folderCount" => counts.folder_count,
+            "mcpConnectionCount" => counts.mcp_connection_count,
+            "driveSyncCount" => counts.drive_sync_count,
+            "indexFileRequestCount" => counts.index_file_request_count,
+            "permissionSetCount" => counts.permission_set_count,
+            "workflowCount" => counts.workflow_count,
+            "artifactCount" => counts.artifact_count,
+            "tagCount" => counts.tag_count,
+            "projectCount" => counts.project_count,
+            "integrationCount" => counts.integration_count,
+            "spendEventCount" => counts.spend_event_count,
+            "poolCount" => counts.pool_count,
+            _ => None,
+        }
+    }
+
+    /// The dev surface owns every tap while the page is open: the
+    /// shell's own navigation affordance stays reachable (React leaves
+    /// /dev by browser navigation, which the canvas shell does not
+    /// have) — the home-pill opens its destinations menu above the page
+    /// — and every other tap absorbs (the covered chrome must not
+    /// respond through the page).
+    fn dev_surface_tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        // The shell's own navigation affordance stays reachable (React
+        // leaves /dev by browser navigation, which the canvas shell does
+        // not have): the home-pill opens its destinations menu above the
+        // page.
+        if let Some(index) = self
+            .spec
+            .controls
+            .iter()
+            .position(|control| control.id == "home-pill")
+        {
+            let (cx, cy, cw, ch) = self.effective_rect(&self.spec.controls[index]);
+            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                self.menu = Some(index);
+                self.last_action = "menu-open:home-pill".to_string();
+                return self.outcome(1);
+            }
+        }
+        // The page's own affordances (React's Links): a rail link or a
+        // card's button publishes the tool intent (React navigates; the
+        // tool pages are follow-up slices).
+        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+        let layout = self.dev_layout(page_sandbox);
+        for button in &layout.buttons {
+            if x >= button.x
+                && x <= button.x + button.w
+                && y >= button.y
+                && y <= button.y + button.h
+            {
+                self.last_action = format!("dev-tool-intent:{}", button.href);
+                self.set_selection("dev-tool-intent".to_string(), Value::from(button.href));
+                return self.outcome(1);
+            }
+        }
+        for link in &layout.rail {
+            if x >= link.x && x <= link.x + link.w && y >= link.y && y <= link.y + 24.0 {
+                self.last_action = format!("dev-tool-intent:{}", link.href);
+                self.set_selection(
+                    "dev-tool-intent".to_string(),
+                    Value::from(link.href.clone()),
+                );
+                return self.outcome(1);
+            }
+        }
+        // The header's own link (React's Link href="/dev" — the landing's
+        // self-navigation).
+        let (content_x, _content_w, pad) = self.dev_container();
+        let title_top = pad - self.dev_scroll;
+        let title_w = self.measure_width_at("Development Tools", 30.0);
+        if x >= content_x + pad
+            && x <= content_x + pad + title_w
+            && y >= title_top
+            && y <= title_top + 36.0
+        {
+            self.last_action = "dev-tool-intent:/dev".to_string();
+            self.set_selection("dev-tool-intent".to_string(), Value::from("/dev"));
+            return self.outcome(1);
+        }
+        self.last_action = "dev-surface".to_string();
+        self.outcome(0)
+    }
+
     /// The /search results page's overlay paint (React's SearchPageInner
     /// chrome mapped onto the main column; z >= Z_OVERLAY + SEARCH_Z_BASE).
     /// No Figma frames exist for the page — the chrome is React-derived.
@@ -29648,9 +31063,122 @@ struct ParsedWorkflow {
     last_activity_at: Option<String>,
     project_id: Option<String>,
 }
-/// The stored workflows row (the paint layer derives the display
-/// stamp — the relative last-activity label — without touching the
-/// parser).
+// ── Developer parity: the /dev landing's scanned state ──────────────────────
+/// The fields the React landing renders (dev/(tools)/page.tsx): the
+/// sandbox gate, the twelve count-backed cards' counts, and the build
+/// info strings. A field the scan could not read structurally stays None
+/// (the shell paints a visible gap — never a guessed zero; a real zero
+/// publishes zero).
+#[derive(Clone)]
+struct DevPageData {
+    sandbox: bool,
+    counts: DevCounts,
+    build: DevBuildInfo,
+}
+
+#[derive(Clone)]
+struct DevCounts {
+    folder_count: Option<f64>,
+    mcp_connection_count: Option<f64>,
+    drive_sync_count: Option<f64>,
+    index_file_request_count: Option<f64>,
+    permission_set_count: Option<f64>,
+    workflow_count: Option<f64>,
+    artifact_count: Option<f64>,
+    tag_count: Option<f64>,
+    project_count: Option<f64>,
+    integration_count: Option<f64>,
+    spend_event_count: Option<f64>,
+    pool_count: Option<f64>,
+}
+
+#[derive(Clone)]
+struct DevBuildInfo {
+    namespace: Option<String>,
+    build_source: Option<String>,
+    git_commit_sha: Option<String>,
+    environment: Option<String>,
+}
+
+/// Parse the bridge's getDevPageData() output. The envelope must be an
+/// object (the extractor's contract); unknown keys ignore (React may add
+/// stats), a count that is neither a number nor a numeric string reads
+/// None, a build field that is not a string reads None.
+fn parse_dev_page_data(page_json: &str) -> Result<DevPageData, String> {
+    let value: Value =
+        serde_json::from_str(page_json).map_err(|err| format!("malformed dev page: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "malformed dev page: not an object".to_string())?;
+    let mut counts = DevCounts {
+        folder_count: None,
+        mcp_connection_count: None,
+        drive_sync_count: None,
+        index_file_request_count: None,
+        permission_set_count: None,
+        workflow_count: None,
+        artifact_count: None,
+        tag_count: None,
+        project_count: None,
+        integration_count: None,
+        spend_event_count: None,
+        pool_count: None,
+    };
+    if let Some(counts_value) = object.get("counts") {
+        if let Some(counts_object) = counts_value.as_object() {
+            let read = |key: &str| -> Option<f64> {
+                match counts_object.get(key) {
+                    Some(Value::Number(number)) => number.as_f64(),
+                    Some(Value::String(text)) => text.parse::<f64>().ok(),
+                    _ => None,
+                }
+            };
+            counts.folder_count = read("folderCount");
+            counts.mcp_connection_count = read("mcpConnectionCount");
+            counts.drive_sync_count = read("driveSyncCount");
+            counts.index_file_request_count = read("indexFileRequestCount");
+            counts.permission_set_count = read("permissionSetCount");
+            counts.workflow_count = read("workflowCount");
+            counts.artifact_count = read("artifactCount");
+            counts.tag_count = read("tagCount");
+            counts.project_count = read("projectCount");
+            counts.integration_count = read("integrationCount");
+            counts.spend_event_count = read("spendEventCount");
+            counts.pool_count = read("poolCount");
+        }
+    }
+    let build = match object.get("build") {
+        Some(build_value) => {
+            let read = |key: &str| -> Option<String> {
+                build_value
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            DevBuildInfo {
+                namespace: read("namespace"),
+                build_source: read("buildSource"),
+                git_commit_sha: read("gitCommitSha"),
+                environment: read("environment"),
+            }
+        }
+        None => DevBuildInfo {
+            namespace: None,
+            build_source: None,
+            git_commit_sha: None,
+            environment: None,
+        },
+    };
+    Ok(DevPageData {
+        sandbox: object
+            .get("sandbox")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        counts,
+        build,
+    })
+}
+
 #[derive(Clone)]
 struct WorkflowRow {
     id: String,
