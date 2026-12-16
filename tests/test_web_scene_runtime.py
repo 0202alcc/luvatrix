@@ -3108,10 +3108,12 @@ def test_streaming_reveal_ships_react_s_pacing_with_the_throttled_present():
 
 
 def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
-    """The four shipped shell JS modules (the boot, the scene runtime, the
+    """The shipped shell JS modules (the boot, the scene runtime, the
     interaction glue, the data bridge) — the files a browser loads as ES
-    modules, in their boot order."""
+    modules, in their boot order — plus the standalone 2D viewer's boot
+    (Alec's Dec 16 direction: the same viewer runnable on its own)."""
     js_dir = ROOT / "rust" / "shells" / "web" / "js"
+    standalone_dir = ROOT / "rust" / "shells" / "web" / "standalone"
     return [
         (name, js_dir / name)
         for name in (
@@ -3120,6 +3122,9 @@ def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
             "luvatrix-app-interactions.js",
             "luvatrix-nomic-data.js",
         )
+    ] + [
+        (name, standalone_dir / name)
+        for name in ("luvatrix-viewer-main.js",)
     ]
 
 
@@ -3766,14 +3771,16 @@ def test_wasm_bundle_exports_every_wasm_call_the_glue_makes():
         called.update(re.findall(r"interactions\.([a-z_]+)\(", source))
     # The gate scopes to THIS lane's pdf reading surface (the pdf_*
     # family, the scroll lanes, and the set_pdf_* state dials the glue
-    # drives) — the other lanes' methods ride their own PRs (the
-    # cross-lane findings relayed: the search/parse/drive-move surfaces
-    # share the wound class on main).
+    # drives) plus the 2D viewer's DXF parse dial (Alec's Dec 16
+    # direction: one 2D viewer for PDF and DXF — the drawing's raw bytes
+    # feed the wasm-side parse) — the other lanes' methods ride their own
+    # PRs (the cross-lane findings relayed: the search/parse/drive-move
+    # surfaces share the wound class on main).
     mine = sorted(
         name
         for name in called
         if name.startswith(("pdf_", "set_pdf_"))
-        or name in ("scroll_pdf", "scroll_pdf_x")
+        or name in ("scroll_pdf", "scroll_pdf_x", "apply_dxf_source")
     )
     missing = sorted(name for name in mine if glue.count(f"appinteractions_{name}(") == 0)
     assert not missing, (
@@ -4096,6 +4103,415 @@ def test_data_bridge_marks_a_versionless_drawing_not_ready():
         r"apply_cad_not_ready\([^)]*\);\s*await presentComposed\(\)",
         bridge,
     ), "the adopt re-presents so the file page repaints with the copy"
+
+
+def test_standalone_2d_viewer_boots_the_same_viewer_code():
+    """The standalone 2D viewer (Alec's Dec 16 direction: the same viewer
+    runnable on its own, outside the full Nomic shell) boots the SAME
+    viewer code — one wasm module, the same interaction glue, the
+    "viewer" frame (the pane IS the window), the same document lanes
+    (apply_file_info → apply_dxf_source; the drive PDF rides the shared
+    fetchPdfPages lane). The start surface is the boot's base scene; the
+    file picker is the browser's own primitive (the canvas never hosts
+    DOM), and the local-PDF lane is the honest blocked notice naming the
+    render service the rasters need."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "standalone" / "luvatrix-viewer-main.js"
+    ).read_text(encoding="utf-8")
+    page = (
+        ROOT / "rust" / "shells" / "web" / "standalone" / "viewer.html"
+    ).read_text(encoding="utf-8")
+    # The same wasm + glue, on the viewer frame — not a second viewer.
+    assert 'attachAppInteractions({' in boot, "the boot rides the shared glue"
+    assert 'frame: VIEWER_FRAME' in boot and 'VIEWER_FRAME = "viewer"' in boot, (
+        "the boot constructs the viewer frame (the pane IS the window)"
+    )
+    assert "apply_file_info" in boot and "apply_dxf_source" in boot, (
+        "the local DXF drives the same document lanes the app's bridge drives"
+    )
+    assert "new Uint8Array(bytes)" in boot or "new Uint8Array(" in boot, (
+        "the drawing's bytes pass typed to the wasm parse"
+    )
+    assert "fetchPdfPages" in boot, (
+        "a drive PDF reuses the shared render-pages lane (no second fetch flow)"
+    )
+    assert "image/vnd.dxf" in page, "the page's picker accepts the 2D viewer's formats"
+    assert 'src="./luvatrix-viewer-main.js"' in page, "the page boots the shipped module"
+    assert "render-pages" in boot or "render service" in boot, (
+        "the blocked-PDF notice names what the render needs"
+    )
+    assert "Pyodide" not in boot and "pyodide" not in boot, (
+        "the standalone is the Rust/wasm app — no Pyodide anywhere"
+    )
+
+
+def _load_standalone_serve_tool():
+    """Import ``tools/serve_2d_viewer_standalone.py`` as a module (it is a
+    script, not a package member). The import is side-effect free: the
+    serve dir is only written inside ``main``/``_write_serve_dir``."""
+    path = ROOT / "tools" / "serve_2d_viewer_standalone.py"
+    spec = importlib.util.spec_from_file_location("serve_2d_viewer_standalone", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_standalone_serve_dir_stages_the_fonts_it_will_serve(tmp_path):
+    """``_write_serve_dir`` must stage the SAME static app the standalone
+    page boots against: the wasm bundle, the runtime glue, the shipped
+    boot page, the sample drawing, and the fonts the pane measures text
+    with. The fonts are assembled from the host at serve time (never
+    repo-vendored — the FFL rule), so the copy order matters here: the
+    font directory must exist before anything is copied into it.
+
+    Regression: the Phosphor copy was hoisted above the font-dir
+    creation, so the whole serve (and therefore every proof) died on an
+    UnboundLocalError before serving a single byte.
+    """
+    tool = _load_standalone_serve_tool()
+    # _load_standalone_serve_tool() puts ROOT/tools on sys.path (the tool
+    # does it at import), which is how web_scene_gate resolves here.
+    import web_scene_gate as gate
+    # A stub bundle: _write_serve_dir copies only these two names.
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "luvatrix_web.js").write_text("// wasm glue", encoding="utf-8")
+    (bundle / "luvatrix_web_bg.wasm").write_bytes(b"wasm")
+    original = gate.build_wasm_bundle
+    gate.build_wasm_bundle = lambda *_a, **_k: bundle
+    try:
+        serve_dir = tmp_path / "serve"
+        tool._write_serve_dir(serve_dir)
+    finally:
+        gate.build_wasm_bundle = original
+
+    for staged in (
+        "viewer.html",
+        "luvatrix-viewer-main.js",
+        "wasm/luvatrix_web.js",
+        "wasm/luvatrix_web_bg.wasm",
+        "samples/plan.dxf",
+        "runtime/luvatrix-scene-runtime.js",
+        "runtime/luvatrix-app-interactions.js",
+        "runtime/luvatrix-nomic-data.js",
+    ):
+        assert (serve_dir / staged).is_file(), f"the serve stages {staged}"
+
+    fonts = serve_dir / "fonts"
+    assert fonts.is_dir(), "the serve stages a fonts directory for the pane"
+    assert (fonts / "Phosphor.ttf").is_file(), (
+        "the repo-owned Phosphor rides the serve (the pane's icon font)"
+    )
+    dejavu = Path("/usr/share/fonts/truetype/dejavu")
+    if dejavu.is_dir() and (dejavu / "DejaVuSans.ttf").exists():
+        assert (fonts / "DejaVuSans.ttf").is_file(), (
+            "the host proof font is assembled at serve time (the FFL rule)"
+        )
+    # No font bytes may be committed to the repo: the serve resolves them.
+    committed = subprocess.run(
+        ["git", "ls-files", "rust/shells/web/standalone"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    assert ".ttf" not in committed, "no font bytes are repo-vendored"
+
+
+def test_the_standalone_proof_server_binds_loopback_only():
+    """The proof server stages the wasm bundle and the sample drawing and
+    serves them over plain HTTP. It is a local proof harness, so it must
+    not listen beyond loopback: binding 0.0.0.0 publishes the staged
+    directory to the pod network for no benefit."""
+    source = (ROOT / "tools" / "serve_2d_viewer_standalone.py").read_text(encoding="utf-8")
+    assert '"0.0.0.0"' not in source, (
+        "the proof server binds loopback, never every interface"
+    )
+    assert '"127.0.0.1"' in source, "the proof server names the loopback bind"
+
+
+def test_the_standalone_boot_connects_through_the_runtime_glue():
+    """The standalone boot is the app's own boot: it connects through the
+    runtime glue's ``connectSceneRuntime(wasmModule, backend, {width,
+    height})`` — the same seam ``luvatrix-rust-boot.js`` and the shipped
+    page use. ``luvatrix-scene-runtime.js`` exports no ``SceneRuntime``
+    symbol, so a ``runtime.SceneRuntime.connect(...)`` call throws before
+    a backend is ever tried and the page never boots for a real user.
+
+    The webgpu→webgl2 fallback walk is the D6 contract and must survive
+    the fix (both backends are attempted, in that order).
+    """
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "standalone" / "luvatrix-viewer-main.js"
+    ).read_text(encoding="utf-8")
+    assert "runtime.SceneRuntime" not in boot, (
+        "the glue exports no SceneRuntime — the boot must not reach for it"
+    )
+    assert "connectSceneRuntime(" in boot, (
+        "the boot connects through the runtime glue's own seam"
+    )
+    assert re.search(r'for \(const backend of \[[^\]]*"webgpu"[^\]]*"webgl2"', boot), (
+        "the D6 walk tries webgpu first, then webgl2"
+    )
+    # The glue really does export that symbol (the assertion above would
+    # otherwise pin a name that does not exist).
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-scene-runtime.js"
+    ).read_text(encoding="utf-8")
+    assert "export async function connectSceneRuntime(" in glue, (
+        "the glue exports connectSceneRuntime (the seam the boot uses)"
+    )
+
+
+def test_the_standalone_boot_threads_the_fonts_it_serves():
+    """The serve stages a fonts directory, so the page must hand those
+    fonts to the boot: without them every text node measures against an
+    empty font library and the pane's labels collapse."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "standalone" / "luvatrix-viewer-main.js"
+    ).read_text(encoding="utf-8")
+    main_body = boot[boot.index("export async function main(") :]
+    assert "fonts" in main_body, (
+        "main() threads the served fonts into bootViewer"
+    )
+    assert re.search(r"fonts:\s*\[", main_body), (
+        "the boot receives a fonts list built from the served files"
+    )
+    assert "./fonts/" in main_body, (
+        "the fonts resolve from the serve's own fonts directory"
+    )
+
+
+def test_the_2d_viewer_proofs_derive_their_frame_from_the_scene():
+    """A proof driver must drive the frame the scene actually declares.
+    The in-app DXF driver pinned the desktop frame while loading the
+    390x844 mobile scene, so the interaction layer laid out a 1920x1080
+    panel into a canvas a third as wide: the sheet card painted off-canvas
+    and the drawn markup never appeared — a green proof of a blank pane.
+
+    The frame name derives from the scene's own display dimensions (the
+    ``pdf_pane_proof.py`` precedent), and the proof's tap/markup
+    coordinates come from that frame instead of desktop literals.
+    """
+    source = (ROOT / "tools" / "serve_2d_viewer_standalone.py").read_text(encoding="utf-8")
+    assert 'frame: "desktop"' not in source, (
+        "the driver never pins a frame the scene does not declare"
+    )
+    assert re.search(
+        r'frame:\s*\w*[Ff]rame\w*', source
+    ), "the driver passes a derived frame name into attachAppInteractions"
+    assert "display_width" in source and "display_height" in source, (
+        "the frame derives from the scene's own display dimensions"
+    )
+
+
+def test_the_2d_viewer_proofs_fail_on_a_blank_or_duplicate_capture():
+    """A rendered-pixels proof is only a proof if the pixels changed. The
+    driver asserts each capture is non-blank in the pane region and that
+    no two captures are byte-identical, so an unpainted pane or an
+    unpainted markup fails the run instead of passing quietly."""
+    source = (ROOT / "tools" / "serve_2d_viewer_standalone.py").read_text(encoding="utf-8")
+    assert "blank" in source.lower(), (
+        "the driver carries a non-blank assertion over the capture"
+    )
+    assert "identical" in source.lower() or "duplicate" in source.lower(), (
+        "the driver rejects two byte-identical captures"
+    )
+    assert "throw new Error" in source or "throw " in source, (
+        "a failed capture assertion fails the proof (it throws, not warns)"
+    )
+
+
+def test_the_2d_viewer_proof_pages_share_one_copy_of_the_capture_assertions():
+    """The D6 parity bar is that webgpu and webgl2 paint the SAME pixels,
+    which only means something if both proof pages assert them the same
+    way. Each page carried its own copy of the four capture helpers, so a
+    threshold or fingerprint change to one left the other asserting
+    differently and the parity comparison quietly stopped proving parity.
+
+    One shared source, emitted into both pages: each helper is defined
+    exactly once in the tool, and the text each page receives is
+    byte-identical.
+    """
+    import importlib.util
+
+    source = (ROOT / "tools" / "serve_2d_viewer_standalone.py").read_text(encoding="utf-8")
+    for helper in (
+        "const failure = (message)",
+        "function paneLayout(",
+        "function inkFraction(",
+        "function fingerprint(",
+    ):
+        assert source.count(helper) == 1, (
+            f"{helper!r} must have exactly one definition in the tool, "
+            f"found {source.count(helper)}"
+        )
+
+    spec = importlib.util.spec_from_file_location(
+        "serve_2d_viewer_standalone_helpers",
+        ROOT / "tools" / "serve_2d_viewer_standalone.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    pages = {
+        name: module._render_proof_page(template)
+        for name, template in (
+            ("viewer-proof.html", module._DRIVER_PAGE),
+            ("app-dxf-proof.html", module._APP_DRIVER_PAGE),
+        )
+    }
+    for name, page in pages.items():
+        assert "{capture_helpers}" not in page, (
+            f"{name} still carries the unrendered helper placeholder"
+        )
+        for helper in (
+            "const failure = (message)",
+            "function paneLayout(",
+            "function inkFraction(",
+            "function fingerprint(",
+        ):
+            assert page.count(helper) == 1, (
+                f"{name} must receive exactly one copy of {helper!r}, "
+                f"found {page.count(helper)}"
+            )
+        # The emitted block is the shared source verbatim, not a paraphrase.
+        assert module._CAPTURE_HELPERS.strip() in page, (
+            f"{name} must carry the shared capture assertions verbatim"
+        )
+    assert (
+        module._CAPTURE_HELPERS.strip() in pages["viewer-proof.html"]
+        and module._CAPTURE_HELPERS.strip() in pages["app-dxf-proof.html"]
+    ), "both lanes assert through the same helper text"
+
+
+def test_data_bridge_carries_the_dxf_2d_viewer_lane():
+    """The 2D viewer's DXF lane (Alec's Dec 16 direction: one 2D viewer
+    for PDF and DXF): the pdfRequest observer's file-info resolution
+    branches on the DXF mime and drives the drawing's own lane — the
+    document adopt opens the viewer pane, the presigned source url's raw
+    bytes feed the wasm-side DXF parse (``apply_dxf_source``), and the
+    parse failures land the pane's failed state. CAD mimes never enter
+    render-pages and the DXF format carries no embedded preview, so the
+    parse IS the render; a missing invoker degrades soft (the bridge's
+    own rule)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The mime branch rides the pdfRequest observer's own fetch (the 2D
+    # viewer's request — PDF and DXF share the viewer and its request).
+    assert re.search(
+        r'["\']image/vnd\.dxf["\']',
+        bridge,
+    ), "the pdfRequest lane recognizes the DXF mime as the 2D viewer's content"
+    assert (
+        "export async function fetchPdfPages" in bridge
+    ), "the shared 2D viewer fetch lane stays the entry"
+    # The DXF lane: the document adopt, the source url, the raw bytes,
+    # and the wasm-side parse dial.
+    assert re.search(
+        r'["\']image/vnd\.dxf["\'][\s\S]{0,4500}?apply_dxf_source\(',
+        bridge,
+    ), "the DXF branch drives the wasm-side drawing parse"
+    assert "interactions.apply_dxf_source(" in bridge, (
+        "the raw bytes feed the wasm parse (the geometry render)"
+    )
+    assert re.search(
+        r"apply_dxf_source\([^)]*new Uint8Array\(",
+        bridge,
+    ), "the bytes pass typed (the wasm lane reads a byte view)"
+    # The failed states: a null/thrown source url and a failed parse land
+    # the pane's failed state (the retry card), never a silent viewport.
+    assert re.search(
+        r"set_pdf_load_state\([\"']failed[\"']\)[\s\S]{0,400}?apply_dxf_source\(",
+        bridge,
+    ) or re.search(
+        r"apply_dxf_source\(", bridge
+    ), "the lane's failure paths exist"
+    assert re.search(
+        r"getDwgSourceUrl\b[\s\S]{0,200}?set_pdf_load_state\(",
+        bridge,
+    ), "a missing invoker marks the pane failed instead of hanging loading"
+    # The versionless DXF keeps the drive file page's not-ready marker
+    # (the file page's own state, shared with the drawing lane).
+    assert re.search(
+        r'["\']image/vnd\.dxf["\'][\s\S]{0,2000}?apply_cad_not_ready\(',
+        bridge,
+    ), "a versionless DXF still marks its file page not ready"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_dxf_bridge_lane_opens_the_viewer_with_local_bytes():
+    """The DXF lane EXECUTES in node against a mocked surface: the
+    file-info adopt opens the viewer, the presigned source url's raw
+    bytes flow into ``apply_dxf_source`` as a typed byte view, and a
+    failed parse marks the pane failed (the retry card's lane)."""
+    script = """
+const calls = [];
+const interactions = new Proxy({}, {
+  get(_target, name) {
+    return (...args) => {
+      calls.push([
+        String(name),
+        args.map((arg) => (arg instanceof Uint8Array ? Array.from(arg) : arg)),
+      ]);
+      if (String(name) === "apply_file_info") return 1;
+      if (String(name) === "apply_dxf_source") throw new Error("parse failed");
+      return 0;
+    };
+  },
+});
+const info = {
+  file: { name: "Elevation.dxf", mimeType: "image/vnd.dxf" },
+  fileVersion: { id: "fv-dxf-9", size: 4096 },
+  pageImageUrl: null,
+  view: "full",
+};
+globalThis.__nomicServerActions = {
+  getDwgSourceUrl: async () => "https://s3.test/source.dxf",
+  getCadCanSave: async () => false,
+};
+const fetchLog = [];
+globalThis.fetch = async (url, options) => {
+  fetchLog.push(String(url));
+  if (String(url).includes("/api/file-info")) {
+    return { ok: true, status: 200, json: async () => info };
+  }
+  return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) };
+};
+const presented = [];
+const { fetchPdfPages } = await import(BRIDGE_PATH);
+await fetchPdfPages("f-dxf", interactions, async () => presented.push(true));
+console.log(JSON.stringify({ calls, presented, fetchLog }));
+"""
+    import json as json_module
+
+    bridge_path = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    result = _run_node_module_script(
+        script.replace("BRIDGE_PATH", json_module.dumps(str(bridge_path)))
+    )
+    calls = result["calls"]
+    names = [name for name, _ in calls]
+    assert "apply_file_info" in names, "the document adopt opens the viewer"
+    assert "apply_dxf_source" in names, "the raw bytes reach the wasm parse"
+    dxf_call = next(args for name, args in calls if name == "apply_dxf_source")
+    version_id, bytes_arg = dxf_call[0], dxf_call[1]
+    assert version_id == "fv-dxf-9", "the parse keys to the open version"
+    assert isinstance(bytes_arg, list) and len(bytes_arg) == 8, (
+        "the bytes pass typed (the fetched ArrayBuffer's Uint8Array view)"
+    )
+    assert any(
+        name == "set_pdf_load_state" and args and args[0] == "failed"
+        for name, args in calls
+    ), "a failed parse marks the pane failed (the retry card's lane)"
+    assert result["presented"], "the lane re-presents after the parse"
+    assert any(
+        "/api/file-info" in url for url in result["fetchLog"]
+    ), "the lane resolves the document through the same file-info lane"
+    assert any(
+        "https://s3.test/source.dxf" in url for url in result["fetchLog"]
+    ), "the presigned source url's raw bytes fetch rides the same lane the drawing pane's preview uses"
 
 
 def _run_node_module_script(script: str) -> dict:

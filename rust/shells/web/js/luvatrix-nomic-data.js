@@ -3212,18 +3212,29 @@ async function renderPdfWindow(
   presentComposed,
   insertImageAsset,
   dials,
+  apiBase = "",
 ) {
   const adopt = dials?.adopt
     ?? ((id, json) => interactions.apply_render_pages(id, json));
   const bind = dials?.bind
     ?? ((id, page, synthetic, width, height, rasterDpi) =>
       interactions.bind_page_raster(id, page, synthetic, width, height, rasterDpi));
-  const renderResponse = await fetch("/api/files/render-pages", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
-  });
+  // apiBase is "" in the app (same-origin); the standalone 2D viewer
+  // names a backend origin when it serves split-origin. The default
+  // call keeps the app's plain same-origin POST shape.
+  const renderResponse = apiBase === ""
+    ? await fetch("/api/files/render-pages", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
+      })
+    : await fetch(`${apiBase}/api/files/render-pages`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
+      });
   if (renderResponse.status === 401) {
     reAuth();
     return;
@@ -3303,6 +3314,7 @@ async function fetchComparisonPage(
   interactions,
   presentComposed,
   insertImageAsset,
+  apiBase = "",
 ) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
@@ -3311,7 +3323,7 @@ async function fetchComparisonPage(
       return;
     }
     interactions.set_pdf_comparison_status("loading");
-    const response = await fetch("/api/files/render-pages", {
+    const response = await fetch(`${apiBase}/api/files/render-pages`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
@@ -3377,6 +3389,7 @@ export async function fetchPdfPages(
   interactions,
   presentComposed,
   insertImageAsset,
+  apiBase = "",
 ) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
@@ -3392,7 +3405,7 @@ export async function fetchPdfPages(
     // 1. The document: the version id the render route keys on, the page
     // count the viewer paginates over, the permission view.
     const infoResponse = await fetch(
-      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      `${apiBase}/api/file-info?fileId=${encodeURIComponent(id)}`,
       { credentials: "same-origin" },
     );
     if (infoResponse.status === 401) {
@@ -3405,6 +3418,17 @@ export async function fetchPdfPages(
     }
     const info = await infoResponse.json();
     const versionId = String(info?.fileVersion?.id ?? "").trim();
+    // The 2D viewer's DXF lane (Alec's Dec 16 direction: one 2D viewer
+    // for PDF and DXF): the mime branches here, before the versionless
+    // and render-pages paths (a DXF file's request rides the same
+    // pdfRequest, but its drawing never enters the raster route).
+    const mime = String(info?.file?.mimeType ?? "")
+      .trim()
+      .toLowerCase();
+    if (mime === "image/vnd.dxf") {
+      await openDxfDrawing(id, versionId, info, interactions, presentComposed);
+      return;
+    }
     if (!versionId) {
       stats().errors += 1;
       interactions.set_pdf_load_state("failed");
@@ -3424,11 +3448,98 @@ export async function fetchPdfPages(
       ? Math.min(Math.trunc(pageCount), PDF_PAGE_WINDOW)
       : PDF_PAGE_WINDOW;
     const pages = Array.from({ length: windowEnd }, (_, index) => index + 1);
-    await renderPdfWindow(versionId, pages, 72, interactions, presentComposed, insertImageAsset);
+    await renderPdfWindow(versionId, pages, 72, interactions, presentComposed, insertImageAsset, null, apiBase);
   } catch (error) {
     console.warn(`pdf render-pages failed: ${error}`);
     stats().errors += 1;
   }
+}
+
+// The 2D viewer's DXF lane (the branch fetchPdfPages routes to): the
+// document adopt opens the viewer pane, the presigned source url's RAW
+// bytes fetch (the same lane the drawing pane's preview rides — CAD
+// mimes never enter render-pages), and the bytes parse on the WASM side
+// (apply_dxf_source) into the sheets the pane paints. No decode step
+// here: the DXF format carries no embedded preview, so the parse IS the
+// render. The load states map onto the pane's pipeline: a missing
+// invoker, a null/thrown url, or a failed parse land the pane's failed
+// state (the retry card) — never a silent viewport.
+async function openDxfDrawing(
+  fileId,
+  versionId,
+  info,
+  interactions,
+  presentComposed,
+) {
+  if (!versionId) {
+    // The versionless DXF keeps the drive file page's not-ready marker
+    // (the drawing lane's own file-page state; no pane opens).
+    interactions.apply_cad_not_ready(fileId);
+    await presentComposed();
+    return;
+  }
+  const opened = interactions.apply_file_info(fileId, JSON.stringify(info));
+  if (opened > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+
+  const actions = await loadServerActions();
+  if (!actions?.getDwgSourceUrl) {
+    stats().dxfSourceSkipped = (stats().dxfSourceSkipped ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  let sourceUrl;
+  try {
+    sourceUrl = await actions.getDwgSourceUrl({
+      fileId,
+      fileVersionId: versionId,
+    });
+  } catch {
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  if (!sourceUrl) {
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  let sourceResponse;
+  try {
+    sourceResponse = await fetch(sourceUrl, { credentials: "omit" });
+  } catch {
+    stats().dxfSourceFailures = (stats().dxfSourceFailures ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  if (sourceResponse.status === 401) {
+    reAuth();
+    return;
+  }
+  if (!sourceResponse.ok) {
+    stats().dxfSourceFailures = (stats().dxfSourceFailures ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+    await presentComposed();
+    return;
+  }
+  const sourceBytes = await sourceResponse.arrayBuffer();
+  try {
+    const adopted = interactions.apply_dxf_source(
+      versionId,
+      new Uint8Array(sourceBytes),
+    );
+    stats().dxfDrawings = (stats().dxfDrawings ?? 0) + (adopted > 0 ? 1 : 0);
+  } catch (error) {
+    console.warn(`dxf parse failed: ${error}`);
+    stats().dxfParseFailures = (stats().dxfParseFailures ?? 0) + 1;
+    interactions.set_pdf_load_state("failed");
+  }
+  await presentComposed();
 }
 
 // The lazy-render lane: keep the reader's window ([center-2, center+3],
@@ -3445,6 +3556,7 @@ async function ensurePdfPages(
   interactions,
   presentComposed,
   insertImageAsset,
+  apiBase = "",
 ) {
   try {
     const from = Math.max(1, center - 2);
@@ -3470,6 +3582,8 @@ async function ensurePdfPages(
       interactions,
       presentComposed,
       insertImageAsset,
+      null,
+      apiBase,
     );
   } catch (error) {
     console.warn(`pdf ensure failed: ${error}`);
@@ -3614,7 +3728,7 @@ export async function fetchCadDrawing(
     // 1. The document: the version id the source lane keys on, the name
     // the chrome paints.
     const infoResponse = await fetch(
-      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      `${apiBase}/api/file-info?fileId=${encodeURIComponent(id)}`,
       { credentials: "same-origin" },
     );
     if (infoResponse.status === 401) {
