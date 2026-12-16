@@ -4911,6 +4911,670 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl_misc_lane():
 
 
 
+# ── 3D viewer parity (PG-05): the STL/node-mesh lane ────────────────────────
+# React mounts a 3D viewer for model files (kind file + mimeInfo.isModel + a
+# latestFileVersionId). The shell's Rust scene v0 vocabulary has no 3D tier
+# (node.rs: "3D nodes ... stay out of scene v0 by design"), so the lane
+# rasterizes the parsed mesh in the BRIDGE and binds the result as an image
+# asset — the same seam the CAD lane's embedded preview rides. Rasterizing on
+# the CPU also makes the frame identical across every D6 lane (the composed
+# document carries an image node, never a GPU-dependent mesh draw), which is
+# what the lane's bit-for-bit cross-lane agreement asserts.
+
+
+def test_data_bridge_carries_the_model_viewer_lane():
+    """The bridge drives the 3D viewer: a modelRequest observer (the cad
+    lane's seq dedup) resolves the file-info document, fetches the RAW model
+    bytes through the invoker's model source action, parses the mesh, and
+    binds the rasterized result — soft-degrading when the invoker is absent
+    (grep gate over the shipped source; behavior lives in the executed
+    parser/rasterizer gates below and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"const modelRequest = state\.modelRequest;[\s\S]{0,900}?fetchModelDrawing\(",
+        bridge,
+    ), "the modelRequest observer drives the model fetch"
+    assert re.search(
+        r"`\$\{modelRequest\.fileId\}:\$\{modelRequest\.seq\}`", bridge
+    ), "the dedup keys on fileId:seq (a re-tap after a close retriggers)"
+    assert "export async function fetchModelDrawing" in bridge, (
+        "the model lane is exported"
+    )
+    # The lane resolves the document through the same file-info lane. The
+    # lookup lives in the lane's own document step, so assert the guarantee
+    # structurally (helper owns the endpoint, lane calls the helper) instead
+    # of by proximity inside one function body, which extraction would break
+    # without changing behavior.
+    document_step = re.search(
+        r"async function fetchModelDocument\([\s\S]{0,1200}?\n\}", bridge
+    )
+    assert document_step, "the lane has a document step"
+    assert "/api/file-info?fileId=" in document_step.group(0), (
+        "the lane resolves the document through the same file-info lane"
+    )
+    assert re.search(r"await fetchModelDocument\(", bridge), (
+        "the model lane drives its document step"
+    )
+    assert "getModelSourceUrl" in bridge, "the source dials the invoker"
+    assert "apply_model_info" in bridge, "the document feeds the wasm state"
+    assert "apply_model_source" in bridge, "the load states feed the wasm state"
+    assert "bind_model_preview" in bridge, "the raster binds into the pane"
+    assert re.search(r'credentials:\s*"omit"', bridge), (
+        "the presigned url's fetch omits credentials (the url's own signature "
+        "authenticates)"
+    )
+    assert re.search(r"if\s*\(!actions\?\.getModelSourceUrl\b", bridge), (
+        "the optional-chain skip keeps the surface alive without the invoker"
+    )
+
+
+_STL_ASCII = """solid bracket
+facet normal 0 0 1
+  outer loop
+    vertex 0 0 0
+    vertex 2 0 0
+    vertex 0 2 0
+  endloop
+endfacet
+facet normal 0 0 1
+  outer loop
+    vertex 2 0 0
+    vertex 2 2 0
+    vertex 0 2 0
+  endloop
+endfacet
+endsolid bracket
+"""
+
+
+def _binary_stl(triangles, header=b"binary bracket"):
+    import struct
+
+    out = bytearray(header.ljust(80, b"\x00")[:80])
+    out += struct.pack("<I", len(triangles))
+    for a, b, c in triangles:
+        out += struct.pack("<3f", 0.0, 0.0, 1.0)
+        for vertex in (a, b, c):
+            out += struct.pack("<3f", *vertex)
+        out += struct.pack("<H", 0)
+    return bytes(out)
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_stl_mesh_parser_reads_ascii_and_binary():
+    """The bridge's STL parser EXECUTES against both encodings built in this
+    test. The sniff is byte-based (a binary STL's header may begin with
+    "solid", so the size arithmetic decides), negative/degenerate faces are
+    dropped rather than emitted as garbage, and a truncated or empty stream
+    yields null instead of a half-built mesh."""
+    binary = _binary_stl(
+        [
+            ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)),
+            ((2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0)),
+        ]
+    )
+    # A binary STL whose 80-byte header starts with "solid" — the classic
+    # sniffing trap.
+    solid_header = _binary_stl(
+        [((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))],
+        header=b"solid trap",
+    )
+    # A degenerate triangle (zero area) must not reach the triangle list.
+    degenerate = _binary_stl(
+        [
+            ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)),
+        ]
+    )
+    truncated = binary[: 84 + 20]
+    ascii_stl = _STL_ASCII.encode("ascii")
+
+    script = f"""
+import {{ parseStlMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const bytes = (arr) => Uint8Array.from(arr);
+const results = {{}};
+const ascii = parseStlMesh(bytes([{", ".join(str(b) for b in ascii_stl)}]));
+const bin = parseStlMesh(bytes([{", ".join(str(b) for b in binary)}]));
+const trap = parseStlMesh(bytes([{", ".join(str(b) for b in solid_header)}]));
+const degen = parseStlMesh(bytes([{", ".join(str(b) for b in degenerate)}]));
+const trunc = parseStlMesh(bytes([{", ".join(str(b) for b in truncated)}]));
+const empty = parseStlMesh(new Uint8Array(0));
+const summary = (m) => m === null ? null : {{
+  triangles: m.triangleCount,
+  positions: Array.from(m.positions),
+  bounds: m.bounds,
+}};
+results.ascii = summary(ascii);
+results.binary = summary(bin);
+results.solidHeaderTrap = summary(trap);
+results.degenerate = summary(degen);
+results.truncated = trunc === null;
+results.empty = empty === null;
+// The parser is pure: the same bytes twice give the same result.
+results.stable = JSON.stringify(parseStlMesh(bytes([{", ".join(str(b) for b in binary)}]))) === JSON.stringify(bin);
+console.log(JSON.stringify(results));
+"""
+    result = _run_node_module_script(script)
+    assert result["ascii"]["triangles"] == 2, "the ASCII STL carries 2 facets"
+    assert result["binary"]["triangles"] == 2, "the binary STL carries 2 triangles"
+    assert result["binary"]["bounds"] == {
+        "min": [0.0, 0.0, 0.0],
+        "max": [2.0, 2.0, 0.0],
+    }, "the bounds cover the mesh"
+    assert len(result["binary"]["positions"]) == 2 * 9, (
+        "two triangles emit 18 floats (3 vertices x 3 axes)"
+    )
+    assert result["solidHeaderTrap"]["triangles"] == 1, (
+        "a binary STL whose header begins with 'solid' reads as binary "
+        "(size arithmetic decides, not the magic prefix)"
+    )
+    assert result["degenerate"]["triangles"] == 1, (
+        "a zero-area facet is dropped, not emitted"
+    )
+    assert result["truncated"], "a truncated stream yields null"
+    assert result["empty"], "an empty stream yields null"
+    assert result["stable"], "the parser is deterministic"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_model_mesh_rasterizer_produces_a_deterministic_framed_bitmap():
+    """The mesh rasterizer EXECUTES: it frames the mesh's bounds with the
+    viewer's camera, shades it, and returns raw RGBA at the requested size.
+    Determinism is the load-bearing property — the composed frame must agree
+    bit-for-bit on every D6 lane, and the raster is the only lane-dependent
+    input, so identical input bytes MUST give identical pixels."""
+    script = f"""
+import {{ parseStlMesh, rasterizeMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const ascii = new TextEncoder().encode({json.dumps(_STL_ASCII)});
+const mesh = parseStlMesh(ascii);
+const a = rasterizeMesh(mesh, {{ width: 240, height: 180 }});
+const b = rasterizeMesh(mesh, {{ width: 240, height: 180 }});
+let nonBlack = 0;
+for (let i = 0; i < a.rgba.length; i += 4) {{
+  if (a.rgba[i] || a.rgba[i + 1] || a.rgba[i + 2] || a.rgba[i + 3]) nonBlack += 1;
+}}
+let opaque = 0;
+for (let i = 3; i < a.rgba.length; i += 4) if (a.rgba[i] > 0) opaque += 1;
+const degenerate = rasterizeMesh({{ positions: new Float32Array(0), triangleCount: 0 }}, {{ width: 240, height: 180 }});
+const tiny = rasterizeMesh(mesh, {{ width: 1, height: 1 }});
+const zero = rasterizeMesh(mesh, {{ width: 0, height: 0 }});
+console.log(JSON.stringify({{
+  width: a.width,
+  height: a.height,
+  length: a.rgba.length,
+  deterministic: a.rgba.every((v, i) => v === b.rgba[i]),
+  nonBlack,
+  opaque,
+  total: 240 * 180,
+  degenerateNull: degenerate === null,
+  tinyOk: tiny !== null && tiny.width === 1 && tiny.rgba.length === 4,
+  zeroNull: zero === null,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["width"] == 240 and result["height"] == 180
+    assert result["length"] == 240 * 180 * 4, "raw RGBA at the asked size"
+    assert result["deterministic"], (
+        "the raster is bit-for-bit deterministic (the D6 agreement's premise)"
+    )
+    assert result["nonBlack"] > 0, "the mesh actually paints pixels"
+    assert (
+        result["nonBlack"] < result["total"]
+    ), "the raster keeps the pane's background visible around the mesh"
+    assert result["opaque"] > 0, "the covered pixels are opaque"
+    assert result["degenerateNull"], "an empty mesh yields null, never a blank frame"
+    assert result["tinyOk"], "a 1x1 request is valid"
+    assert result["zeroNull"], "a zero-size request is rejected"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_raster_refuses_a_mesh_whose_pixel_work_would_freeze_the_frame():
+    """The triangle cap bounds PARSE work, not RASTER work. Raster cost is the
+    pixel samples each triangle's screen-space bounding box covers, so a mesh
+    comfortably inside `MESH_CAPS` can still be pathological — many large,
+    overlapping triangles. Measured before this guard existed: 500k triangles
+    inside the cap cost ~12.5s of synchronous main-thread work, which is a
+    frozen frame, not a preview. The threat model promises the caps prevent
+    exactly that freeze.
+
+    So the raster must refuse on a WORK budget, fail closed to the pane's
+    unavailable state (null), and do it promptly rather than after grinding."""
+    script = f"""
+import {{ rasterizeMesh, MESH_CAPS, MESH_RASTER_SAMPLE_BUDGET }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const tris = 120000;
+const pos = new Float32Array(tris * 9);
+for (let t = 0; t < tris; t += 1) {{
+  const base = t * 9;
+  const j = (t % 97) * 0.01;
+  pos[base] = -9 + j; pos[base + 1] = -9; pos[base + 2] = (t % 13) * 0.01;
+  pos[base + 3] = 9; pos[base + 4] = -9 + j; pos[base + 5] = 0;
+  pos[base + 6] = 9 - j; pos[base + 7] = 9; pos[base + 8] = 0.01;
+}}
+const mesh = {{
+  positions: pos,
+  triangleCount: tris,
+  bounds: {{ min: [-9, -9, 0], max: [9, 9, 1] }},
+}};
+const started = Date.now();
+const out = rasterizeMesh(mesh, {{ width: 640, height: 480 }});
+console.log(JSON.stringify({{
+  withinTriangleCap: mesh.triangleCount <= MESH_CAPS.maxTriangles,
+  budget: MESH_RASTER_SAMPLE_BUDGET,
+  refused: out === null,
+  elapsedMs: Date.now() - started,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["withinTriangleCap"], "the fixture must be inside the triangle cap"
+    assert result["budget"] > 0, "the budget is a real, positive bound"
+    assert result["refused"], (
+        "a mesh whose pixel work exceeds the budget must be refused, not "
+        "rasterized into a frozen frame"
+    )
+    assert result["elapsedMs"] < 2000, (
+        f"the refusal must be prompt, took {result['elapsedMs']}ms"
+    )
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_raster_budget_does_not_refuse_a_realistic_dense_mesh():
+    """The guard must not cost real models their preview. Measured realistic
+    ceilings at 640x480: a 262k-triangle torus (many small triangles) spends
+    ~1.6M samples and a low-poly terrain ~0.5M. The budget must leave all of
+    that enormous headroom — a budget tuned near the pathological case would
+    silently refuse legitimate models, which is the failure mode this test
+    exists to catch."""
+    script = f"""
+import {{ rasterizeMesh, MESH_RASTER_SAMPLE_BUDGET }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const nu = 512, nv = 256, r = 0.38;
+const verts = [];
+for (let i = 0; i < nu; i += 1) {{
+  const a = 2 * Math.PI * i / nu;
+  for (let j = 0; j < nv; j += 1) {{
+    const b = 2 * Math.PI * j / nv;
+    verts.push([(1 + r * Math.cos(b)) * Math.cos(a), (1 + r * Math.cos(b)) * Math.sin(a), r * Math.sin(b)]);
+  }}
+}}
+const vid = (i, j) => (i % nu) * nv + (j % nv);
+const out = [];
+for (let i = 0; i < nu; i += 1) {{
+  for (let j = 0; j < nv; j += 1) {{
+    for (const k of [vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j), vid(i + 1, j + 1), vid(i, j + 1)]) {{
+      out.push(verts[k][0], verts[k][1], verts[k][2]);
+    }}
+  }}
+}}
+const positions = new Float32Array(out);
+const mesh = {{ positions, triangleCount: positions.length / 9, bounds: {{ min: [-1.38, -1.38, -0.38], max: [1.38, 1.38, 0.38] }} }};
+const raster = rasterizeMesh(mesh, {{ width: 640, height: 480 }});
+let lit = 0;
+if (raster) {{ for (let i = 3; i < raster.rgba.length; i += 4) if (raster.rgba[i] === 255) lit += 1; }}
+console.log(JSON.stringify({{
+  triangles: mesh.triangleCount,
+  budget: MESH_RASTER_SAMPLE_BUDGET,
+  produced: raster !== null,
+  lit,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["triangles"] > 250000, "the fixture is a genuinely dense mesh"
+    # The measured realistic ceiling is ~1.6M samples; demand at least 100x.
+    assert result["budget"] >= 160_000_000, (
+        "the budget must keep large headroom over real meshes, got "
+        f"{result['budget']}"
+    )
+    assert result["produced"], "a well-formed dense mesh must still rasterize"
+    assert result["lit"] > 0, "and it must actually paint pixels"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_model_lane_feeds_the_raster_through_the_asset_seam():
+    """The lane's bind contract: the raster arrives as raw RGBA (the runtime's
+    insert_asset seam takes RGBA bytes, not an encoded image), so the bridge
+    must hand the boot the plain pixel buffer — the boot decodes nothing and
+    binds the id the pane's image node names.
+
+    The lane is two functions: `drawModelMesh` owns the parse/raster/bind legs
+    and `fetchModelDrawing` drives them, so both are in scope here and the
+    driver must actually reach the mesh step.
+    """
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+
+    def body(signature):
+        """The source of one bridge function, from its signature to the next
+        top-level declaration."""
+        start = bridge.index(signature)
+        rest = bridge[start:]
+        cut = min(
+            (rest.index(mark, 10) for mark in ("\nfunction ", "\nconst ") if mark in rest[10:]),
+            default=len(rest),
+        )
+        return rest[:cut]
+
+    driver = body("export async function fetchModelDrawing(")
+    drawn = body("async function drawModelMesh(")
+    bound = body("async function bindModelRaster(")
+    # The driver reaches the mesh step, the mesh step reaches the bind, and the
+    # bind is where the raster becomes the pane's image. Following the chain
+    # rather than demanding one function keeps the refactor honest: drop any
+    # link and the lane stops painting.
+    assert re.search(r"await drawModelMesh\(", driver), (
+        "the driver reaches the mesh step through drawModelMesh"
+    )
+    assert re.search(r"await bindModelRaster\(", drawn), (
+        "the mesh step reaches the bind through bindModelRaster"
+    )
+    assert re.search(r"rasterizeMesh\(", drawn), "the lane rasterizes the mesh"
+    assert re.search(r"insertRawRgbaAsset|insertRgbaAsset", drawn + bound), (
+        "the raster reaches the runtime through the RAW-RGBA asset seam"
+    )
+    assert re.search(r"bind_model_preview\(", bound), "the bound id reaches the pane"
+    # No encoded-image round trip: the raster is already pixels.
+    assert "decodeImageBytesRgba" not in driver + drawn, (
+        "the lane must not re-decode its own RGBA through the image decoder"
+    )
+
+
+_OBJ_QUAD = """
+# a unit quad as one quad face plus a triangle
+v 0 0 0
+v 2 0 0
+v 2 2 0
+v 0 2 0
+vn 0 0 1
+f 1 2 3 4
+f 1/1 2/1 3/1
+"""
+
+
+def _glb(triangles):
+    """A minimal GLB: one mesh, one primitive, POSITION float3 + uint16 indices."""
+    import struct
+
+    verts = []
+    indices = []
+    for triangle in triangles:
+        for vertex in triangle:
+            indices.append(len(verts) // 3)
+            verts.extend(vertex)
+    bin_chunk = struct.pack(f"<{len(verts)}f", *verts)
+    bin_chunk += struct.pack(f"<{len(indices)}H", *indices)
+    bin_chunk += b"\x00" * ((4 - len(bin_chunk) % 4) % 4)
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": len(verts) // 3,
+                "type": "VEC3",
+                "min": [0.0, 0.0, 0.0],
+                "max": [2.0, 2.0, 0.0],
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5123,
+                "count": len(indices),
+                "type": "SCALAR",
+            },
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(verts) * 4},
+            {
+                "buffer": 0,
+                "byteOffset": len(verts) * 4,
+                "byteLength": len(indices) * 2,
+            },
+        ],
+        "buffers": [{"byteLength": len(bin_chunk)}],
+    }
+    json_chunk = json.dumps(gltf).encode("utf-8")
+    json_chunk += b" " * ((4 - len(json_chunk) % 4) % 4)
+    total = 12 + 8 + len(json_chunk) + 8 + len(bin_chunk)
+    out = bytearray(struct.pack("<III", 0x46546C67, 2, total))
+    out += struct.pack("<II", len(json_chunk), 0x4E4F534A) + json_chunk
+    out += struct.pack("<II", len(bin_chunk), 0x004E4942) + bin_chunk
+    return bytes(out)
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_obj_and_gltf_meshes_parse_through_the_same_contract():
+    """The lane's other two formats land on the SAME mesh contract as STL
+    (positions/triangleCount/bounds), so the rasterizer and the pane never
+    learn the file's format. OBJ fan-triangulates n-gons exactly as the web
+    runtime's own parseObj does (a 4-gon becomes 2 triangles); GLB decodes
+    the JSON+BIN chunks' POSITION accessor and index accessor. A stream that
+    declares a format it does not carry yields null, never a partial mesh."""
+    glb = _glb(
+        [
+            ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)),
+            ((2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0)),
+        ]
+    )
+    bad_magic = bytes([0, 0, 0, 0]) + glb[4:]
+
+    script = f"""
+import {{ parseObjMesh, parseGlbMesh, parseModelMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const enc = (s) => new TextEncoder().encode(s);
+const bytes = (arr) => Uint8Array.from(arr);
+const summary = (m) => m === null ? null : {{
+  triangles: m.triangleCount,
+  positions: m.positions.length,
+  bounds: m.bounds,
+}};
+const obj = parseObjMesh(enc({json.dumps(_OBJ_QUAD)}));
+const glbMesh = parseGlbMesh(bytes([{", ".join(str(b) for b in glb)}]));
+const viaDispatchObj = parseModelMesh(enc({json.dumps(_OBJ_QUAD)}), "model/obj");
+const viaDispatchGlb = parseModelMesh(bytes([{", ".join(str(b) for b in glb)}]), "model/gltf-binary");
+const notGlb = parseGlbMesh(bytes([{", ".join(str(b) for b in bad_magic)}]));
+const empty = parseObjMesh(enc(""));
+const junk = parseModelMesh(enc("hello"), "model/stl");
+console.log(JSON.stringify({{
+  obj: summary(obj),
+  glb: summary(glbMesh),
+  dispatchObj: summary(viaDispatchObj),
+  dispatchGlb: summary(viaDispatchGlb),
+  objMatchesDispatch: JSON.stringify(obj) === JSON.stringify(viaDispatchObj),
+  glbMatchesDispatch: JSON.stringify(glbMesh) === JSON.stringify(viaDispatchGlb),
+  notGlb: notGlb === null,
+  empty: empty === null,
+  junk: junk === null,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["obj"]["triangles"] == 3, (
+        "a 4-gon fan-triangulates to 2 triangles plus the explicit triangle = 3"
+    )
+    assert result["obj"]["positions"] == 3 * 9, "3 triangles x 3 vertices x 3 axes"
+    assert result["glb"]["triangles"] == 2, "the GLB carries 2 indexed triangles"
+    assert result["glb"]["bounds"] == {
+        "min": [0.0, 0.0, 0.0],
+        "max": [2.0, 2.0, 0.0],
+    }, "the GLB bounds cover the mesh"
+    assert result["objMatchesDispatch"], "the MIME dispatcher routes obj to the same parser"
+    assert result["glbMatchesDispatch"], "the MIME dispatcher routes glb to the same parser"
+    assert result["notGlb"], "a GLB with a bad magic yields null"
+    assert result["empty"], "an empty OBJ yields null"
+    assert result["junk"], "a stream that is not a mesh yields null"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_mesh_parsers_enforce_their_resource_caps():
+    """The threat-model cap: a hostile model must not be able to make the
+    parser allocate without bound. A mesh claiming more triangles than the
+    cap, or an oversized stream, is refused outright (null) rather than
+    partially parsed — the pane then shows its unavailable state instead of
+    freezing the frame."""
+    import struct
+
+    # A binary STL whose declared triangle count is absurd, padded so the
+    # size arithmetic cannot reject it on length alone.
+    huge = bytearray(b"x" * 80) + struct.pack("<I", 0xFFFFFFFF)
+    huge += b"\x00" * (50 * 4)
+    script = f"""
+import {{ parseStlMesh, MESH_CAPS }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const huge = Uint8Array.from([{", ".join(str(b) for b in huge)}]);
+console.log(JSON.stringify({{
+  caps: MESH_CAPS,
+  huge: parseStlMesh(huge) === null,
+  smallCapPositive: MESH_CAPS.maxTriangles > 0 && MESH_CAPS.maxBytes > 0,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["caps"]["maxTriangles"] > 0
+    assert result["caps"]["maxBytes"] > 0
+    assert result["huge"], "an absurd declared triangle count is refused"
+
+
+# ── the 3D model pane's proof tool (tools/model_pane_proof.py) ──────────────
+# The proof's browser half needs Chrome and the wasm toolchain, so these
+# gates pin the half that decides what the browser is SHOWN: the STL fixture
+# the raster comes from, and the document surgery that narrows the composed
+# frame to the one image node carrying real pixels. A drift there would make
+# the D6 comparison vacuous (an empty frame passes every band), which is the
+# failure mode worth a test rather than a screenshot.
+
+
+def _model_proof_module():
+    import importlib.util as _importlib_util
+
+    spec = _importlib_util.spec_from_file_location(
+        "model_pane_proof_under_test", ROOT / "tools" / "model_pane_proof.py"
+    )
+    module = _importlib_util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_model_proof_stl_fixture_parses_through_the_shipped_parser():
+    """The proof's own mesh must be a real mesh: the shipped parser reads it,
+    it carries the triangles the fixture intends, and its stored normals are
+    zeros — so the raster's shading provably comes from the geometry, not
+    from normals the fixture handed over."""
+    import struct
+
+    stl = _model_proof_module()._bracket_stl()
+    assert stl[:5] != b"solid", "the fixture is binary, not ASCII"
+    declared = struct.unpack("<I", stl[80:84])[0]
+    assert declared == 12, f"the bracket carries 12 facets, got {declared}"
+    assert len(stl) == 84 + declared * 50, "the fixture is exactly one record per facet"
+    # Every stored normal triple is zero: the parser must derive shading.
+    for index in range(declared):
+        base = 84 + index * 50
+        normal = struct.unpack("<3f", stl[base : base + 12])
+        assert normal == (0.0, 0.0, 0.0), f"facet {index} stores a normal"
+
+    script = f"""
+import {{ parseStlMesh }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const stl = Uint8Array.from([{", ".join(str(b) for b in stl)}]);
+const mesh = parseStlMesh(stl);
+console.log(JSON.stringify({{
+  parsed: mesh !== null,
+  triangles: mesh ? mesh.triangleCount : 0,
+  bounds: mesh ? mesh.bounds : null,
+}}));
+"""
+    result = _run_node_module_script(script)
+    assert result["parsed"], "the shipped parser reads the proof's STL"
+    assert result["triangles"] == 12
+    # The bracket spans 8 units in x and 7 in y — a mesh with real extent, so
+    # the raster's framing has something to fit (a degenerate cloud would
+    # produce an empty bitmap and a vacuous comparison).
+    bounds = result["bounds"]
+    assert bounds["max"][0] - bounds["min"][0] == pytest.approx(8.0)
+    assert bounds["max"][1] - bounds["min"][1] == pytest.approx(7.0)
+
+
+def test_model_proof_frame_surgery_keeps_only_the_bound_raster():
+    """The proof narrows the composed frame to the single image node carrying
+    payload bytes. Payload-less image nodes must drop (the wire-prep rule),
+    the bound one must survive, and every non-image node must keep its
+    original ORDER — painter order is list order, so a reorder would change
+    the pixels the D6 lanes compare."""
+    module = _model_proof_module()
+    document = {
+        "frame": {
+            "nodes": [
+                {"type": "clear"},
+                {"type": "image", "image_id": "pin-icon-1", "z_index": 3},
+                {"type": "rect", "z_index": 9000},
+                {"type": "text", "text": "Bracket.stl"},
+                {"type": "image", "image_id": "asset-m1", "z_index": 9004},
+                {"type": "image", "image_id": "avatar", "z_index": 1},
+                {"type": "rect", "z_index": 9005},
+            ]
+        }
+    }
+    narrowed = module._bind_raster_into_frame(document, "asset-m1")
+    kept = narrowed["frame"]["nodes"]
+    assert [node["type"] for node in kept] == [
+        "clear",
+        "rect",
+        "text",
+        "image",
+        "rect",
+    ], f"only the bound image survives, in place: {kept}"
+    assert kept[3]["image_id"] == "asset-m1"
+    # The source document is untouched (the proof reuses the dumps).
+    assert len(document["frame"]["nodes"]) == 7
+
+
+def test_model_proof_frame_surgery_refuses_a_frame_with_no_bound_raster():
+    """A frame that never bound the raster would render as an empty viewport
+    and pass every differential band — the vacuous-comparison failure. The
+    proof must refuse it loudly instead."""
+    module = _model_proof_module()
+    document = {
+        "frame": {
+            "nodes": [
+                {"type": "clear"},
+                {"type": "image", "image_id": "some-other-asset"},
+            ]
+        }
+    }
+    with pytest.raises(RuntimeError, match="asset-m1"):
+        module._bind_raster_into_frame(document, "asset-m1")
+
+
+def test_model_proof_pins_the_rust_toolchain_the_gate_pins():
+    """The proof shelling out to bare `cargo` inherits the machine default.
+    This workspace needs the pinned 1.95.0 — an older default cannot even
+    parse the lockfile ("feature edition2024 is required") and dies before
+    compiling, so the proof only passed when the pin was exported by hand.
+    The command must name the pin explicitly, exactly as the sibling wasm gate
+    (`web_scene_gate.py`) does, so a default-toolchain box runs it unchanged."""
+    module = _model_proof_module()
+    command = module._rust_proof_command()
+    assert command[0] == "cargo"
+    assert command[1] == "+1.95.0", (
+        "the proof must select the pinned toolchain, not the machine default: "
+        f"{command[:3]}"
+    )
+    assert "--test" in command and "model_pane_proof" in command, (
+        "it still runs the proof test itself"
+    )
+
+
+def test_model_proof_reports_environment_gaps_instead_of_claiming_a_pass():
+    """The PM's rule: a missing Chrome or wasm-bindgen is an environment gap
+    that must be REPORTED, never scored as the bar passing."""
+    module = _model_proof_module()
+    gaps = module._environment_gaps()
+    assert isinstance(gaps, list)
+    for gap in gaps:
+        assert isinstance(gap, str) and gap.strip()
+        assert "not installed" in gap, f"a gap names what is missing: {gap}"
+
+
 def test_data_bridge_carries_the_welcome_step_lane():
     """PG-01 (the #463 boundary item): React's `/welcome/[step]` stepper.
     The lane scans the page through the invoker's getWelcomeStepPageData

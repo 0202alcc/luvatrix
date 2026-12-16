@@ -2242,6 +2242,14 @@ struct CadLayout {
     close: (f64, f64, f64, f64),
 }
 
+/// The 3D model pane's shared layout (the paint and the tap hit-testing's
+/// one source): the full-bleed panel rect and the Close control (React's
+/// model viewer header carries no Save — the shell cannot edit a mesh).
+struct ModelLayout {
+    panel: (f64, f64, f64, f64),
+    close: (f64, f64, f64, f64),
+}
+
 /// One stacked page card in frame coordinates: (page, x, y, width,
 /// height), scroll-applied.
 type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
@@ -2653,6 +2661,12 @@ pub struct AppInteractions {
     /// not-ready adopt): the file page paints React's not-ready copy for
     /// it until the same file's adopt names a version.
     cad_not_ready: Option<String>,
+    /// 3D viewer parity (PG-05): the pending model request (the
+    /// cadRequest seq pattern) and the open model pane's data (None
+    /// until a file-info adopt names one).
+    model_request: Option<ModelRequest>,
+    model_seq: u64,
+    model: Option<ModelDocument>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -7552,6 +7566,31 @@ impl AppInteractions {
                     }),
                 })
             }),
+            // 3D viewer parity: the pending model request and the open
+            // model pane's data (None until a file-info adopt names one).
+            "modelRequest": match &self.model_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "model": self.model.as_ref().map(|model| {
+                json!({
+                    "fileId": model.file_id,
+                    "fileName": model.file_name,
+                    "fileVersionId": model.file_version_id,
+                    "open": model.open,
+                    "phase": model.phase.as_str(),
+                    "preview": model.preview.as_ref().map(|preview| {
+                        json!({
+                            "assetId": preview.asset_id,
+                            "width": preview.width,
+                            "height": preview.height,
+                        })
+                    }),
+                })
+            }),
             // Drive slice 2: the open drive row menu (the file id + the
             // gated option rects, the harness's click targets).
             "driveRowMenu": match &self.drive_row_menu {
@@ -8426,6 +8465,66 @@ impl AppInteractions {
     pub fn close_cad(&mut self) -> TapOutcome {
         if self.close_cad_core() {
             self.last_action = "cad-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Request the 3D model pane (the model lane's producer contract): the
+    /// request publishes as `modelRequest` {fileId, seq} — the cadRequest
+    /// seq pattern, never touching lastAction, erroring only on a blank
+    /// file id. Returns the request's seq.
+    pub fn request_model(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_model_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the model slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the source lane keys
+    /// on and the name the chrome paints. The adopt IS the open intent; a
+    /// new version clears the bound raster. Returns 1 when the document
+    /// changed, 0 when identical.
+    pub fn apply_model_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_model_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one source-lane outcome for the open model (React's viewer
+    /// load states): `ready` (a presigned source url resolved),
+    /// `unavailable` (the action returned null, or the mesh did not parse),
+    /// `error` (the action threw). A response for a version other than the
+    /// open document's is a stale race and errors.
+    pub fn apply_model_source(
+        &mut self,
+        file_version_id: String,
+        status: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_model_source_core(&file_version_id, &status)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one rasterized mesh (the bridge's asset-table entry) to the
+    /// open model: the paint emits the asset's image node, aspect-fit into
+    /// the viewport, and the loading label yields. A bind for another
+    /// version is a stale race and errors.
+    pub fn bind_model_preview(
+        &mut self,
+        file_version_id: String,
+        asset_id: String,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_model_preview_core(&file_version_id, &asset_id, width, height)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open model pane (the pane's Close affordance). The
+    /// document's DATA stays published (open=false) so a producer re-open
+    /// shows the already bound raster — never a blank slate.
+    pub fn close_model(&mut self) -> TapOutcome {
+        if self.close_model_core() {
+            self.last_action = "model-close".to_string();
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -9975,6 +10074,9 @@ impl AppInteractions {
         // (the clear-before-paint rule covers both panes — one pane is
         // open at a time, the destinations-exclusive lifecycle).
         let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
+        // 3D viewer parity: the model pane masks exactly like the cad pane
+        // (same FileViewerContainer geometry).
+        let model_screen_open = self.model.as_ref().is_some_and(|model| model.open);
         for node in document.frame.nodes.iter() {
             // Developer parity: the /dev page replaces the app chrome
             // ENTIRELY (React's own layout — the dev route group renders
@@ -9989,7 +10091,9 @@ impl AppInteractions {
             if misc_full_frame && !matches!(node, SceneNode::Clear { .. }) {
                 continue;
             }
-            if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
+            if (pdf_screen_open || cad_screen_open || model_screen_open)
+                && !matches!(node, SceneNode::Clear { .. })
+            {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
                 }
@@ -10350,6 +10454,9 @@ impl AppInteractions {
             cad_seq: 0,
             cad: None,
             cad_not_ready: None,
+            model_request: None,
+            model_seq: 0,
+            model: None,
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -10864,6 +10971,46 @@ impl AppInteractions {
     /// The cad close with a plain boolean, for the native tests.
     pub fn close_cad_native(&mut self) -> bool {
         self.close_cad_core()
+    }
+
+    /// The model request with plain error text, for the native tests.
+    pub fn request_model_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_model_core(file_id)
+    }
+
+    /// The model file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_model_info_native(
+        &mut self,
+        file_id: &str,
+        info_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_model_info_core(file_id, info_json)
+    }
+
+    /// The model source adopt with plain error text, for the native tests.
+    pub fn apply_model_source_native(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        self.apply_model_source_core(file_version_id, status)
+    }
+
+    /// The model raster bind with plain error text, for the native tests.
+    pub fn bind_model_preview_native(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_model_preview_core(file_version_id, asset_id, width, height)
+    }
+
+    /// The model close with a plain boolean, for the native tests.
+    pub fn close_model_native(&mut self) -> bool {
+        self.close_model_core()
     }
 
     /// The project detail parse with plain error text, for the native
@@ -12926,6 +13073,10 @@ impl AppInteractions {
             if let Some(cad) = &mut self.cad {
                 cad.open = false;
             }
+            // One file page, one viewer: the 3D model pane yields too.
+            if let Some(model) = &mut self.model {
+                model.open = false;
+            }
             self.pdf = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -13174,6 +13325,10 @@ impl AppInteractions {
             if let Some(pdf) = &mut self.pdf {
                 pdf.open = false;
             }
+            // One file page, one viewer: the 3D model pane yields too.
+            if let Some(model) = &mut self.model {
+                model.open = false;
+            }
             self.cad = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -13307,6 +13462,166 @@ impl AppInteractions {
         }
     }
 
+    /// The portable core behind `request_model_core` (String errors): the
+    /// request publishes as `modelRequest` {fileId, seq} — deliberately NOT
+    /// a selection key, so a re-tap of the same model after a close
+    /// retriggers the fetch. Never touches lastAction.
+    fn request_model_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("model request needs a file id".to_string());
+        }
+        self.model_seq += 1;
+        self.model_request = Some(ModelRequest {
+            file_id: id.to_string(),
+            seq: self.model_seq,
+        });
+        Ok(self.model_seq as u32)
+    }
+
+    /// The portable core behind `apply_model_info` (String errors): the
+    /// file-info adopt IS the open intent (the cad lane's rule). A new
+    /// version clears the bound preview (its raster belongs to the old
+    /// mesh); re-adopting the SAME version keeps it (the preview is the
+    /// cache the re-open shows).
+    fn apply_model_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        let same_document = matches!(
+            &self.model,
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let preview_kept = if same_document {
+            self.model.as_ref().expect("checked above").preview.clone()
+        } else {
+            None
+        };
+        let next = ModelDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            open: true,
+            phase: ModelPhase::Loading,
+            preview: preview_kept,
+        };
+        let changed = match &self.model {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || !existing.open
+            }
+            None => true,
+        };
+        if changed {
+            // The surface switched: open menus and the chat's search dialog
+            // are the previous surface's transient state (the cad adopt's
+            // rule). A landing document also FULFILS whatever producer
+            // request was pending and closes the cad and pdf panes — one
+            // file page carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_dialog = None;
+            self.model_request = None;
+            if let Some(cad) = &mut self.cad {
+                cad.open = false;
+            }
+            if let Some(pdf) = &mut self.pdf {
+                pdf.open = false;
+            }
+            self.model = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_model_source` (String errors): the
+    /// source response carries React's model viewer load state — a presigned
+    /// url resolved (`ready`), a null one (`unavailable`), a thrown fetch
+    /// (`error`). Keyed to the open document's version: a response for
+    /// another version is a stale race and errors.
+    fn apply_model_source_core(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        let document = self.model.as_mut().ok_or_else(|| {
+            "a model source response arrived with no open model document".to_string()
+        })?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "the model source response is for a different file version (open {}, response {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let phase = match status.trim() {
+            "ready" => ModelPhase::Ready,
+            "unavailable" => ModelPhase::Unavailable,
+            "error" => ModelPhase::Error,
+            other => return Err(format!("unknown model source status: {other}")),
+        };
+        if document.phase == phase {
+            return Ok(0);
+        }
+        document.phase = phase;
+        Ok(1)
+    }
+
+    /// The portable core behind `bind_model_preview` (String errors): the
+    /// cad bind's guards — a non-blank asset id, positive finite raster
+    /// dimensions, and the open document's version key. A rebind replaces
+    /// the raster (a re-render's own asset).
+    fn bind_model_preview_core(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a model preview bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a model preview bind requires positive finite dimensions".to_string());
+        }
+        let document = self.model.as_mut().ok_or_else(|| {
+            "a model preview bind arrived with no open model document".to_string()
+        })?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "a model preview bind is for a different file version (open {}, bind {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let preview = ModelPreview {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+        };
+        if document.preview.as_ref() == Some(&preview) {
+            return Ok(0);
+        }
+        document.preview = Some(preview);
+        Ok(1)
+    }
+
+    /// The portable core behind `close_model` (a plain boolean). The
+    /// document's DATA stays published (the render-cache rule) so a producer
+    /// re-open shows the already bound raster.
+    fn close_model_core(&mut self) -> bool {
+        match &mut self.model {
+            Some(model) if model.open => {
+                model.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The open pane's full-bleed panel rect (the geometry that needs no
     /// measurement): desktop takes the main column beside the sidebar
     /// (the React split view), mobile the whole frame.
@@ -13345,6 +13660,46 @@ impl AppInteractions {
             )
         } else {
             (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open model pane's full-bleed panel rect (the cad lane's geometry,
+    /// read off the model document — both panes paint the same React
+    /// FileViewerContainer, so they share its chrome constants).
+    fn model_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let model = self.model.as_ref()?;
+        if !model.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        Some(if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
+            )
+        } else {
+            (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open model pane's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect and the Close
+    /// control (the row's rightmost action — the model viewer has no Save).
+    fn model_layout(&self) -> Option<ModelLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.model_panel_rect()?;
+        let _ = panel_h;
+        let action_y = panel_y + (CAD_HEADER_H - CAD_BUTTON_H) / 2.0;
+        let close = (
+            panel_x + panel_w - CAD_HEADER_INSET - CAD_CLOSE_W,
+            action_y,
+            CAD_CLOSE_W,
+            CAD_BUTTON_H,
+        );
+        Some(ModelLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            close,
         })
     }
 
@@ -15678,6 +16033,17 @@ impl AppInteractions {
             }
             Some("application/acad") => {
                 let _ = self.request_cad_core(&entry.id);
+            }
+            // 3D viewer parity (PG-05): only the formats the bridge can
+            // actually parse open the model lane — STL, OBJ, and
+            // glTF-binary. The rest of React's isModel set (FBX, PLY, 3MF,
+            // 3DS, USDZ, 3DM, VRML, Collada, glTF-JSON) stays on the
+            // existing path: the file page opens, no viewer mounts, and
+            // nothing claims support the parser does not have. BIM types
+            // are their own category with their own dedicated route and
+            // must not be swallowed here.
+            Some(mime) if model_mime_supported(mime) => {
+                let _ = self.request_model_core(&entry.id);
             }
             _ => {}
         }
@@ -18879,6 +19245,20 @@ impl AppInteractions {
         if self.misc_screen.is_some() {
             return self.misc_overlay_nodes();
         }
+        // 3D viewer parity (PG-05): the open model pane replaces the chat
+        // overlays wholesale (the cad pane's rule — the pane is the surface
+        // now). Painted BEFORE the cad pane for the same one-pane reason:
+        // the destinations-exclusive lifecycle keeps at most one open, so
+        // the order only matters for a frame mid-transition.
+        if let Some(layout) = self.model_layout() {
+            let model = self
+                .model
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
+            return model_overlay_nodes(&model, &layout);
+        }
+
         // CAD viewers parity: the open drawing pane replaces the chat
         // overlays wholesale (the pdf pane's rule — the pane is the
         // surface now, and the chat's transient overlays return when the
@@ -29898,8 +30278,150 @@ fn centered_text(
         box_height_px: Some(h),
     }
 }
-// ── Phase 1 (PLT-4026): the data-layer helpers ──────────────────────────────
+// ── 3D viewer parity (PG-05): the model pane's paint ────────────────────────
 
+/// The open model pane's node set. The layout READS the React file viewer's
+/// container (the CAD lane's reads, shared chrome): a full-bleed white
+/// surface, a 36px header band (h-9, px-3) with the model's name as a 12px
+/// text-xs label at the left and the Close control at the right, then a
+/// full-bleed viewport beneath a pt-[35px] top inset. The viewport's content
+/// is the phase: the loader label, the mesh raster the bridge produced
+/// (aspect-fit and centered — the same fit rule as the pdf rasters), or the
+/// unavailable headline block.
+///
+/// The raster is a plain `Image` node. That is deliberately the whole point
+/// of the design: the composed frame carries no 3D node, so every D6 lane
+/// sees an identical document and the only lane-dependent step in the
+/// comparison is `present_scene` itself.
+fn model_overlay_nodes(model: &ModelDocument, layout: &ModelLayout) -> Vec<SceneNode> {
+    let mut nodes: Vec<SceneNode> = Vec::new();
+    let (px, py, pw, ph) = layout.panel;
+    // The pane surface: the React FileViewerContainer's own bg-background —
+    // full-bleed, square corners, no floating shadow (the pane docks).
+    nodes.push(SceneNode::Rect {
+        x: px,
+        y: py,
+        width: pw,
+        height: ph,
+        color_rgba: COLOR_WHITE,
+        z_index: Z_OVERLAY,
+    });
+    // The header band's border-b.
+    nodes.push(SceneNode::Rect {
+        x: px,
+        y: py + CAD_HEADER_H,
+        width: pw,
+        height: 1.0,
+        color_rgba: COLOR_BORDER,
+        z_index: Z_OVERLAY + 1,
+    });
+    // The name: the header's text-xs label at the left, truncating before
+    // the actions.
+    let name_max = (layout.close.0 - CAD_ACTION_GAP) - (px + CAD_HEADER_INSET) - CAD_HEADER_INSET;
+    nodes.push(text_node(
+        model.file_name.as_deref().unwrap_or("Model"),
+        px + CAD_HEADER_INSET,
+        py + (CAD_HEADER_H - 17.0) / 2.0,
+        12.0,
+        COLOR_TEXT,
+        Z_OVERLAY + 4,
+        Some(name_max),
+    ));
+    // The Close control: the row's rightmost action (the model viewer has
+    // no Save — the shell cannot edit a mesh).
+    {
+        let (bx, by, bw, bh) = layout.close;
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            Z_OVERLAY + 3,
+        ));
+        nodes.push(centered_text(
+            "Close",
+            bx,
+            by,
+            bw,
+            bh,
+            13.0,
+            COLOR_TEXT,
+            Z_OVERLAY + 4,
+        ));
+    }
+    let viewport = (px, py + CAD_VIEWPORT_TOP, pw, ph - CAD_VIEWPORT_TOP);
+    match model.phase {
+        ModelPhase::Loading => {
+            let (vx, vy, vw, vh) = viewport;
+            nodes.push(centered_text(
+                "Loading model…",
+                vx,
+                vy,
+                vw,
+                vh,
+                14.0,
+                COLOR_MUTED,
+                Z_OVERLAY + 5,
+            ));
+        }
+        ModelPhase::Ready => {
+            // The bridge's rasterized mesh, aspect-fit and centered in the
+            // viewport. A ready pane without a raster paints the empty
+            // viewport (the unsupported-sub-format case — reported).
+            if let Some(preview) = &model.preview {
+                let (vx, vy, vw, vh) = viewport;
+                let scale = (vw / preview.width).min(vh / preview.height);
+                let (dw, dh) = (preview.width * scale, preview.height * scale);
+                nodes.push(SceneNode::Image {
+                    image_id: preview.asset_id.clone(),
+                    x: vx + (vw - dw) / 2.0,
+                    y: vy + (vh - dh) / 2.0,
+                    width: dw,
+                    height: dh,
+                    z_index: Z_OVERLAY + 4,
+                });
+            }
+        }
+        ModelPhase::Unavailable | ModelPhase::Error => {
+            // React's load-state copy: the centered block — the icon (the
+            // documented glyph gap), the headline, and the state's sub copy.
+            let (vx, vy, vw, vh) = viewport;
+            let sub = match model.phase {
+                ModelPhase::Unavailable => "This model format cannot be previewed here.",
+                _ => "An unexpected error stopped us from opening this model.",
+            };
+            let block_h = 20.0 + 12.0 + 20.0;
+            let block_top = vy + (vh - block_h) / 2.0;
+            nodes.push(centered_text(
+                "This model is unavailable",
+                vx,
+                block_top,
+                vw,
+                20.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 5,
+            ));
+            nodes.push(centered_text(
+                sub,
+                vx,
+                block_top + 32.0,
+                vw,
+                20.0,
+                14.0,
+                COLOR_MUTED,
+                Z_OVERLAY + 5,
+            ));
+        }
+    }
+    nodes
+}
+
+// ── Phase 1 (PLT-4026): the data-layer helpers ──────────────────────────────
 /// One adopted v0 `list_agents` row, pre-subtitle.
 struct ParsedAgent {
     id: String,
@@ -38902,6 +39424,63 @@ struct CadRequest {
     file_id: String,
     seq: u64,
 }
+
+// 3D viewer parity (PG-05). React mounts a 3D viewer for a model file's
+// page (the drive file explorer's model branch: kind file + mimeInfo.isModel
+// + a latestFileVersionId). The shell's composed scene vocabulary carries no
+// 3D tier (luvatrix-scene's node enum has none by design), so the bridge
+// software-rasterizes the parsed mesh and the pane paints the result as an
+// Image node bound through the asset table — the same seam the CAD preview
+// proved. The phase enum is React's model viewer load state; "loading" until
+// a source adopt lands.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelPhase {
+    Loading,
+    Ready,
+    Unavailable,
+    Error,
+}
+
+impl ModelPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            ModelPhase::Loading => "loading",
+            ModelPhase::Ready => "ready",
+            ModelPhase::Unavailable => "unavailable",
+            ModelPhase::Error => "error",
+        }
+    }
+}
+
+/// One rasterized mesh bound to the open model: the asset-table entry and
+/// the raster's dimensions (the paint aspect-fits with them).
+#[derive(Clone, PartialEq)]
+struct ModelPreview {
+    asset_id: String,
+    width: f64,
+    height: f64,
+}
+
+/// The open model — the file the Drive surface named (fileId), the version
+/// the source lane keyed on, and the load phase. `open` is the data-driven
+/// surface state (the tag-detail pattern: the producer decides what to view;
+/// the data decides when the surface appears).
+#[derive(Clone)]
+struct ModelDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    open: bool,
+    phase: ModelPhase,
+    preview: Option<ModelPreview>,
+}
+
+/// The pending model request (the cadRequest seq pattern).
+struct ModelRequest {
+    file_id: String,
+    seq: u64,
+}
 /// The server's `capabilities.download` kinds (drive-next
 /// downloadCapabilitySchema): `allowed` = the stored original's bytes,
 /// `connect` = the viewer must connect the owning source first (offered
@@ -39134,6 +39713,17 @@ fn mime_category(mime: &str) -> Option<MimeCategory> {
     };
     Some(category)
 }
+/// The model formats the shell's bridge can actually parse and rasterize.
+/// React's `isModel` set is wider (FBX, PLY, 3MF, 3DS, USDZ, 3DM, VRML,
+/// Collada, glTF-JSON); those stay on the existing path rather than opening
+/// a pane that would report itself unavailable. Fail closed, honestly.
+fn model_mime_supported(mime: &str) -> bool {
+    matches!(
+        mime,
+        "model/stl" | "model/x-stl" | "model/obj" | "model/gltf-binary" | "model/glb"
+    )
+}
+
 /// Whether a type opens in a viewer (React's `isDisplayable`) or — like
 /// BIM models — is still openable through its dedicated route (React's
 /// `isFileContextReady`: openable OR BIM OR CAD).
