@@ -1289,6 +1289,85 @@ struct ModelRow {
 const THINKING_EFFORT_VALUES: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const DEFAULT_THINKING_EFFORT: &str = "medium";
 
+/// React's AvailableCapabilities (capabilities-types.ts): which
+/// capabilities the org offers the viewer — the composer picker's gates.
+#[derive(Clone, Copy, PartialEq)]
+struct AvailableCapabilities {
+    code_search: bool,
+    mcp_tools: bool,
+    web_search: bool,
+}
+
+impl AvailableCapabilities {
+    fn offers(&self, key: &str) -> bool {
+        match key {
+            "codeSearch" => self.code_search,
+            "mcpTools" => self.mcp_tools,
+            "webSearch" => self.web_search,
+            _ => false,
+        }
+    }
+}
+
+/// One member MCP as the composer's tool picker lists it (React's
+/// AvailableMcpServer, from mcpAvailableServers).
+#[derive(Clone, PartialEq)]
+struct ComposerMcpServer {
+    slug: String,
+    name: String,
+    /// `mcpMemberGroup`: a private custom MCP the member owns is "yours".
+    yours: bool,
+    /// `mcpMemberAuth`: ready / signIn / credentials / reconnect.
+    auth: &'static str,
+    /// Offered by the organization but not yet on the member's own list.
+    needs_connection: bool,
+}
+
+/// The member catalog's client state (React's MemberMcpServers): the
+/// first fetch is loading; a failed first fetch is the error state; a
+/// failed refetch over a loaded list keeps the rows and flags it.
+#[derive(Clone, PartialEq)]
+enum ComposerMcpCatalog {
+    Loading,
+    Error,
+    Loaded {
+        servers: Vec<ComposerMcpServer>,
+        refresh_failed: bool,
+    },
+}
+
+/// The open capabilities popover's own state (CapabilitiesSelector's
+/// open-scoped state: the MCP query and the list area's scroll).
+#[derive(Clone)]
+struct CapabilitiesPicker {
+    query: String,
+    scroll: f64,
+}
+
+/// CapabilitiesSelector's geometry constants (Tailwind classes → px).
+const CAPS_MENU_WIDTH: f64 = 320.0;
+const CAPS_MENU_MAX_HEIGHT: f64 = 352.0;
+const CAPS_MENU_SIDE_OFFSET: f64 = 8.0;
+const CAPS_MENU_VIEWPORT_MARGIN: f64 = 16.0;
+const CAPS_MENU_MIN_HEIGHT_BELOW: f64 = 240.0;
+const CAPS_ROW_HEIGHT: f64 = 36.0;
+const CAPS_HEADING_HEIGHT: f64 = 30.0;
+const CAPS_FOOTER_HEIGHT: f64 = 45.0;
+const CAPS_MAX_VISIBLE_ICONS: usize = 2;
+/// The z band the popover paints in (above the composer's menus, below
+/// the modal dialogs).
+const Z_CAPS_BAND: i64 = Z_OVERLAY + 40;
+/// React's tokens (apps/drive-next globals.css, oklch → sRGB): --border,
+/// --surface-subtle (the unchecked switch track), --accent (the
+/// skeletons and the chip fill), --muted-foreground over white, and
+/// --destructive with its /10 fill.
+const CAPS_BORDER: Rgba = Rgba(225, 225, 225, 255);
+const CAPS_SURFACE_SUBTLE: Rgba = Rgba(225, 225, 225, 255);
+const CAPS_ACCENT: Rgba = Rgba(241, 241, 234, 255);
+const CAPS_MUTED: Rgba = Rgba(130, 133, 131, 255);
+const CAPS_DESTRUCTIVE: Rgba = Rgba(185, 29, 26, 255);
+const CAPS_DESTRUCTIVE_FILL: Rgba = Rgba(248, 232, 232, 255);
+
 /// One adopted search result, with the updatedAt instant the buckets,
 /// stamps, and React's NaN-falls-to-Older rule read (an unparseable
 /// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
@@ -2662,6 +2741,20 @@ pub struct AppInteractions {
     /// medium; the picker pick and the sticky restore resolve it through
     /// React's supportsThinkingEffort gate.
     selected_effort: String,
+    /// The composer's capabilities picker (React's CapabilitiesSelector):
+    /// the org's AvailableCapabilities (None until adopted — the compiled
+    /// trigger and menu stay the fail-soft default), the pending
+    /// session settings' capabilities (None is React's null; Some holds
+    /// the enabled-only map) and MCP selection, the member catalog, the
+    /// open popover, the MCP being activated, and the queued intents the
+    /// glue drains (React's storage writes, catalog loads, activations).
+    available_capabilities: Option<AvailableCapabilities>,
+    composer_capabilities: Option<Map<String, Value>>,
+    composer_mcp_servers: Vec<String>,
+    composer_mcp_catalog: ComposerMcpCatalog,
+    capabilities_picker: Option<CapabilitiesPicker>,
+    mcp_activating: Option<String>,
+    composer_intents: Vec<Value>,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
@@ -5956,6 +6049,258 @@ impl AppInteractions {
             self.selected_effort = DEFAULT_THINKING_EFFORT.to_string();
         }
         changed
+    }
+
+    /// Adopt the org's AvailableCapabilities (`{codeSearch, mcpTools,
+    /// webSearch}`, the start page's server-rendered prop). All three
+    /// booleans or nothing: a malformed read adopts nothing and keeps the
+    /// prior truth. MCP tools on queues the member catalog's first load
+    /// (React's useMemberMcpServers loads on mount for the trigger's
+    /// chips). Returns whether the adopted gates changed.
+    pub fn set_available_capabilities(&mut self, capabilities_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&capabilities_json) else {
+            return false;
+        };
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool);
+        let (Some(code_search), Some(mcp_tools), Some(web_search)) =
+            (flag("codeSearch"), flag("mcpTools"), flag("webSearch"))
+        else {
+            return false;
+        };
+        let next = AvailableCapabilities {
+            code_search,
+            mcp_tools,
+            web_search,
+        };
+        if self.available_capabilities == Some(next) {
+            return false;
+        }
+        let mcp_newly_on = mcp_tools
+            && !self
+                .available_capabilities
+                .is_some_and(|available| available.mcp_tools);
+        self.available_capabilities = Some(next);
+        if mcp_newly_on {
+            self.queue_mcp_catalog_load(false);
+        }
+        if !self.capabilities_has_any() {
+            self.capabilities_picker = None;
+        }
+        true
+    }
+
+    /// Adopt the member MCP catalog (the McpPlugin rows /settings/mcp
+    /// serves — loadMemberMcpPlugins, the same list React's composer
+    /// loads) as React's tool-picker rows (mcpAvailableServers: the
+    /// installed plugins, their group and member auth). A non-list adopts
+    /// nothing. The composer's prune follows each load: a selected slug
+    /// that is not a ready server drops (and is forgotten, React's
+    /// onMcpServerChange path). Returns whether the catalog adopted.
+    pub fn apply_composer_mcp_catalog(&mut self, plugins_json: String) -> bool {
+        let Ok(Value::Array(plugins)) = serde_json::from_str::<Value>(&plugins_json) else {
+            return false;
+        };
+        let servers: Vec<ComposerMcpServer> = plugins
+            .iter()
+            .filter(|plugin| settings_mcp_installed(plugin))
+            .filter_map(|plugin| {
+                let slug = plugin
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|slug| !slug.is_empty())?
+                    .to_string();
+                let name = plugin
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&slug)
+                    .to_string();
+                let custom_owner = plugin.get("kind").and_then(Value::as_str) == Some("CUSTOM")
+                    && plugin
+                        .get("isOwner")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                let yours =
+                    custom_owner && plugin.get("share").and_then(Value::as_str) == Some("private");
+                Some(ComposerMcpServer {
+                    slug,
+                    name,
+                    yours,
+                    auth: settings_mcp_auth(plugin),
+                    needs_connection: !plugin
+                        .get("added")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                })
+            })
+            .collect();
+        let ready: Vec<String> = servers
+            .iter()
+            .filter(|server| server.auth == "ready")
+            .map(|server| server.slug.clone())
+            .collect();
+        self.composer_mcp_catalog = ComposerMcpCatalog::Loaded {
+            servers,
+            refresh_failed: false,
+        };
+        for slug in self.composer_mcp_servers.clone() {
+            if !ready.contains(&slug) {
+                self.set_composer_mcp_server(&slug, false);
+            }
+        }
+        true
+    }
+
+    /// The catalog fetch failed: a loaded list keeps its rows and flags
+    /// the failed refresh; otherwise the error state (React's
+    /// fetchCatalog rejection). Returns whether the state changed.
+    pub fn fail_composer_mcp_catalog(&mut self) -> bool {
+        let next = match &self.composer_mcp_catalog {
+            ComposerMcpCatalog::Loaded { servers, .. } => ComposerMcpCatalog::Loaded {
+                servers: servers.clone(),
+                refresh_failed: true,
+            },
+            _ => ComposerMcpCatalog::Error,
+        };
+        let changed = self.composer_mcp_catalog != next;
+        self.composer_mcp_catalog = next;
+        changed
+    }
+
+    /// React's start-page sticky overlay (applyStickyComposerPreferences
+    /// onto defaultSessionSettings): `{capabilities, mcpServers}` as the
+    /// glue read them from React's storage keys. The pending settings
+    /// reset to the defaults (capabilities null, no MCPs); each stored
+    /// capability the org offers overlays; the MCP list replaces the
+    /// default when MCP tools are available. A malformed preference
+    /// adopts nothing. Returns whether the pending settings changed.
+    pub fn restore_sticky_composer(&mut self, prefs_json: String) -> bool {
+        let Ok(Value::Object(prefs)) = serde_json::from_str::<Value>(&prefs_json) else {
+            return false;
+        };
+        let capabilities = match prefs.get("capabilities") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(map)) => Some(map.clone()),
+            Some(_) => return false,
+        };
+        let mcp_servers = match prefs.get("mcpServers") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(slugs)) => {
+                let mut parsed = Vec::with_capacity(slugs.len());
+                for slug in slugs {
+                    match slug.as_str() {
+                        Some(slug) if !slug.is_empty() => parsed.push(slug.to_string()),
+                        _ => return false,
+                    }
+                }
+                Some(parsed)
+            }
+            Some(_) => return false,
+        };
+        let Some(available) = self.available_capabilities else {
+            return false;
+        };
+        let before = (
+            self.composer_capabilities.clone(),
+            self.composer_mcp_servers.clone(),
+        );
+        let mut next_capabilities: Option<Map<String, Value>> = None;
+        if let Some(stored) = capabilities {
+            for (key, value) in stored {
+                if !available.offers(&key) {
+                    continue;
+                }
+                next_capabilities
+                    .get_or_insert_with(Map::new)
+                    .insert(key, value);
+            }
+        }
+        let next_mcp = match mcp_servers {
+            Some(slugs) if available.mcp_tools => slugs,
+            _ => Vec::new(),
+        };
+        self.composer_capabilities = next_capabilities;
+        self.composer_mcp_servers = next_mcp;
+        before != (
+            self.composer_capabilities.clone(),
+            self.composer_mcp_servers.clone(),
+        )
+    }
+
+    /// The pending composer settings as React's createAssistantSession
+    /// settingsMessages carry them (computeSettingsMessages against the
+    /// start page's defaults): the capabilities message when they differ
+    /// from null (capabilitiesChangeValue(null, pending) — the pending
+    /// map itself), then the MCP list when it differs from `[]`.
+    pub fn composer_settings_messages(&self) -> String {
+        let mut messages: Vec<Value> = Vec::new();
+        if let Some(capabilities) = &self.composer_capabilities {
+            messages.push(json!({
+                "type": "settings.set",
+                "key": "capabilities",
+                "value": Value::Object(capabilities.clone()),
+            }));
+        }
+        if !self.composer_mcp_servers.is_empty() {
+            messages.push(json!({
+                "type": "settings.set",
+                "key": "mcpServers",
+                "value": self.composer_mcp_servers,
+            }));
+        }
+        Value::Array(messages).to_string()
+    }
+
+    /// Drain the picker's queued intents for the glue (a JSON list):
+    /// `storeCapability {key, value}` / `storeMcpServer {slug, enabled}`
+    /// (React's sticky storage writes), `loadMcpCatalog {fresh}`,
+    /// `activateMcp {slug}` (setUserMcpEnabled + the refresh),
+    /// `authorizeMcp {slug}`, and `restoreSticky` (a fresh start page).
+    pub fn take_composer_intents(&mut self) -> String {
+        Value::Array(std::mem::take(&mut self.composer_intents)).to_string()
+    }
+
+    /// The activation's outcome (React's toggleMcpServer after
+    /// setUserMcpEnabled + refreshCatalog): success turns the MCP on (and
+    /// remembers it); a failure selects nothing. Returns whether the
+    /// activation was pending.
+    pub fn confirm_mcp_activation(&mut self, slug: String, ok: bool) -> bool {
+        if self.mcp_activating.as_deref() != Some(slug.as_str()) {
+            return false;
+        }
+        self.mcp_activating = None;
+        if ok {
+            self.set_composer_mcp_server(&slug, true);
+        }
+        true
+    }
+
+    /// Close the open capabilities popover (Escape — Radix's dismissable
+    /// layer). Returns whether it was open.
+    pub fn close_capabilities_picker(&mut self) -> bool {
+        if self.capabilities_picker.is_none() {
+            return false;
+        }
+        self.capabilities_picker = None;
+        self.last_action = "capabilities-close".to_string();
+        true
+    }
+
+    /// Scroll the popover's list area (its overflow-y-auto), clamped to
+    /// the content. Returns whether the offset moved.
+    pub fn scroll_capabilities_picker(&mut self, delta_y: f64) -> bool {
+        let Some(max_scroll) = self.capabilities_max_scroll() else {
+            return false;
+        };
+        let Some(picker) = self.capabilities_picker.as_mut() else {
+            return false;
+        };
+        let next = (picker.scroll + delta_y).clamp(0.0, max_scroll);
+        if (next - picker.scroll).abs() < f64::EPSILON {
+            return false;
+        }
+        picker.scroll = next;
+        true
     }
 
     /// React's buildGeneralAccessChoices, ported for the home surface
@@ -10241,6 +10586,13 @@ impl AppInteractions {
             selected_model: "auto".to_string(),
             selected_effort: DEFAULT_THINKING_EFFORT.to_string(),
             model_recommended: Vec::new(),
+            available_capabilities: None,
+            composer_capabilities: None,
+            composer_mcp_servers: Vec::new(),
+            composer_mcp_catalog: ComposerMcpCatalog::Loading,
+            capabilities_picker: None,
+            mcp_activating: None,
+            composer_intents: Vec::new(),
             share_dialog: None,
             self_serve: false,
             dev_screen: false,
