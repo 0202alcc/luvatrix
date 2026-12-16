@@ -28077,3 +28077,89 @@ fn the_projects_hero_paints_reacts_stack_tile_above_the_headline() {
     let nodes = composed(&mut m, &mapped_mobile_base());
     assert!(icon_nodes(&nodes, "icon-stack-primary").is_empty());
 }
+
+// ── Projects capture-spec pass: the filters drawer leaves with the list ─────
+// React's ProjectsFilterDrawer lives inside the /projects page: every
+// navigation away unmounts it, and a return mounts the page fresh (the
+// drawer closed). The drawer never paints or answers over another surface.
+
+fn projects_list_with_open_drawer() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    assert_eq!(state(&mut d)["projectsFilterMenuOpen"], true);
+    d
+}
+fn painted_drawer_copy(d: &mut AppInteractions) -> Vec<String> {
+    node_texts(&composed(d, &mapped_desktop_base()))
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.as_str(),
+                "Refine your project list"
+                    | "Project type"
+                    | "Created on"
+                    | "All project types"
+                    | "Pick a date"
+            )
+        })
+        .collect()
+}
+#[test]
+fn the_filters_drawer_leaves_with_the_projects_surface() {
+    let exits: [(&str, fn(&mut AppInteractions)); 5] = [
+        ("tags", |d| {
+            menu_tap(d, "home-pill", "Tags");
+        }),
+        ("codes", |d| {
+            menu_tap(d, "home-pill", "Codes");
+        }),
+        ("parse", |d| {
+            menu_tap(d, "home-pill", "Parse");
+        }),
+        ("settings", |d| {
+            menu_tap(d, "profile", "Personal Settings");
+        }),
+        ("sidebar workflows", |d| {
+            tap(d, "workflows");
+        }),
+    ];
+    for (exit, leave) in exits {
+        let mut d = projects_list_with_open_drawer();
+        assert!(!painted_drawer_copy(&mut d).is_empty(), "{exit}: the drawer paints first");
+        leave(&mut d);
+        assert_ne!(state(&mut d)["screen"], "projects", "{exit}: the surface left");
+        assert_eq!(
+            painted_drawer_copy(&mut d),
+            Vec::<String>::new(),
+            "{exit}: the drawer's nodes leave the compose"
+        );
+        assert_eq!(
+            state(&mut d)["projectsFilterMenuOpen"],
+            false,
+            "{exit}: the drawer state clears"
+        );
+        let select = d
+            .control_rect("projects-type-select".to_string())
+            .unwrap();
+        assert_ne!(
+            d.hit_test(select[0] + select[2] / 2.0, select[1] + select[3] / 2.0)
+                .as_deref(),
+            Some("projects-type-select"),
+            "{exit}: the drawer's inputs answer nothing"
+        );
+    }
+}
+#[test]
+fn returning_to_projects_mounts_the_list_with_the_drawer_closed() {
+    let mut d = projects_list_with_open_drawer();
+    menu_tap(&mut d, "home-pill", "Tags");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(state(&mut d)["projectsFilterMenuOpen"], false);
+    assert_eq!(painted_drawer_copy(&mut d), Vec::<String>::new());
+}
