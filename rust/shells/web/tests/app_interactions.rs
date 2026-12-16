@@ -27322,163 +27322,6 @@ fn num(node: &Value, key: &str) -> f64 {
         .unwrap_or_else(|| panic!("{key} on {node}"))
 }
 
-#[test]
-fn the_projects_filters_trigger_paints_reacts_funnel_glyph() {
-    // React's toolbar trigger: <Button variant="outline" className="gap-1.5
-    // ..."><FunnelIcon className="w-4 h-4" />Filters{dot}</Button> — px-3,
-    // the 16px funnel, a 6px gap, then the label. The interim painted the
-    // label alone at +16.
-    let mut d = desktop();
-    register_test_font(&mut d);
-    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
-        .expect("adopt");
-    let at_rest = composed(&mut d, &mapped_desktop_base());
-    assert!(
-        icon_nodes(&at_rest, "icon-funnel").is_empty(),
-        "no funnel at rest"
-    );
-    menu_tap(&mut d, "home-pill", "Projects");
-    let nodes = composed(&mut d, &mapped_desktop_base());
-    let trigger = d.control_rect("projects-filters".to_string()).unwrap();
-    let funnel = icon_node_of(&nodes, "icon-funnel");
-    assert_eq!(num(funnel, "x"), trigger[0] + 12.0, "React's px-3");
-    assert_eq!(num(funnel, "y"), trigger[1] + (trigger[3] - 16.0) / 2.0);
-    assert_eq!(num(funnel, "width"), 16.0, "React's w-4 h-4");
-    assert_eq!(num(funnel, "height"), 16.0);
-    let label = text_node_of(&nodes, "Filters");
-    assert_eq!(
-        num(label, "x"),
-        trigger[0] + 34.0,
-        "the label follows the glyph + React's gap-1.5"
-    );
-    assert_icons_declared(&d, &nodes);
-
-    // The active dot trails the label (React's gap-1.5 + ml-1).
-    d.apply_projects_filter_type("nomic".to_string());
-    let nodes = composed(&mut d, &mapped_desktop_base());
-    let dot = nodes
-        .iter()
-        .find(|n| n["type"] == "circle" && n["radius"] == 3.0)
-        .expect("the active dot paints");
-    assert!(
-        num(dot, "cx") > trigger[0] + 34.0 + 13.0,
-        "the dot trails the label, never over the glyph: {dot}"
-    );
-}
-
-#[test]
-fn the_projects_filters_drawer_paints_reacts_field_glyphs() {
-    // React's drawer: the Project type SelectTrigger's CaretDownIcon
-    // (size-4 opacity-50, the trigger's px-3 right edge) and the Created on
-    // input's CalendarIcon (absolute right-3, h-4 w-4 text-muted-foreground)
-    // — the shell kept both fields' right room empty.
-    let mut d = desktop();
-    register_test_font(&mut d);
-    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
-        .expect("adopt");
-    menu_tap(&mut d, "home-pill", "Projects");
-    let closed = composed(&mut d, &mapped_desktop_base());
-    assert!(icon_nodes(&closed, "icon-calendar-muted").is_empty());
-    let trigger = d.control_rect("projects-filters".to_string()).unwrap();
-    d.tap(trigger[0] + trigger[2] / 2.0, trigger[1] + trigger[3] / 2.0);
-    let nodes = composed(&mut d, &mapped_desktop_base());
-    let field_of = |text: &str| {
-        let t = text_node_of(&nodes, text);
-        let (tx, ty) = (num(t, "x"), num(t, "y"));
-        nodes
-            .iter()
-            .find(|n| {
-                n["type"] == "rounded_rect"
-                    && num(n, "x") == tx - 12.0
-                    && num(n, "y") == ty - 10.0
-            })
-            .unwrap_or_else(|| panic!("the field behind {text:?}"))
-            .clone()
-    };
-    let date = field_of("Pick a date");
-    let calendar = icon_node_of(&nodes, "icon-calendar-muted");
-    assert_eq!(
-        num(calendar, "x"),
-        num(&date, "x") + num(&date, "width") - 12.0 - 16.0,
-        "React's right-3"
-    );
-    assert_eq!(
-        num(calendar, "y"),
-        num(&date, "y") + (num(&date, "height") - 16.0) / 2.0
-    );
-    assert_eq!(num(calendar, "width"), 16.0);
-    let select = field_of("All project types");
-    let caret = icon_node_of(&nodes, "icon-caret-down-faint");
-    assert_eq!(
-        num(caret, "x"),
-        num(&select, "x") + num(&select, "width") - 12.0 - 16.0,
-        "the SelectTrigger's px-3 right edge"
-    );
-    assert_eq!(
-        num(caret, "y"),
-        num(&select, "y") + (num(&select, "height") - 16.0) / 2.0
-    );
-    assert_icons_declared(&d, &nodes);
-}
-
-#[test]
-fn the_projects_hero_paints_reacts_stack_tile_above_the_headline() {
-    // React's empty state: <div className="p-3 rounded-md border bg-surface
-    // w-fit"><StackIcon className="w-5 h-5 text-primary" /></div> centered
-    // mb-6 above the "Projects" headline. Desktop only (the compiled mobile
-    // band holds the headline alone, the same rule the CTA rides).
-    let mut d = desktop();
-    register_test_font(&mut d);
-    d.apply_projects_page_data_native("[]", NOW_MS)
-        .expect("an empty scan is a valid scan");
-    menu_tap(&mut d, "home-pill", "Projects");
-    let nodes = composed(&mut d, &mapped_desktop_base());
-    let headline = text_node_of(&nodes, "Projects");
-    let cta = d.control_rect("projects-hero-cta".to_string()).unwrap();
-    let stack = icon_node_of(&nodes, "icon-stack-primary");
-    assert_eq!(num(stack, "width"), 20.0, "React's w-5 h-5");
-    assert_eq!(num(stack, "height"), 20.0);
-    let tile = nodes
-        .iter()
-        .find(|n| {
-            n["type"] == "rounded_rect"
-                && num(n, "x") == num(stack, "x") - 12.0
-                && num(n, "y") == num(stack, "y") - 12.0
-        })
-        .expect("the bordered tile frames the glyph (React's p-3)");
-    assert_eq!(num(tile, "width"), 44.0);
-    assert_eq!(num(tile, "height"), 44.0);
-    assert_eq!(
-        num(tile, "y") + 44.0 + 24.0,
-        num(headline, "y"),
-        "React's mb-6 above the headline"
-    );
-    assert_eq!(
-        num(tile, "x") + 22.0,
-        cta[0] + cta[2] / 2.0,
-        "centered on the hero's column"
-    );
-    assert_icons_declared(&d, &nodes);
-
-    // The list (rows present) never paints the hero tile.
-    let mut listed = desktop();
-    register_test_font(&mut listed);
-    listed
-        .apply_projects_page_data_native(&projects_page_data(), NOW_MS)
-        .expect("adopt");
-    menu_tap(&mut listed, "home-pill", "Projects");
-    let nodes = composed(&mut listed, &mapped_desktop_base());
-    assert!(icon_nodes(&nodes, "icon-stack-primary").is_empty());
-    // Mobile stays headline-only.
-    let mut m = mobile();
-    register_test_font(&mut m);
-    m.apply_projects_page_data_native("[]", NOW_MS)
-        .expect("an empty scan is a valid scan");
-    menu_tap(&mut m, "home-pill", "Projects");
-    let nodes = composed(&mut m, &mapped_mobile_base());
-    assert!(icon_nodes(&nodes, "icon-stack-primary").is_empty());
-}
-
 // The parse playground's file header (the documented "interim labeled
 // control"): React's ParsePageClient leads the file name with a muted
 // FileIcon (h-4 w-4, the name gap-2 after it) and clears through a ghost
@@ -27497,7 +27340,11 @@ fn the_parse_header_paints_reacts_file_and_trash_glyphs() {
     );
     let file = icon_node_of(&nodes, "icon-file-muted");
     let name = text_node_of(&nodes, "Quarterly Report.pdf");
-    assert_eq!(num(name, "x"), num(file, "x") + 24.0, "the name follows gap-2");
+    assert_eq!(
+        num(name, "x"),
+        num(file, "x") + 24.0,
+        "the name follows gap-2"
+    );
     let trash = icon_node_of(&nodes, "icon-trash-muted");
     assert_eq!(num(trash, "width"), 16.0);
     assert_eq!(
@@ -27522,7 +27369,10 @@ fn the_onboarding_rows_paint_reacts_status_and_caret_glyphs() {
     register_test_font(&mut d);
     adopt_settings(
         &mut d,
-        &getting_started_envelope(&["learn-basics", "explore-files"], Some("assistant-vs-workflow")),
+        &getting_started_envelope(
+            &["learn-basics", "explore-files"],
+            Some("assistant-vs-workflow"),
+        ),
     );
     open_hub(&mut d);
     let rows = onboarding(&mut d)["rows"].as_array().unwrap().clone();

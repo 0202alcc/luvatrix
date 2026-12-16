@@ -29059,9 +29059,8 @@ const ONBOARDING_ROWS_TOP: f64 = 394.0;
 /// The overlay z-band the hub paints in (above the search page's band).
 const ONBOARDING_Z_BASE: i64 = 400;
 /// React's token composites over the compiled page background: the
-/// success teal-600, the surface-selected / muted teal-600 at 8% and 50%,
-/// the badge's gray-100, and the primary/20 progress track.
-const ONBOARDING_SUCCESS: Rgba = Rgba(72, 129, 109, 255);
+/// surface-selected / muted teal-600 at 8% and 50%, the badge's gray-100,
+/// and the primary/20 progress track.
 const ONBOARDING_SURFACE_SELECTED: Rgba = Rgba(240, 245, 243, 255);
 const ONBOARDING_MUTED_FILL: Rgba = Rgba(247, 250, 249, 255);
 const ONBOARDING_BADGE_FILL: Rgba = Rgba(241, 241, 234, 255);
