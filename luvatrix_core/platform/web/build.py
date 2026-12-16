@@ -242,8 +242,16 @@ def _copy_runtime_assets(out_path: Path, *, rust_mode: bool = False) -> None:
         icons_src = src / "icons"
         if icons_src.is_dir():
             shutil.copytree(icons_src, out_path / "runtime" / "icons")
+        # The onboarding hub's gallery renders (React's public/onboarding
+        # PNGs, byte-identical) ship under runtime/onboarding/ — the data
+        # bridge's fallback when the app origin serves no /onboarding.
+        onboarding_src = src / "onboarding"
+        if onboarding_src.is_dir():
+            shutil.copytree(onboarding_src, out_path / "runtime" / "onboarding")
         return
     for child in src.iterdir():
+        if child.name == "onboarding":
+            continue  # rust-lane only: the Pyodide page has no gallery
         dest = out_path / child.name
         if child.is_dir():
             shutil.copytree(child, dest)
