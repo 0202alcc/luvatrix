@@ -1433,9 +1433,8 @@ struct ShareVisibility {
     external: Vec<ShareFile>,
 }
 /// One of the General access select's choices — React's
-/// GeneralAccessChoice without the icon (the compiled capture carries
-/// no icon set; the interim paints the labeled rows and the glyphs are
-/// reported for the icon-asset lane).
+/// GeneralAccessChoice (its icon rides the trigger only, mapped from the
+/// preset by `share_choice_glyph`; React's dropdown items carry none).
 #[derive(Clone)]
 struct ShareChoice {
     value: String,
@@ -11906,7 +11905,20 @@ impl AppInteractions {
     /// The files view's back button rect.
     fn share_files_back_rect(&self) -> Rect {
         let (dx, dy, _, _) = self.share_dialog_box();
-        (dx + 24.0, dy + 18.0, 64.0, 28.0)
+        (dx + 24.0, dy + 18.0, 28.0, 28.0)
+    }
+
+    /// The trigger's current-choice glyph (React's GeneralAccessChoice
+    /// icons): Lock for Private, UsersThree for the project presets, and
+    /// the org presets' LinkSimple on a self-serve instance or Buildings
+    /// on a dedicated one.
+    fn share_choice_glyph(&self, preset: &str) -> &'static str {
+        match preset {
+            "PRIVATE" => "icon-lock-primary",
+            "PROJECT" => "icon-users-three-primary",
+            _ if self.self_serve => "icon-link-simple-primary",
+            _ => "icon-buildings-primary",
+        }
     }
 
     /// The files view's rows with their action rects: uploads first
@@ -24690,11 +24702,9 @@ impl AppInteractions {
         // Round 14: the share dialog — React's SessionShareView built
         // from React's UI (no compiled modal donor): the centered card,
         // the framing copy, the General access trigger row, the select's
-        // floating choice rows (the current choice's row rings, disabled
-        // rows in muted ink), and the Copy link + Done footer. React's
-        // choice icons are not in the compiled capture — the interim
-        // paints the labeled rows without them (deviation documented;
-        // the glyphs are reported for the icon-asset lane).
+        // floating choice rows (the current choice's row rings and
+        // checks, disabled rows in muted ink), and the Copy link + Done
+        // footer, with React's glyphs from the icon lane.
         if let Some(dialog) = self.share_dialog.clone() {
             let (dx, dy, dw, dh) = self.share_dialog_box();
             nodes.push(SceneNode::Shadow {
@@ -24848,23 +24858,46 @@ impl AppInteractions {
                     1.0,
                     Z_DIALOG_BAND + 3,
                 ));
+                // React's trigger (p-4 gap-3): the current choice's icon
+                // in its size-9 primary/10 well, the copy, and the
+                // SelectTrigger's CaretDown at the right edge.
+                nodes.push(SceneNode::Circle {
+                    cx: tx + 34.0,
+                    cy: ty + th / 2.0,
+                    radius: 18.0,
+                    fill_rgba: COLOR_MUTED_WELL,
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: Z_DIALOG_BAND + 4,
+                });
+                nodes.push(icon_node(
+                    self.share_choice_glyph(&dialog.preset),
+                    (tx + 26.0, ty, 16.0, th),
+                    Z_DIALOG_BAND + 5,
+                ));
                 nodes.push(text_node(
                     &current_label,
-                    tx + 16.0,
+                    tx + 64.0,
                     ty + 12.0,
                     13.0,
                     COLOR_TEXT,
                     Z_DIALOG_BAND + 4,
-                    Some(tw - 32.0),
+                    Some(tw - 64.0 - 40.0),
                 ));
                 nodes.push(text_node(
                     &current_description,
-                    tx + 16.0,
+                    tx + 64.0,
                     ty + 34.0,
                     11.0,
                     COLOR_MUTED,
                     Z_DIALOG_BAND + 4,
-                    Some(tw - 32.0),
+                    Some(tw - 64.0 - 40.0),
+                ));
+                nodes.push(icon_node(
+                    "icon-caret-down-faint",
+                    (tx + tw - 32.0, ty, 16.0, th),
+                    Z_DIALOG_BAND + 4,
                 ));
                 if dialog.options_open {
                     let (ddx, _, ddw, _) = self.share_dialog_trigger_rect();
@@ -24907,6 +24940,13 @@ impl AppInteractions {
                                 Rgba::TRANSPARENT,
                                 0.0,
                                 Z_DIALOG_BAND + 7,
+                            ));
+                            // SelectItem's ItemIndicator: the muted check
+                            // at right-2 on the item's first line.
+                            nodes.push(icon_node(
+                                "icon-check-muted",
+                                (rx + rw - 23.0, ry + 10.0, 16.0, 16.0),
+                                Z_DIALOG_BAND + 8,
                             ));
                         }
                         nodes.push(text_node(
@@ -24962,23 +25002,30 @@ impl AppInteractions {
                     } else {
                         format!("{visibility_count} referenced files may not be accessible")
                     };
+                    // React's banner (p-3 gap-3 items-center): the
+                    // text-warning LockSimpleIcon leads the copy.
+                    nodes.push(icon_node(
+                        "icon-lock-simple-warning",
+                        (nx + 12.0, ny, 16.0, nh),
+                        Z_DIALOG_BAND + 4,
+                    ));
                     nodes.push(text_node(
                         &headline,
-                        nx + 12.0,
+                        nx + 40.0,
                         ny + 10.0,
                         13.0,
                         COLOR_TEXT,
                         Z_DIALOG_BAND + 4,
-                        Some(nw - 24.0 - 108.0),
+                        Some(nw - 52.0 - 108.0),
                     ));
                     nodes.push(text_node(
                         visibility_copy,
-                        nx + 12.0,
+                        nx + 40.0,
                         ny + 30.0,
                         11.0,
                         COLOR_MUTED,
                         Z_DIALOG_BAND + 4,
-                        Some(nw - 24.0 - 108.0),
+                        Some(nw - 52.0 - 108.0),
                     ));
                     let (rx, ry, rw, rh) = self.share_review_rect();
                     nodes.push(rounded(
@@ -25015,14 +25062,31 @@ impl AppInteractions {
                     1.0,
                     Z_DIALOG_BAND + 3,
                 ));
+                // React's Copy link: LinkSimpleIcon, then the
+                // text-success CheckIcon while Copied (px-3 gap-2), and
+                // the muted QuestionIcon gap-3 after the button.
+                nodes.push(icon_node(
+                    if dialog.copied {
+                        "icon-check-success"
+                    } else {
+                        "icon-link-simple"
+                    },
+                    (cx + 12.0, cy, 16.0, ch),
+                    Z_DIALOG_BAND + 4,
+                ));
                 nodes.push(text_node(
                     if dialog.copied { "Copied" } else { "Copy link" },
-                    cx + 12.0,
+                    cx + 36.0,
                     cy + 10.0,
                     13.0,
                     COLOR_TEXT,
                     Z_DIALOG_BAND + 4,
-                    Some(cw - 24.0),
+                    Some(cw - 48.0),
+                ));
+                nodes.push(icon_node(
+                    "icon-question-muted",
+                    (cx + cw + 12.0, cy, 16.0, ch),
+                    Z_DIALOG_BAND + 4,
                 ));
                 let (fx, fy, fw, fh) = done;
                 nodes.push(rounded(
@@ -25050,30 +25114,17 @@ impl AppInteractions {
             // sections with their Share / Shared actions, and the
             // Share-all button at more than one private file.
             } else {
+                // React's back: a ghost h-7 w-7 button carrying the
+                // CaretLeft glyph, the title gap-2 after it.
                 let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
-                nodes.push(rounded(
-                    back_x,
-                    back_y,
-                    back_w,
-                    back_h,
-                    6.0,
-                    COLOR_WHITE,
-                    COLOR_BORDER,
-                    1.0,
-                    Z_DIALOG_BAND + 3,
-                ));
-                nodes.push(text_node(
-                    "Back",
-                    back_x + 10.0,
-                    back_y + 7.0,
-                    13.0,
-                    COLOR_TEXT,
+                nodes.push(icon_node(
+                    "icon-caret-left",
+                    (back_x, back_y, back_w, back_h),
                     Z_DIALOG_BAND + 4,
-                    Some(back_w - 20.0),
                 ));
                 nodes.push(text_node(
                     "Share files",
-                    back_x + back_w + 12.0,
+                    back_x + back_w + 8.0,
                     back_y + 4.0,
                     16.0,
                     COLOR_TEXT,
@@ -39446,6 +39497,17 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-plus-muted",
     "icon-chat-text-muted",
     "icon-spinner-muted",
+    // The share dialog: the trigger's current-choice glyphs, the select's
+    // item check, Copy link's copied check and its help glyph, the
+    // private-files notice.
+    "icon-lock-primary",
+    "icon-users-three-primary",
+    "icon-buildings-primary",
+    "icon-link-simple-primary",
+    "icon-check-muted",
+    "icon-check-success",
+    "icon-question-muted",
+    "icon-lock-simple-warning",
 ];
 // Projects second pass: the filters drawer's React-derived geometry (no
 // Figma frame exists for the projects surface — the standing rule derives
