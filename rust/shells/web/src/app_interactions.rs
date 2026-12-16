@@ -65,6 +65,25 @@ const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
 /// not invented ones.
 const COLOR_PRIMARY: Rgba = Rgba(105, 154, 137, 255);
 const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
+
+// ── Developer parity: the /dev screen's paint tokens (React's own light
+// theme, apps/drive-next globals.css; the v3 Figma snapshot carries no
+// Developer-area frames, so the page paint is React-derived — the
+// standing call) ─────────────────────────────────────────────────────────────
+/// --background = gray-50 oklch(98.5% 0.001 106) → sRGB.
+const DEV_BG: Rgba = Rgba(250, 250, 249, 255);
+/// --accent = gray-100 oklch(95.6% 0.009 107) — the Skeleton's own fill.
+const DEV_SKELETON: Rgba = Rgba(241, 241, 234, 255);
+/// --muted-foreground = gray-600 @ 60% over the card's white (the cards'
+/// muted text; the projects slice measured the same composite).
+const DEV_MUTED: Rgba = Rgba(130, 133, 131, 255);
+/// --border = #E1E1E1.
+const DEV_BORDER: Rgba = Rgba(225, 225, 225, 255);
+/// The overlay z-band the dev page paints in (above every screen band).
+const DEV_Z_BASE: i64 = 400;
+/// The shell's 14px line box (the runtime's own metric, size × 1.45) —
+/// the height the wrapped description stacks by.
+const DEV_LINE_14: f64 = 14.0 * 1.45;
 // The painted placeholder's own style, measured from the real frames'
 // scenes (both frames identical): 14px Switzer, dark text at 60% alpha,
 // 20px line height, vertically centered in a 135x20 box. The focused /
@@ -82,12 +101,354 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
+/// React's DEV_TOOL_LINKS (dev-tools-chrome.tsx), in its exact order —
+/// the chrome link rail; the sandbox-gated analytics link rides first
+/// when the page is sandbox.
+const DEV_ANALYTICS_LINK: (&str, &str) = ("Self-serve Analytics", "/dev/analytics");
+const DEV_RAIL_LINKS: &[(&str, &str)] = &[
+    ("Drive Explorer", "/dev/drive"),
+    ("Operations", "/dev/operations"),
+    ("Index Operations", "/dev/index"),
+    ("Background Tasks", "/dev/tasks"),
+    ("Index File Requests", "/dev/index-file-requests"),
+    ("Assistant Sessions", "/dev/assistant"),
+    ("Agent Traces", "/dev/agent-traces"),
+    ("Trace Replay", "/dev/trace-replay"),
+    ("Workflows", "/dev/workflows"),
+    ("Skills", "/dev/skills"),
+    ("Agent Role Play", "/dev/agent/role-play"),
+    ("Artifacts", "/dev/artifacts"),
+    ("Drive Syncs", "/dev/drive-syncs"),
+    ("Temporary Files", "/dev/temporary-files"),
+    ("Permissions", "/dev/permissions"),
+    ("Projects", "/dev/projects"),
+    ("Organizations", "/dev/organizations"),
+    ("Billing Debug", "/dev/admin/billing"),
+    ("Test Spend", "/dev/spend"),
+    ("Spend Pools", "/dev/pools"),
+    ("Contracts", "/dev/contract"),
+    ("Stripe", "/dev/stripe"),
+    ("Integrations", "/dev/integrations"),
+    ("MCP Usage", "/dev/mcp"),
+    ("Usage", "/dev/usage"),
+    ("Onboarding", "/dev/onboarding"),
+    ("Announcements", "/dev/announcements"),
+];
+
+/// One landing card (page.tsx's render order): the title, the
+/// description, the count key (None = the glyph slot React renders for
+/// the cards with no DB count), the slot's own text, the button label,
+/// and the route. The sandbox-gated analytics card rides first when the
+/// scanned page is sandbox.
+struct DevCard {
+    title: &'static str,
+    description: &'static str,
+    count_key: Option<&'static str>,
+    slot: &'static str,
+    button: &'static str,
+    href: &'static str,
+    sandbox_only: bool,
+}
+
+const DEV_CARDS: &[DevCard] = &[
+    DevCard {
+        title: "Drive Explorer",
+        description: "Navigate the file system just like the main app, but with development info, file IDs, processing status, and debug tools.",
+        count_key: Some("folderCount"),
+        slot: "",
+        button: "Explore Drive",
+        href: "/dev/drive",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "MCP Usage",
+        description: "See who has configured MCPs, which servers they use, and recorded tool-call activity.",
+        count_key: Some("mcpConnectionCount"),
+        slot: "",
+        button: "View MCP Usage",
+        href: "/dev/mcp",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Operations Explorer",
+        description: "Explore how long operations take per file version, including size and page counts.",
+        count_key: None,
+        slot: "\u{23f1}\u{fe0f}",
+        button: "Open Explorer",
+        href: "/dev/operations",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "PDF Load Test",
+        description: "Fire a configurable burst of pdf-jobs-queue operations across render-pages, page-count, full-file and page-with-bounding-box pdftotext, and page-dimensions to validate queue scaling and throughput.",
+        count_key: None,
+        slot: "\u{26a1}",
+        button: "Open Load Test",
+        href: "/dev/pdf-load-test",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Drive Syncs",
+        description: "Manage integration drive syncs. View sync status, timestamps, and perform actions like resetting or deleting syncs.",
+        count_key: Some("driveSyncCount"),
+        slot: "",
+        button: "Manage Syncs",
+        href: "/dev/drive-syncs",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Folder Syncs",
+        description: "Sync folders from any integration to upload integration. Files are copied every 10 minutes with all metadata preserved.",
+        count_key: None,
+        slot: "\u{1f504}",
+        button: "Manage Folder Syncs",
+        href: "/dev/folderSyncs",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Index File Requests",
+        description: "View all index file requests, their runs, and processing status. Track file operations and debug indexing issues.",
+        count_key: Some("indexFileRequestCount"),
+        slot: "",
+        button: "View Requests",
+        href: "/dev/index-file-requests",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Permission Sets",
+        description: "Explore how permissions are structured across files, groups, and users. View permission sets and their relationships.",
+        count_key: Some("permissionSetCount"),
+        slot: "",
+        button: "Explore Permissions",
+        href: "/dev/permissions",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Workflows",
+        description: "Inspect the Workflow + WorkflowVersion tables. Read-only view into versions, attached resources, and permission roles.",
+        count_key: Some("workflowCount"),
+        slot: "",
+        button: "Browse Workflows",
+        href: "/dev/workflows",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Artifacts",
+        description: "Manage artifacts - markdown documents and templates that can be seeded to assistants or used standalone.",
+        count_key: Some("artifactCount"),
+        slot: "",
+        button: "Manage Artifacts",
+        href: "/dev/artifacts",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Tags",
+        description: "Manage file tags, add/remove files from tags, and toggle indexed status for tag-based indexing.",
+        count_key: Some("tagCount"),
+        slot: "",
+        button: "Manage Tags",
+        href: "/dev/tags",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Projects",
+        description: "Manage projects to organize files, tags, and assistant sessions with shared permissions.",
+        count_key: Some("projectCount"),
+        slot: "",
+        button: "Manage Projects",
+        href: "/dev/projects",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Integrations",
+        description: "View configured integrations, their status, and connected users. Manage SharePoint, Egnyte, and other service connections.",
+        count_key: Some("integrationCount"),
+        slot: "",
+        button: "View Integrations",
+        href: "/dev/integrations",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Spend Events",
+        description: "Track spend events by model, user, assistant, and project. View per-request cost breakdowns.",
+        count_key: Some("spendEventCount"),
+        slot: "",
+        button: "View Usage",
+        href: "/dev/usage",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Spend Pools",
+        description: "Inspect pool hierarchy, permissions, balances, and immutable funding history across this instance.",
+        count_key: Some("poolCount"),
+        slot: "",
+        button: "Browse Pools",
+        href: "/dev/pools",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Onboarding",
+        description: "Inspect sandbox signup metadata, run Exa company/people/deep/agent enrichment against the current user, and jump straight to any onboarding tour step without walking the whole checklist.",
+        count_key: None,
+        slot: "\u{1f393}",
+        button: "Control Steps",
+        href: "/dev/onboarding",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Announcements",
+        description: "See why each modal, chat banner, changelog card, and hint dot would or wouldn't show for you, preview it, and reset its seen state.",
+        count_key: None,
+        slot: "\u{1f4e3}",
+        button: "Manage",
+        href: "/dev/announcements",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Platform Upsell",
+        description: "Preview the Business / Enterprise upsell modal shown when users hit gated features.",
+        count_key: None,
+        slot: "\u{2191}",
+        button: "Open Preview",
+        href: "/dev/upsell",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Sandbox Setup",
+        description: "Preview the self-serve user collection modal shown to new sandbox users.",
+        count_key: None,
+        slot: "\u{25ce}",
+        button: "Open Preview",
+        href: "/dev/sandbox-setup",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Free-plan Billing",
+        description: "Preview the sandbox billing page for Free users: usage card plus Free / Individual / Business / Enterprise plan options.",
+        count_key: None,
+        slot: "Free",
+        button: "Open Preview",
+        href: "/dev/billing-preview",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Self-serve Stripe",
+        description: "Unified Stripe HTTP client, env/config health, and the billing call sites that share the transport.",
+        count_key: None,
+        slot: "$",
+        button: "Open Stripe Map",
+        href: "/dev/stripe",
+        sandbox_only: false,
+    },
+    DevCard {
+        title: "Self-serve Analytics",
+        description: "PLG dashboard for sandbox accounts: activation funnel, monetization, growth trends, and users grouped by company.",
+        count_key: None,
+        slot: "\u{2197}",
+        button: "Open Dashboard",
+        href: "/dev/analytics",
+        sandbox_only: true,
+    },
+];
+
+/// One rail link's laid-out rect (the paint and the tap dispatch share
+/// the layout).
+struct DevRailLink {
+    label: &'static str,
+    href: String,
+    x: f64,
+    y: f64,
+    w: f64,
+}
+
+/// One card button's laid-out rect.
+struct DevCardButton {
+    href: &'static str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// One card's laid-out frame (the paint's geometry bundle).
+struct DevCardFrame {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    z: i64,
+}
+
+/// The dev page's shared layout: the rail's link rects, the grid's
+/// start, the card buttons' rects, and the content's bottom edge (the
+/// scroll clamp's input). The paint and the tap dispatch consume the
+/// same computation, so a painted target is exactly a tappable one.
+struct DevLayout {
+    rail: Vec<DevRailLink>,
+    grid_y: f64,
+    buttons: Vec<DevCardButton>,
+    content_bottom: f64,
+}
+
+/// The Development Tools card's three columns (page.tsx's own copy).
+const DEV_TOOLS_CARD_COLUMNS: &[(&str, &[&str])] = &[
+    (
+        "Drive Explorer",
+        &[
+            "Navigate folders like the main app",
+            "View file IDs and version IDs",
+            "Copy IDs to clipboard",
+            "Quick links to debug tools",
+        ],
+    ),
+    (
+        "File Management",
+        &[
+            "View all uploaded files and their versions",
+            "Check processing status (lance, parsing, embedding)",
+            "Preview documents with chunk bbox overlays",
+            "Inspect page texts and metadata",
+        ],
+    ),
+    (
+        "Database Exploration",
+        &[
+            "Browse Lance tables with pagination",
+            "View table schemas and indices",
+            "Inspect row data with smart formatting",
+            "Handle vectors, objects, and large text fields",
+        ],
+    ),
+];
+
+/// The Build Information card's rows: the bold label + the scanned value.
+const DEV_BUILD_ROWS: &[(&str, &str)] = &[
+    ("Namespace:", "namespace"),
+    ("Build Source:", "buildSource"),
+    ("Git Commit SHA:", "gitCommitSha"),
+    ("Environment:", "environment"),
+];
+
+/// The three variable cards' own headers (their SSR state: the loading
+/// skeleton — the client fetch lands with the variables lane).
+const DEV_VARIABLE_CARDS: &[(&str, &str)] = &[
+    (
+        "Organization Settings",
+        "Manage configuration variables scoped to a single organization",
+    ),
+    ("General Settings", "Manage general configuration variables"),
+    ("Dev configuration", "Manage configuration variables"),
+];
+
 const HOME_OPTIONS: &[&str] = &[
     "Home",
     "Projects",
     "Notifications",
     "Workflows",
     "Tags",
+    "Tags",
+    "Codes",
+    "Developer",
     "Parse",
 ];
 // ── Parse parity: React's provider constants (parse-settings-provider.tsx) ──
@@ -1910,6 +2271,60 @@ pub struct AppInteractions {
     /// Tags slice 3: the adopted tag detail — Some while the detail
     /// sub-screen is open (the screen opens when its data lands).
     tag_detail: Option<TagDetail>,
+    /// Codes parity: the shell's screen — the home-pill's Codes
+    /// destination opens the codes family (the four /codes pages
+    /// React serves under one layout); Home and a new session return
+    /// to the chat surface. State first; the paint follows (desktop
+    /// first, like the workflows page).
+    codes_screen: bool,
+    /// Codes parity: the family's open page (React's route: the
+    /// layout's own nav tabs and the pages' links navigate between
+    /// them; the destination opens on the Explorer, the route's
+    /// default).
+    codes_page: CodesPage,
+    /// Codes parity: the explorer page's scanned props (the
+    /// /codes?params page's flight scan — the CodesQueryExplorer
+    /// client component's own props). None until the first scan
+    /// lands; the paint renders the chrome either way.
+    codes_explorer: Option<CodesExplorerData>,
+    /// Codes parity: the documents page's scanned props (the
+    /// /codes/documents page's flight scan — DocumentsFilter's props).
+    codes_documents: Option<CodesDocumentsData>,
+    /// Codes parity: the model-codes page's scanned props (the
+    /// /codes/model-codes page's flight scan — ModelCodesList's
+    /// props).
+    codes_model_codes: Option<CodesModelCodesData>,
+    /// Codes parity: the explorer select's open menu (React's Select's
+    /// dropdown: jurisdiction, code year, code family) — the anchor
+    /// keeps the opened select.
+    codes_select_open: Option<&'static str>,
+    /// Codes parity: the documents page's jurisdiction filter (React's
+    /// client state — no refetch; None is the "All jurisdictions"
+    /// placeholder value).
+    codes_documents_jurisdiction: Option<String>,
+    /// Codes parity: the documents filter select's open state.
+    codes_documents_select_open: bool,
+    /// Codes parity: the model-codes family multi-select's open state
+    /// and its inner search draft (React's MultiSelect: a search input
+    /// inside the dropdown, the same input-capture contract the rename
+    /// and project-create contexts ride).
+    codes_families_open: bool,
+    codes_family_search: Option<String>,
+    /// Codes parity: the family multi-select's checked families (React's
+    /// selectedFamilies — the codes list filters to them; empty is all).
+    codes_family_selected: Vec<String>,
+    /// Codes parity: the explorer's selection request counter (the
+    /// one-shot the glue refetches the /codes?params scan on; React's
+    /// router.push rides the URL).
+    codes_selection_request_seq: u64,
+    /// Codes parity: the model-codes accordion's open year entries
+    /// (React's single-collapsible accordion, keyed per code's
+    /// shortTitle + year).
+    codes_accordions_open: Vec<String>,
+    /// Codes parity: the processed-items copy's one-shot observable
+    /// (a seq counter — the glue writes React's clipboard payload and
+    /// dedupes on the seq, the same shape the fetch triggers ride).
+    codes_copy_seq: u64,
     /// Workflows parity: the scanned /workflows page rows (the bridge's
     /// `getWorkflowsPageData()` output), last-used order as scanned.
     workflows: Vec<WorkflowRow>,
@@ -2160,6 +2575,23 @@ pub struct AppInteractions {
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
     /// adopted from the served flight stream (dedicated until it lands).
     self_serve: bool,
+    // ── Developer parity: the /dev tools screen (React's spec) ───────────────
+    /// The screen flag: drive-next's /dev route group is the sysadmin
+    /// tools surface, a full-bleed layout with NO dashboard sidebar and
+    /// no composer — while it is open the compiled app chrome yields the
+    /// whole frame (the paint follows). Home and a new session return to
+    /// the chat surface.
+    dev_screen: bool,
+    /// The scanned /dev landing state (the bridge's getDevPageData()
+    /// output): the sandbox gate, the twelve rendered counts (None = the
+    /// scan read nothing — a visible gap, never a guessed zero), and the
+    /// build info strings. The screen's loading shape (React's own
+    /// Suspense skeleton) paints until this lands.
+    dev_page: Option<DevPageData>,
+    /// The dev page's scroll offset (React's document scroll: the wheel
+    /// moves the ~2500px page under a fixed viewport, clamped at both
+    /// ends; a fresh open resets it — React's remount rule).
+    dev_scroll: f64,
     // ── Global-search parity: the /search results page (the drive-search
     // submit intent's consumer; React is the spec) ───────────────────────────
     /// The screen flag: the /search results page owns the main column the
@@ -2589,6 +3021,23 @@ impl AppInteractions {
         is_double: bool,
         modifiers: Option<TapModifiers>,
     ) -> TapOutcome {
+        // Developer parity: the /dev page owns the whole frame while it
+        // is open (React's own layout — no dashboard chrome under it).
+        // Its affordances dispatch first; every other tap absorbs (the
+        // covered chrome must not respond through the page). The open
+        // menu routes first (the destinations' option select; an outside
+        // tap closes it and counts as executed, the house dismissal).
+        if self.dev_screen {
+            if let Some(menu_index) = self.menu {
+                if let Some(option) = self.menu_option_at(menu_index, x, y) {
+                    self.select_menu_option(menu_index, &option);
+                    return self.outcome(1);
+                }
+                self.menu = None;
+                return self.outcome(1);
+            }
+            return self.dev_surface_tap(x, y);
+        }
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
             if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
@@ -3141,6 +3590,18 @@ impl AppInteractions {
                     }
                     return self.outcome(0);
                 }
+            }
+        }
+
+        // Codes parity: the destination's own chrome routes before the
+        // frame's controls — the layout's nav tabs, the pages' selects
+        // and their open option menus, the stat cards' View All links,
+        // the jurisdictions' year badges, the model-codes list's
+        // accordion triggers and copy affordance; an outside tap keeps
+        // dispatching (the menus' own dismissal rule).
+        if self.codes_screen && self.spec.name == "desktop" {
+            if let Some(page) = self.codes_dispatch(x, y) {
+                return page;
             }
         }
         // PDF phase 3 (Lane A): the open pages screen owns the area it
@@ -3767,6 +4228,12 @@ impl AppInteractions {
                     self.last_action = "parse-edit-type:yaml".to_string();
                 }
             }
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            // Codes parity: the multi-select's search filters live
+            // (React's MultiSelect search input).
+            let draft = self.codes_family_search.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = format!("codes-family-search:{}", draft);
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -3895,6 +4362,12 @@ impl AppInteractions {
                     self.last_action = "parse-edit-type:yaml".to_string();
                 }
             }
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            self.codes_family_search = Some(text);
+            self.last_action = format!(
+                "codes-family-search:{}",
+                self.codes_family_search.clone().unwrap_or_default()
+            );
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -5373,6 +5846,10 @@ impl AppInteractions {
             Value::from("pdf-edit")
         } else if self.parse_edit.is_some() {
             Value::from("parse-edit")
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            // Codes parity: the multi-select's inner search owns the
+            // input while it is open (React's MultiSelect search field).
+            Value::from("codes-family-search")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -5475,6 +5952,11 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+
+        // Codes parity: the destination's published block (the tab
+        // rects need the font measures, so it builds before the big
+        // literal).
+        let codes_json = self.codes_ui_state();
 
         // The delete confirmation's value, built outside the big state
         // macro (the nested json! depth would blow the recursion limit).
@@ -6168,7 +6650,9 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.workflows_screen {
+            "screen": if self.dev_screen {
+                "dev"
+            } else if self.workflows_screen {
                 "workflows"
             } else if self.share_panel.is_some() {
                 "drive-share"
@@ -6186,12 +6670,85 @@ impl AppInteractions {
                 "tag-detail"
             } else if self.tags_screen {
                 "tags"
+            } else if self.codes_screen {
+                "codes"
             } else if self.search_screen {
                 "search"
             } else if self.parse_screen {
                 "parse"
             } else {
                 "chat"
+            },
+            // Developer parity: the scanned /dev landing state (the
+            // cards' counts, the sandbox gate, the build info) — null
+            // until a scan lands (the screen's loading shape paints
+            // React's own Suspense skeleton until then).
+            "devPage": match &self.dev_page {
+                Some(page) => {
+                    let count = |value: Option<f64>| match value {
+                        // A prisma count renders as an integer; keep the
+                        // published number integral so consumers read 41,
+                        // never 41.0 (a fractional count keeps its fraction).
+                        Some(number) if number.fract() == 0.0 => json!(number as u64),
+                        Some(number) => json!(number),
+                        None => Value::Null,
+                    };
+                    let text = |value: &Option<String>| match value {
+                        Some(text) => Value::from(text.clone()),
+                        None => Value::Null,
+                    };
+                    json!({
+                        "sandbox": page.sandbox,
+                        "counts": {
+                            "folderCount": count(page.counts.folder_count),
+                            "mcpConnectionCount": count(page.counts.mcp_connection_count),
+                            "driveSyncCount": count(page.counts.drive_sync_count),
+                            "indexFileRequestCount": count(page.counts.index_file_request_count),
+                            "permissionSetCount": count(page.counts.permission_set_count),
+                            "workflowCount": count(page.counts.workflow_count),
+                            "artifactCount": count(page.counts.artifact_count),
+                            "tagCount": count(page.counts.tag_count),
+                            "projectCount": count(page.counts.project_count),
+                            "integrationCount": count(page.counts.integration_count),
+                            "spendEventCount": count(page.counts.spend_event_count),
+                            "poolCount": count(page.counts.pool_count),
+                        },
+                        "build": {
+                            "namespace": text(&page.build.namespace),
+                            "buildSource": text(&page.build.build_source),
+                            "gitCommitSha": text(&page.build.git_commit_sha),
+                            "environment": text(&page.build.environment),
+                        },
+                    })
+                }
+                None => Value::Null,
+            },
+            // Developer parity: the page's own affordances' rects (the
+            // publish-the-rects contract): the rail's links and the
+            // cards' buttons, each with its route — the harness surface
+            // of the intents the tap dispatch publishes.
+            "devTargets": if self.dev_screen {
+                let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+                let layout = self.dev_layout(page_sandbox);
+                json!({
+                    "rail": layout.rail.iter().map(|link| json!({
+                        "label": link.label,
+                        "href": link.href,
+                        "x": link.x,
+                        "y": link.y,
+                        "width": link.w,
+                        "height": 24.0,
+                    })).collect::<Vec<_>>(),
+                    "buttons": layout.buttons.iter().map(|button| json!({
+                        "href": button.href,
+                        "x": button.x,
+                        "y": button.y,
+                        "width": button.w,
+                        "height": button.h,
+                    })).collect::<Vec<_>>(),
+                })
+            } else {
+                Value::Null
             },
             "driveNav": match &self.drive_nav {
                 Some(nav) => {
@@ -6624,6 +7181,11 @@ impl AppInteractions {
                 Some(name) => Value::from(name.clone()),
                 None => Value::Null,
             },
+            // Codes parity: the /codes destination's pages (the open
+            // page, the layout's tabs, and each page's adopted data +
+            // derived surfaces; the pre-built block stays outside the
+            // big literal like the workflows rows).
+            "codes": codes_json,
             // Projects slice 4: the list's search query (React's input
             // value).
             "projectsQuery": self.projects_search,
@@ -7425,6 +7987,23 @@ impl AppInteractions {
         }
     }
 
+    /// The dev page's wheel scroll (React's document scroll): clamped
+    /// at the content's bottom and at the top; true when the offset
+    /// changed (the glue re-presents only then).
+    pub fn scroll_dev(&mut self, dy: f64) -> bool {
+        if !self.dev_screen {
+            return false;
+        }
+        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+        let content_bottom = self.dev_layout(page_sandbox).content_bottom;
+        let max = (content_bottom - self.spec.height).max(0.0);
+        let next = (self.dev_scroll + dy).clamp(0.0, max);
+        let changed = (next - self.dev_scroll).abs() > f64::EPSILON;
+        if changed {
+            self.dev_scroll = next;
+        }
+        changed
+    }
     /// Bind one decoded page raster (the bridge's asset-table entry) to
     /// its page: the paint emits the asset's image node, aspect-fit into
     /// the page card, and the placeholder yields. A bind for another
@@ -7792,6 +8371,16 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Adopt the /dev tools landing's scanned state from the bridge's
+    /// `getDevPageData()` output (the page's own server-rendered render).
+    /// Returns 1 when the landing adopts. The scan fails closed: a field
+    /// the scan could not read structurally publishes null — a visible
+    /// gap, never a guessed zero (a real zero publishes zero).
+    pub fn apply_dev_page_data(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_dev_page_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Replace the Nomic gallery's templates from the scanned /workflows
     /// page data's second flight prop (the bridge's `getNomicWorkflows()`
     /// output — the seeded Nomic templates, the same bare JSON array shape
@@ -8042,6 +8631,38 @@ impl AppInteractions {
         } else {
             self.outcome(0)
         }
+    }
+
+    /// Adopt the explorer page's scanned props (the bridge's
+    /// `/codes?params` flight scan — the CodesQueryExplorer client
+    /// component's own props). Returns the number of jurisdictions
+    /// adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_explorer_page_data(
+        &mut self,
+        explorer_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_explorer_page_data_core(&explorer_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the documents page's scanned props. Returns the number of
+    /// documents adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_documents_page_data(
+        &mut self,
+        documents_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_documents_page_data_core(&documents_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the model-codes page's scanned props. Returns the number of
+    /// model codes adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_model_codes_page_data(
+        &mut self,
+        model_codes_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_model_codes_page_data_core(&model_codes_json)
+            .map_err(|err| JsValue::from_str(&err))
     }
     // ── Parse parity: the /developer/parse playground's dials ────────────
     // The bridge's and glue's parse lanes dial these; the generated wasm
@@ -8540,6 +9161,16 @@ impl AppInteractions {
         // open at a time, the destinations-exclusive lifecycle).
         let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
         for node in document.frame.nodes.iter() {
+            // Developer parity: the /dev page replaces the app chrome
+            // ENTIRELY (React's own layout — the dev route group renders
+            // no dashboard sidebar and no composer on either viewport).
+            // The clear-before-paint rule: text renders in its own pass,
+            // so no shape can mask covered text — every base node drops
+            // while the dev screen owns the frame (the page paints its
+            // own full-bleed background over the whole canvas).
+            if self.dev_screen && !matches!(node, SceneNode::Clear { .. }) {
+                continue;
+            }
             if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
@@ -8597,6 +9228,25 @@ impl AppInteractions {
             // card cluster yield while the tool is open (React's tool has
             // neither).
             if self.parse_screen && self.spec.name == "desktop" {
+                if Self::is_welcome(node) {
+                    continue;
+                }
+                if node_bbox(node).is_some_and(|(x, y, w, h)| {
+                    let (cx, cy, cw, ch) = self.spec.card;
+                    x >= cx - 6.0
+                        && y >= cy - 6.0
+                        && x + w <= cx + cw + 6.0
+                        && y + h <= cy + ch + 6.0
+                }) {
+                    continue;
+                }
+            }
+            // Codes parity: the /codes pages replace the chat surface's
+            // own chrome the same way — the welcome headline and the
+            // composer card cluster yield while the destination is open
+            // (React's pages have neither), and the app's sidebar
+            // persists underneath.
+            if self.codes_screen && self.spec.name == "desktop" {
                 if Self::is_welcome(node) {
                     continue;
                 }
@@ -8746,6 +9396,20 @@ impl AppInteractions {
             tag_detail: None,
             tag_create: None,
             tag_create_committed: None,
+            codes_screen: false,
+            codes_page: CodesPage::Explorer,
+            codes_explorer: None,
+            codes_documents: None,
+            codes_model_codes: None,
+            codes_select_open: None,
+            codes_documents_jurisdiction: None,
+            codes_documents_select_open: false,
+            codes_families_open: false,
+            codes_family_search: None,
+            codes_family_selected: Vec::new(),
+            codes_selection_request_seq: 0,
+            codes_accordions_open: Vec::new(),
+            codes_copy_seq: 0,
             workflows: Vec::new(),
             nomic_templates: Vec::new(),
             workflows_screen: false,
@@ -8868,6 +9532,9 @@ impl AppInteractions {
             model_recommended: Vec::new(),
             share_dialog: None,
             self_serve: false,
+            dev_screen: false,
+            dev_page: None,
+            dev_scroll: 0.0,
             search_screen: false,
             search_query: String::new(),
             search_bar_open: false,
@@ -9361,6 +10028,12 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, String> {
         self.apply_workflows_page_data_core(workflows_json, now_ms)
+    }
+
+    /// The dev-landing parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_dev_page_data_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_dev_page_data_core(page_json)
     }
 }
 // ── internal: state machine ─────────────────────────────────────────────────
@@ -13037,7 +13710,6 @@ impl AppInteractions {
         self.last_action = format!("pdf-markup-delete:{id}");
         true
     }
-
     /// The comparison's adopt core: the fail-closed parse, then the
     /// state replaces (a new comparison starts fresh — the React key
     /// remount).
@@ -13650,6 +14322,7 @@ impl AppInteractions {
             self.leave_workflows_screen();
             self.leave_search_screen();
             self.leave_parse_screen();
+            self.leave_codes_screen();
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
@@ -13676,11 +14349,70 @@ impl AppInteractions {
             self.tags_screen = false;
             self.tag_detail = None;
         }
+        // Codes parity: the home-pill's Codes destination opens the codes
+        // family (React's /codes route group; nothing in React's chrome
+        // links into it — the URL is the entry, and the shell's menu is
+        // its affordance the way the tags destination rides the same
+        // menu). The destinations stay exclusive: opening Codes leaves
+        // the other screens' view state the way React's navigation does.
+        if id == "home-pill" && option == "Codes" {
+            self.enter_codes_screen();
+            self.leave_dev_screen();
+            self.leave_parse_screen();
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            self.tags_screen = false;
+            self.tag_detail = None;
+            self.tag_create = None;
+            self.tag_create_committed = None;
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
+        }
+        // Codes parity: the same navigation away leaves the codes
+        // destination (React's route navigation unmounts the page).
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_codes_screen();
+        }
+        // Developer parity: the shell's screen follows its destinations —
+        // the home-pill's Developer entry opens the /dev tools surface
+        // (React's sysadmin route group), the same menu's Home and a new
+        // session return to the chat surface. Entering is
+        // destinations-exclusive: the dev surface replaces the app chrome
+        // entirely (React's own layout), so every other screen leaves.
+        if id == "home-pill" && option == "Developer" {
+            self.enter_dev_screen();
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_dev_screen();
+        }
         // Parse parity: the home-pill's Parse destination opens the parse
         // playground; the destinations are exclusive (React navigates
         // away), so opening Parse leaves every other screen.
         if id == "home-pill" && option == "Parse" {
             self.enter_parse_screen();
+            self.leave_codes_screen();
+            // Developer parity: the destinations are exclusive both ways —
+            // opening Parse leaves the dev surface too.
+            self.leave_dev_screen();
             self.leave_workflows_screen();
             self.leave_search_screen();
             self.tags_screen = false;
@@ -14439,6 +15171,9 @@ impl AppInteractions {
                     // chat surface, wherever the viewer was.
                     self.tags_screen = false;
                     self.tag_detail = None;
+                    // Codes parity: the same navigation away leaves the
+                    // codes destination (React's route navigation).
+                    self.leave_codes_screen();
                     // Projects slice 1: a new session navigates back into
                     // the chat surface, wherever the viewer was.
                     self.projects_screen = false;
@@ -14446,6 +15181,9 @@ impl AppInteractions {
                     self.project_create = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
+                    // Developer parity: a new session navigates back into
+                    // the chat surface, wherever the viewer was.
+                    self.leave_dev_screen();
                     self.text = String::new();
                     self.focus = true;
                     // Drive slice 1: a new session navigates back into the
@@ -15533,6 +16271,16 @@ impl AppInteractions {
             }
         }
         Ok(count)
+    }
+
+    /// The portable core behind `apply_dev_page_data` (String errors).
+    /// The landing's scanned state replaces the shell's wholesale (the
+    /// page render is the truth); the screen opens only through its own
+    /// navigation, the data fills it.
+    fn apply_dev_page_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_dev_page_data(page_json)?;
+        self.dev_page = Some(parsed);
+        Ok(1)
     }
 
     /// The portable core behind `apply_nomic_workflows_page_data`
@@ -21423,6 +22171,56 @@ impl AppInteractions {
                 }
             }
         }
+        // Codes parity: the /codes pages are main-column surfaces (React's
+        // own layout — the standing visual rule). The layout chrome ("Codes
+        // Explorer" + the four nav tabs) and each page's content paint from
+        // the adopted scans; the welcome headline and the composer card
+        // yield (masked above), and the app's sidebar persists. FRAME
+        // UNVERIFIED: the Figma frame inventory has not confirmed any codes
+        // frame (the compiled v3 snapshot carries only the Assistant
+        // pages), so the chrome's styles are React-derived pending the
+        // inventory — restated per screen in the PR body. Mobile stays
+        // state-only (its page paint is its own slice).
+        if self.codes_screen && self.spec.name == "desktop" {
+            // ── the layout chrome (shared by every page) ──
+            nodes.push(text_node_weighted(
+                "Codes Explorer",
+                CODES_PAGE_X,
+                CODES_LAYOUT_TITLE_Y,
+                30.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 50,
+                None,
+                700,
+            ));
+            nodes.push(text_node(
+                "Browse building codes, jurisdictions, and legislative documents",
+                CODES_PAGE_X,
+                CODES_LAYOUT_DESC_Y,
+                14.0,
+                COLOR_MUTED,
+                Z_OVERLAY + 50,
+                Some(CODES_PAGE_RIGHT - CODES_PAGE_X),
+            ));
+            for (label, page, tx, ty, tw, th) in self.codes_tabs() {
+                let _ = page;
+                nodes.push(text_node(
+                    label,
+                    tx,
+                    ty + (th - 20.0) / 2.0,
+                    14.0,
+                    COLOR_PRIMARY,
+                    Z_OVERLAY + 51,
+                    Some(tw + 2.0),
+                ));
+            }
+            match self.codes_page {
+                CodesPage::Explorer => self.paint_codes_explorer(&mut nodes),
+                CodesPage::Jurisdictions => self.paint_codes_jurisdictions(&mut nodes),
+                CodesPage::Documents => self.paint_codes_documents(&mut nodes),
+                CodesPage::ModelCodes => self.paint_codes_model_codes(&mut nodes),
+            }
+        }
         // Phase 1 (PLT-4026):
 
         // Phase 1 (PLT-4026): the woven profile name — the docs-session
@@ -21587,6 +22385,12 @@ impl AppInteractions {
         // chrome, its own z-band above the overlays.
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
+        }
+        // Developer parity: the /dev page replaces the whole frame (both
+        // viewports — React's dev route group renders no dashboard chrome
+        // at all), its own z-band above everything.
+        if self.dev_screen {
+            nodes.extend(self.dev_overlay_nodes());
         }
 
         // Global-search second pass: the ⌘K palette paints over ANY surface
@@ -22884,6 +23688,44 @@ impl AppInteractions {
     }
 }
 // ── node constructors ─────────────────────────────────────────────────────
+
+// The node constructors mirror the scene fields one-to-one; packing them
+// into a builder struct adds nothing over the field list.
+#[allow(clippy::too_many_arguments)]
+/// React's GitHub link URL the build card's SHA link carries
+/// (page.tsx's own href shape) and its commit-shaped test (the
+/// /^[0-9a-f]{7}/ rule).
+const DEV_GITHUB_URL_PREFIX: &str = "https://github.com/nomic-ai/drive-next/commit/";
+
+/// React's own commit-SHA test for the build card's GitHub link
+/// (the /^[0-9a-f]{7}/ rule: the first seven chars are lowercase hex).
+fn dev_sha_is_commit(sha: &str) -> bool {
+    sha.len() >= 7
+        && sha[..7]
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// One build info field's scanned value ("").
+fn dev_build_value(page: &DevPageData, key: &str) -> Option<String> {
+    match key {
+        "namespace" => page.build.namespace.clone(),
+        "buildSource" => page.build.build_source.clone(),
+        "gitCommitSha" => page.build.git_commit_sha.clone(),
+        "environment" => page.build.environment.clone(),
+        _ => None,
+    }
+}
+
+/// A scanned count's display text: a prisma count renders as an integer
+/// (41, never 41.0); a fractional count keeps its fraction.
+fn dev_count_text(number: f64) -> String {
+    if number.fract() == 0.0 {
+        format!("{}", number as u64)
+    } else {
+        format!("{number}")
+    }
+}
 
 // The node constructors mirror the scene fields one-to-one; packing them
 // into a builder struct adds nothing over the field list.
@@ -24327,6 +25169,62 @@ fn search_absolute_stamp(iso: &str) -> String {
 // ── Global-search parity: the /search page's state machine ──────────────────
 #[wasm_bindgen]
 impl AppInteractions {
+    // ── Developer parity: the /dev tools screen ──────────────────────────────
+    /// Open the dev screen the way React mounts /dev: a fresh page view,
+    /// the composer unfocused (the page has neither a sidebar nor a
+    /// composer). The destinations are exclusive — entering leaves every
+    /// other screen the way React's navigation leaves them (the Tags
+    /// destination's own rule, applied to the full replacement surface).
+    fn enter_dev_screen(&mut self) {
+        if self.dev_screen {
+            return;
+        }
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        // Parse parity (the ladder's #459): the destinations are
+        // exclusive both ways — entering the dev surface leaves the
+        // parse playground too.
+        self.leave_parse_screen();
+        // Codes parity (the ladder's merge): the destinations are
+        // exclusive both ways — entering the dev surface leaves the
+        // codes destination too.
+        self.leave_codes_screen();
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.tag_create = None;
+        self.tag_create_committed = None;
+        self.dev_screen = true;
+        self.dev_scroll = 0.0;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Leave the dev screen (React's navigation away unmounts the page).
+    fn leave_dev_screen(&mut self) {
+        self.dev_screen = false;
+        self.dev_scroll = 0.0;
+    }
     fn open_search_screen_core(&mut self, query: &str, slug: Option<String>) -> bool {
         let trimmed = query.trim().to_string();
         if self.search_screen
@@ -26319,6 +27217,778 @@ fn single_download_target(selected: &[String], rows: &[SearchHit]) -> Option<Str
 
 // ── Global-search parity: the /search page's paint ──────────────────────────
 impl AppInteractions {
+    // ── Developer parity: the /dev screen's paint (React-derived; the v3
+    // snapshot carries no Developer-area frames) ─────────────────────────────
+
+    /// The /dev page's overlay paint (React's dev-tools-chrome.tsx +
+    /// dev/(tools)/page.tsx mapped onto the whole frame; z >= Z_OVERLAY +
+    /// DEV_Z_BASE). No Figma frames exist for the Developer area — the
+    /// chrome is React-derived. While no scan has landed the page paints
+    /// React's own loading shape (the layout's h-screen Skeleton). The
+    /// Phosphor card icons are not in the icon register — the interim
+    /// paints the titles without the glyphs (documented); the emoji/word
+    /// glyph slots paint React's own text.
+    fn dev_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + DEV_Z_BASE + offset;
+        let (width, height) = (self.spec.width, self.spec.height);
+        // React's body: bg-background (gray-50) full-bleed.
+        nodes.push(SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            color_rgba: DEV_BG,
+            z_index: z(1),
+        });
+        let Some(page) = self.dev_page.clone() else {
+            // React's layout Suspense fallback: one full-height Skeleton
+            // (bg-accent, rounded-md) — the whole page, chrome included.
+            nodes.push(rounded(
+                0.0,
+                0.0,
+                width,
+                height,
+                8.0,
+                DEV_SKELETON,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(2),
+            ));
+            return nodes;
+        };
+        let (content_x, content_w, pad) = self.dev_container();
+        let x = content_x + pad;
+        let w = content_w - 2.0 * pad;
+        let scroll = self.dev_scroll;
+        // ── the chrome header (DevToolsChrome) — the page's own content,
+        // scrolling under the fixed viewport like React's document ──
+        nodes.push(text_node_weighted(
+            "Development Tools",
+            x,
+            pad - scroll,
+            30.0,
+            COLOR_TEXT,
+            z(2),
+            Some(w),
+            700,
+        ));
+        nodes.push(text_node(
+            "Internal debugging and data exploration tools",
+            x,
+            pad + 36.0 + 8.0 - scroll,
+            16.0,
+            DEV_MUTED,
+            z(2),
+            Some(w),
+        ));
+        // The rail and the card grid: one shared layout computation feeds
+        // the paint and the tap dispatch alike (a painted target is
+        // exactly a tappable one).
+        let layout = self.dev_layout(page.sandbox);
+        for link in &layout.rail {
+            nodes.push(text_node(
+                link.label,
+                link.x,
+                link.y,
+                16.0,
+                COLOR_PRIMARY,
+                z(3),
+                None,
+            ));
+        }
+        let cards: Vec<&DevCard> = DEV_CARDS
+            .iter()
+            .filter(|card| !card.sandbox_only || page.sandbox)
+            .collect();
+        let cols: usize = if self.spec.name == "desktop" { 3 } else { 1 };
+        let card_gap = 24.0;
+        let card_w = (w - (cols as f64 - 1.0) * card_gap) / cols as f64;
+        let mut index = 0;
+        let mut row_y = layout.grid_y;
+        while index < cards.len() {
+            let row = &cards[index..(index + cols).min(cards.len())];
+            // Each row's cards stretch to the row's tallest (React's grid
+            // stretch); the content flows from each card's own top.
+            let row_h = row
+                .iter()
+                .map(|card| self.dev_card_height(card, card_w))
+                .fold(0.0_f64, f64::max);
+            for (col, card) in row.iter().enumerate() {
+                let card_x = x + col as f64 * (card_w + card_gap);
+                let frame = DevCardFrame {
+                    x: card_x,
+                    y: row_y,
+                    w: card_w,
+                    h: row_h,
+                    z: z(10),
+                };
+                self.dev_card_nodes(card, &frame, &mut nodes);
+            }
+            row_y += row_h + card_gap;
+            index += cols;
+        }
+        // ── the tail: Build Information, Development Tools, the variable cards ──
+        self.dev_tail_nodes(row_y, &mut nodes);
+        nodes
+    }
+
+    /// The landing's tail blocks (React's space-y-6 rhythm): the Build
+    /// Information card (the scanned build strings), the Development
+    /// Tools card (React's own static three-column copy), and the three
+    /// variable cards (their own SSR state — the loading skeleton; the
+    /// variables lane fills them in a follow-up slice).
+    fn dev_tail_nodes(&mut self, start_y: f64, nodes: &mut Vec<SceneNode>) {
+        let (content_x, content_w, _pad) = self.dev_container();
+        let x = content_x + _pad;
+        let w = content_w - 2.0 * _pad;
+        let z = Z_OVERLAY + DEV_Z_BASE + 10;
+        let page = self.dev_page.clone();
+        let mut y = start_y;
+
+        // ── the Build Information card ──
+        let build_h = self.dev_build_card_height(w);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            build_h,
+            20.0,
+            COLOR_WHITE,
+            DEV_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Build Information",
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        // The muted box (bg-muted = teal-600 @ 8% over the white card),
+        // rounded-lg, p-4.
+        let box_x = x + 20.0;
+        let box_y = y + 20.0 + 20.0 + 20.0 + 16.0;
+        let box_w = w - 40.0;
+        let box_h = build_h - (box_y - y) - 16.0 - 20.0 - 20.0;
+        nodes.push(rounded(
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            8.0,
+            Rgba(240, 245, 243, 255),
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(text_node_weighted(
+            "Environment Information",
+            box_x + 16.0,
+            box_y + 16.0,
+            16.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(box_w - 32.0),
+            500,
+        ));
+        let mut row_y = box_y + 16.0 + 24.0 + 8.0;
+        if let Some(page) = &page {
+            for (label, key) in DEV_BUILD_ROWS {
+                let value = dev_build_value(page, key).unwrap_or_default();
+                nodes.push(text_node_weighted(
+                    label,
+                    box_x + 16.0,
+                    row_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 2,
+                    None,
+                    700,
+                ));
+                let label_w = self.measure_width_at(label, 14.0);
+                if !value.is_empty() {
+                    nodes.push(text_node(
+                        &value,
+                        box_x + 16.0 + label_w + 4.0,
+                        row_y,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 2,
+                        Some(box_w - 32.0 - label_w - 4.0),
+                    ));
+                }
+                row_y += DEV_LINE_14 + 4.0;
+            }
+        }
+        y += build_h + 24.0;
+
+        // ── the Development Tools card ──
+        let tools_h = self.dev_tools_card_height(w);
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            tools_h,
+            20.0,
+            COLOR_WHITE,
+            DEV_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Development Tools",
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        let cols = 3.0;
+        let col_gap = 16.0;
+        let col_w = (w - 40.0 - (cols - 1.0) * col_gap) / cols;
+        for (col, (heading, bullets)) in DEV_TOOLS_CARD_COLUMNS.iter().enumerate() {
+            let col_x = x + 20.0 + col as f64 * (col_w + col_gap);
+            let col_y = y + 20.0 + 20.0 + 20.0 + 20.0;
+            nodes.push(text_node_weighted(
+                heading,
+                col_x,
+                col_y,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(col_w),
+                500,
+            ));
+            let mut bullet_y = col_y + 24.0;
+            for bullet in *bullets {
+                nodes.push(text_node(
+                    &format!("• {bullet}"),
+                    col_x,
+                    bullet_y,
+                    14.0,
+                    DEV_MUTED,
+                    z + 1,
+                    Some(col_w),
+                ));
+                bullet_y += self.measure_lines(bullet, col_w) as f64 * DEV_LINE_14 + 4.0;
+            }
+        }
+        y += tools_h + 24.0;
+
+        // ── the three variable cards (their own SSR loading state) ──
+        for (title, description) in DEV_VARIABLE_CARDS {
+            let card_h = self.dev_variable_card_height(title, description, w);
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                card_h,
+                20.0,
+                COLOR_WHITE,
+                DEV_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                x + 20.0,
+                y + 22.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(w - 40.0),
+                500,
+            ));
+            nodes.push(text_node(
+                description,
+                x + 20.0,
+                y + 22.0 + 28.0 + 8.0,
+                14.0,
+                DEV_MUTED,
+                z + 1,
+                Some(w - 40.0),
+            ));
+            // The Separator under the header.
+            let sep_y = y + 22.0 + 28.0 + 8.0 + 20.0 + 17.0;
+            nodes.push(SceneNode::Rect {
+                x: x + 20.0,
+                y: sep_y,
+                width: w - 40.0,
+                height: 1.0,
+                color_rgba: DEV_BORDER,
+                z_index: z + 1,
+            });
+            // React's own skeleton content: four skeleton variable items
+            // (the key bar, the description bar, the value field, the
+            // action pill), pulse-filled in the accent fill.
+            let content_y = sep_y + 20.0;
+            let inner_w = w - 40.0;
+            let mut item_y = content_y;
+            for _i in 0..4 {
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y,
+                    128.0,
+                    20.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y + 28.0,
+                    192.0,
+                    16.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0,
+                    item_y + 52.0,
+                    inner_w - 72.0,
+                    40.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(rounded(
+                    x + 20.0 + inner_w - 64.0,
+                    item_y + 54.0,
+                    64.0,
+                    36.0,
+                    8.0,
+                    DEV_SKELETON,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                item_y += 92.0 + 16.0;
+            }
+            y += card_h + 24.0;
+        }
+    }
+
+    /// The dev page's shared layout (the paint and the tap dispatch's
+    /// one computation): the rail's link rects, the grid's start, the
+    /// card buttons' rects, and the content's bottom edge (the scroll
+    /// clamp's input; the tail cards extend it as they land).
+    fn dev_layout(&mut self, sandbox: bool) -> DevLayout {
+        let (content_x, content_w, pad) = self.dev_container();
+        let x = content_x + pad;
+        let w = content_w - 2.0 * pad;
+        let rail_top = pad + 36.0 + 8.0 + 24.0 + 16.0;
+        let gap = 16.0;
+        let mut rail = Vec::new();
+        let mut lx = x;
+        let mut ly = rail_top;
+        let links: Vec<(&'static str, &'static str)> = if sandbox {
+            let mut links = vec![DEV_ANALYTICS_LINK];
+            links.extend_from_slice(DEV_RAIL_LINKS);
+            links
+        } else {
+            DEV_RAIL_LINKS.to_vec()
+        };
+        for (label, href) in links {
+            let lw = self.measure_width_at(label, 16.0);
+            if lx > x && lx + lw > x + w {
+                lx = x;
+                ly += 24.0 + gap;
+            }
+            rail.push(DevRailLink {
+                label,
+                href: href.to_string(),
+                x: lx,
+                y: ly,
+                w: lw,
+            });
+            lx += lw + gap;
+        }
+        let grid_y = ly + 24.0 + 24.0;
+        // The card grid's buttons, in render order; each button rides its
+        // card's stat row (the paint's own geometry).
+        let mut buttons = Vec::new();
+        let cards: Vec<&DevCard> = DEV_CARDS
+            .iter()
+            .filter(|card| !card.sandbox_only || sandbox)
+            .collect();
+        let cols: usize = if self.spec.name == "desktop" { 3 } else { 1 };
+        let card_gap = 24.0;
+        let card_w = (w - (cols as f64 - 1.0) * card_gap) / cols as f64;
+        let mut index = 0;
+        let mut row_y = grid_y;
+        while index < cards.len() {
+            let row = &cards[index..(index + cols).min(cards.len())];
+            let row_h = row
+                .iter()
+                .map(|card| self.dev_card_height(card, card_w))
+                .fold(0.0_f64, f64::max);
+            for (col, card) in row.iter().enumerate() {
+                let card_x = x + col as f64 * (card_w + card_gap);
+                let btn_w = self.measure_width_at(card.button, 14.0) + 24.0;
+                let desc_lines = self.measure_lines(card.description, card_w - 40.0) as f64;
+                let stat_y = row_y + 60.0 + desc_lines * DEV_LINE_14 + 16.0;
+                buttons.push(DevCardButton {
+                    href: card.href,
+                    x: card_x + card_w - 20.0 - btn_w,
+                    y: stat_y + 10.0,
+                    w: btn_w,
+                    h: 32.0,
+                });
+            }
+            row_y += row_h + card_gap;
+            index += cols;
+        }
+        // The tail blocks (space-y-6 rhythm): the Build Information
+        // card, the Development Tools card, and the three variable
+        // cards — their heights feed the content bottom (the scroll
+        // clamp's input), and the GitHub link rides the rail when the
+        // scanned SHA is commit-shaped (React's own /^[0-9a-f]{7}/
+        // rule).
+        let mut tail_y = row_y;
+        tail_y += self.dev_build_card_height(w) + card_gap;
+        tail_y += self.dev_tools_card_height(w) + card_gap;
+        for (title, description) in DEV_VARIABLE_CARDS {
+            tail_y += self.dev_variable_card_height(title, description, w) + card_gap;
+        }
+        let sha = self
+            .dev_page
+            .as_ref()
+            .and_then(|page| page.build.git_commit_sha.clone());
+        if let Some(sha) = sha {
+            if dev_sha_is_commit(&sha) {
+                // The link rides its SHA row (React renders it beside the
+                // code element): the build box's top + the heading + the
+                // SHA row's pitch, the x after the bold label + the SHA.
+                let build_y = row_y;
+                let box_x = x + 20.0 + 16.0;
+                let sha_row_y = build_y
+                    + 20.0
+                    + 20.0
+                    + 20.0
+                    + 16.0
+                    + 16.0
+                    + 24.0
+                    + 8.0
+                    + 2.0 * (DEV_LINE_14 + 4.0);
+                let label_w = self.measure_width_at("Git Commit SHA:", 14.0);
+                let sha_w = self.measure_width_at(&sha, 14.0);
+                let link_w = self.measure_width_at("(View on GitHub)", 14.0);
+                rail.push(DevRailLink {
+                    label: "(View on GitHub)",
+                    href: format!("{DEV_GITHUB_URL_PREFIX}{sha}"),
+                    x: box_x + label_w + 4.0 + sha_w + 8.0,
+                    y: sha_row_y,
+                    w: link_w,
+                });
+            }
+        }
+        // The scroll shift: the rects publish in the VISIBLE band (the
+        // tap dispatch hit-tests what the paint drew); the content
+        // bottom stays the true content height (the clamp's input).
+        let scroll = self.dev_scroll;
+        for link in rail.iter_mut() {
+            link.y -= scroll;
+        }
+        for button in buttons.iter_mut() {
+            button.y -= scroll;
+        }
+        DevLayout {
+            rail,
+            grid_y: grid_y - scroll,
+            buttons,
+            content_bottom: tail_y,
+        }
+    }
+
+    /// The Build Information card's height: the title row, the gap-5,
+    /// the muted Environment Information box (the heading, the four
+    /// label+value rows, the p-4 paddings), and the card's own paddings.
+    fn dev_build_card_height(&mut self, card_w: f64) -> f64 {
+        let inner = card_w - 2.0 * 20.0 - 2.0 * 16.0;
+        let mut rows = 0.0;
+        for (label, _key) in DEV_BUILD_ROWS {
+            let label_w = self.measure_width_at(label, 14.0);
+            let _ = label_w;
+            rows += DEV_LINE_14 + 4.0;
+        }
+        let _ = inner;
+        20.0 + 20.0 + 20.0 + 16.0 + 16.0 + 24.0 + 8.0 + rows + 16.0 + 16.0 + 20.0 + 20.0
+    }
+
+    /// The Development Tools card's height: the title row, the gap-5,
+    /// the three-column grid (the tallest column's heading + its four
+    /// bullets), and the paddings.
+    fn dev_tools_card_height(&mut self, card_w: f64) -> f64 {
+        let cols = 3.0;
+        let col_w = (card_w - 2.0 * 20.0 - 2.0 * 16.0 - (cols - 1.0) * 16.0) / cols;
+        let mut tallest = 0.0_f64;
+        for (_heading, bullets) in DEV_TOOLS_CARD_COLUMNS {
+            let mut h = 24.0; // the heading's line
+            for bullet in *bullets {
+                let _lines = self.measure_lines(bullet, col_w);
+                h += 4.0 + self.measure_lines(bullet, col_w) as f64 * DEV_LINE_14;
+            }
+            tallest = tallest.max(h);
+        }
+        20.0 + 20.0 + 20.0 + 20.0 + tallest + 20.0 + 20.0
+    }
+
+    /// One variable card's height: the 18px title + the description +
+    /// the separator + React's own skeleton content (four skeleton
+    /// variable items).
+    fn dev_variable_card_height(&mut self, _title: &str, description: &str, card_w: f64) -> f64 {
+        let _lines = self.measure_lines(description, card_w - 40.0);
+        20.0 + 28.0 + 8.0 + 20.0 + 17.0 + 20.0 + 416.0 + 20.0 + 20.0
+    }
+
+    /// React's `container mx-auto p-6` at this frame: (content_x,
+    /// content_width, padding). The container caps at Tailwind's 2xl
+    /// (1536px) centered in the 1920 frame; the 390 frame is full-width.
+    fn dev_container(&self) -> (f64, f64, f64) {
+        if self.spec.name == "desktop" {
+            (192.0, 1536.0, 24.0)
+        } else {
+            (0.0, 390.0, 24.0)
+        }
+    }
+
+    /// One card's content height: the header row (the 16px title, the
+    /// icon slot's 20px row), the gap-5, the wrapped description, the
+    /// mb-4, the stat row (the 32px count line + the 20px label line),
+    /// and the py-5 paddings.
+    fn dev_card_height(&mut self, card: &DevCard, card_w: f64) -> f64 {
+        let inner = card_w - 2.0 * 20.0;
+        let desc_lines = self.measure_lines(card.description, inner) as f64;
+        20.0 + 20.0 + 20.0 + desc_lines * DEV_LINE_14 + 16.0 + 52.0 + 20.0
+    }
+
+    /// One card's paint: the white rounded card (radius-card 20, the
+    /// #E1E1E1 border), the title (16px semibold; the icon slot's interim
+    /// is documented), the wrapped muted description, and the stat row —
+    /// the count (24px bold) + label (14px muted) at the left, React's
+    /// default Button (h-8 px-3, teal, white 14px label) at the right.
+    fn dev_card_nodes(&mut self, card: &DevCard, frame: &DevCardFrame, nodes: &mut Vec<SceneNode>) {
+        let (x, y, w, h, z) = (frame.x, frame.y, frame.w, frame.h, frame.z);
+        nodes.push(rounded(x, y, w, h, 20.0, COLOR_WHITE, DEV_BORDER, 1.0, z));
+        nodes.push(text_node_weighted(
+            card.title,
+            x + 20.0,
+            y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(w - 40.0),
+            600,
+        ));
+        let desc_y = y + 20.0 + 20.0 + 20.0;
+        nodes.push(text_node(
+            card.description,
+            x + 20.0,
+            desc_y,
+            14.0,
+            DEV_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        let desc_lines = self.measure_lines(card.description, w - 40.0) as f64;
+        let stat_y = desc_y + desc_lines * DEV_LINE_14 + 16.0;
+        let slot = match card.count_key {
+            Some(key) => {
+                let value = self.dev_count_value(key);
+                match value {
+                    Some(number) => dev_count_text(number),
+                    None => String::new(),
+                }
+            }
+            None => card.slot.to_string(),
+        };
+        if !slot.is_empty() {
+            nodes.push(text_node_weighted(
+                &slot,
+                x + 20.0,
+                stat_y,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(w - 40.0),
+                700,
+            ));
+        }
+        nodes.push(text_node(
+            self.dev_stat_label(card),
+            x + 20.0,
+            stat_y + 32.0,
+            14.0,
+            DEV_MUTED,
+            z + 1,
+            Some(w - 40.0),
+        ));
+        // React's default Button (h-8 px-3, radius-md 8): the teal pill
+        // with the white 14px medium label, bottom-right of the stat row.
+        let btn_w = self.measure_width_at(card.button, 14.0) + 24.0;
+        let btn_h = 32.0;
+        let btn_x = x + w - 20.0 - btn_w;
+        let btn_y = stat_y + (52.0 - btn_h) / 2.0;
+        nodes.push(rounded(
+            btn_x,
+            btn_y,
+            btn_w,
+            btn_h,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            card.button,
+            btn_x + 12.0,
+            btn_y + 9.0,
+            14.0,
+            COLOR_WHITE,
+            z + 2,
+            Some(btn_w - 24.0),
+        ));
+    }
+
+    /// The card's stat label (React's own count-slot label; the glyph
+    /// slots carry their own labels).
+    fn dev_stat_label(&self, card: &DevCard) -> &'static str {
+        match card.count_key {
+            Some("folderCount") => "Folders",
+            Some("mcpConnectionCount") => "Enabled Connections",
+            Some("driveSyncCount") => "Active Syncs",
+            Some("indexFileRequestCount") => "Total Requests",
+            Some("permissionSetCount") => "Permission Sets",
+            Some("workflowCount") => "Workflows",
+            Some("artifactCount") => "Artifacts",
+            Some("tagCount") => "Tags",
+            Some("projectCount") => "Projects",
+            Some("integrationCount") => "Integrations",
+            Some("spendEventCount") => "Spend Events",
+            Some("poolCount") => "Pools",
+            // The glyph cards' own labels (React's stat rows).
+            None => match card.title {
+                "Operations Explorer" => "Recent Ops",
+                "PDF Load Test" => "Queue Scaling",
+                "Folder Syncs" => "Folder Syncs",
+                "Onboarding" => "Tour Steps",
+                "Announcements" => "Catalog",
+                "Platform Upsell" => "Upsell Modal",
+                "Sandbox Setup" => "Setup Modal",
+                "Free-plan Billing" => "Plan ladder",
+                "Self-serve Stripe" => "Billing",
+                "Self-serve Analytics" => "Growth & revenue",
+                _ => "",
+            },
+            _ => "",
+        }
+    }
+
+    /// The scanned count for one stats key; None publishes as an empty
+    /// slot (a visible gap — never a guessed zero).
+    fn dev_count_value(&self, key: &str) -> Option<f64> {
+        let page = self.dev_page.as_ref()?;
+        let counts = &page.counts;
+        match key {
+            "folderCount" => counts.folder_count,
+            "mcpConnectionCount" => counts.mcp_connection_count,
+            "driveSyncCount" => counts.drive_sync_count,
+            "indexFileRequestCount" => counts.index_file_request_count,
+            "permissionSetCount" => counts.permission_set_count,
+            "workflowCount" => counts.workflow_count,
+            "artifactCount" => counts.artifact_count,
+            "tagCount" => counts.tag_count,
+            "projectCount" => counts.project_count,
+            "integrationCount" => counts.integration_count,
+            "spendEventCount" => counts.spend_event_count,
+            "poolCount" => counts.pool_count,
+            _ => None,
+        }
+    }
+
+    /// The dev surface owns every tap while the page is open: the
+    /// shell's own navigation affordance stays reachable (React leaves
+    /// /dev by browser navigation, which the canvas shell does not
+    /// have) — the home-pill opens its destinations menu above the page
+    /// — and every other tap absorbs (the covered chrome must not
+    /// respond through the page).
+    fn dev_surface_tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        // The shell's own navigation affordance stays reachable (React
+        // leaves /dev by browser navigation, which the canvas shell does
+        // not have): the home-pill opens its destinations menu above the
+        // page.
+        if let Some(index) = self
+            .spec
+            .controls
+            .iter()
+            .position(|control| control.id == "home-pill")
+        {
+            let (cx, cy, cw, ch) = self.effective_rect(&self.spec.controls[index]);
+            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                self.menu = Some(index);
+                self.last_action = "menu-open:home-pill".to_string();
+                return self.outcome(1);
+            }
+        }
+        // The page's own affordances (React's Links): a rail link or a
+        // card's button publishes the tool intent (React navigates; the
+        // tool pages are follow-up slices).
+        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+        let layout = self.dev_layout(page_sandbox);
+        for button in &layout.buttons {
+            if x >= button.x
+                && x <= button.x + button.w
+                && y >= button.y
+                && y <= button.y + button.h
+            {
+                self.last_action = format!("dev-tool-intent:{}", button.href);
+                self.set_selection("dev-tool-intent".to_string(), Value::from(button.href));
+                return self.outcome(1);
+            }
+        }
+        for link in &layout.rail {
+            if x >= link.x && x <= link.x + link.w && y >= link.y && y <= link.y + 24.0 {
+                self.last_action = format!("dev-tool-intent:{}", link.href);
+                self.set_selection(
+                    "dev-tool-intent".to_string(),
+                    Value::from(link.href.clone()),
+                );
+                return self.outcome(1);
+            }
+        }
+        // The header's own link (React's Link href="/dev" — the landing's
+        // self-navigation).
+        let (content_x, _content_w, pad) = self.dev_container();
+        let title_top = pad - self.dev_scroll;
+        let title_w = self.measure_width_at("Development Tools", 30.0);
+        if x >= content_x + pad
+            && x <= content_x + pad + title_w
+            && y >= title_top
+            && y <= title_top + 36.0
+        {
+            self.last_action = "dev-tool-intent:/dev".to_string();
+            self.set_selection("dev-tool-intent".to_string(), Value::from("/dev"));
+            return self.outcome(1);
+        }
+        self.last_action = "dev-surface".to_string();
+        self.outcome(0)
+    }
+
     /// The /search results page's overlay paint (React's SearchPageInner
     /// chrome mapped onto the main column; z >= Z_OVERLAY + SEARCH_Z_BASE).
     /// No Figma frames exist for the page — the chrome is React-derived.
@@ -29607,9 +31277,122 @@ struct ParsedWorkflow {
     last_activity_at: Option<String>,
     project_id: Option<String>,
 }
-/// The stored workflows row (the paint layer derives the display
-/// stamp — the relative last-activity label — without touching the
-/// parser).
+// ── Developer parity: the /dev landing's scanned state ──────────────────────
+/// The fields the React landing renders (dev/(tools)/page.tsx): the
+/// sandbox gate, the twelve count-backed cards' counts, and the build
+/// info strings. A field the scan could not read structurally stays None
+/// (the shell paints a visible gap — never a guessed zero; a real zero
+/// publishes zero).
+#[derive(Clone)]
+struct DevPageData {
+    sandbox: bool,
+    counts: DevCounts,
+    build: DevBuildInfo,
+}
+
+#[derive(Clone)]
+struct DevCounts {
+    folder_count: Option<f64>,
+    mcp_connection_count: Option<f64>,
+    drive_sync_count: Option<f64>,
+    index_file_request_count: Option<f64>,
+    permission_set_count: Option<f64>,
+    workflow_count: Option<f64>,
+    artifact_count: Option<f64>,
+    tag_count: Option<f64>,
+    project_count: Option<f64>,
+    integration_count: Option<f64>,
+    spend_event_count: Option<f64>,
+    pool_count: Option<f64>,
+}
+
+#[derive(Clone)]
+struct DevBuildInfo {
+    namespace: Option<String>,
+    build_source: Option<String>,
+    git_commit_sha: Option<String>,
+    environment: Option<String>,
+}
+
+/// Parse the bridge's getDevPageData() output. The envelope must be an
+/// object (the extractor's contract); unknown keys ignore (React may add
+/// stats), a count that is neither a number nor a numeric string reads
+/// None, a build field that is not a string reads None.
+fn parse_dev_page_data(page_json: &str) -> Result<DevPageData, String> {
+    let value: Value =
+        serde_json::from_str(page_json).map_err(|err| format!("malformed dev page: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "malformed dev page: not an object".to_string())?;
+    let mut counts = DevCounts {
+        folder_count: None,
+        mcp_connection_count: None,
+        drive_sync_count: None,
+        index_file_request_count: None,
+        permission_set_count: None,
+        workflow_count: None,
+        artifact_count: None,
+        tag_count: None,
+        project_count: None,
+        integration_count: None,
+        spend_event_count: None,
+        pool_count: None,
+    };
+    if let Some(counts_value) = object.get("counts") {
+        if let Some(counts_object) = counts_value.as_object() {
+            let read = |key: &str| -> Option<f64> {
+                match counts_object.get(key) {
+                    Some(Value::Number(number)) => number.as_f64(),
+                    Some(Value::String(text)) => text.parse::<f64>().ok(),
+                    _ => None,
+                }
+            };
+            counts.folder_count = read("folderCount");
+            counts.mcp_connection_count = read("mcpConnectionCount");
+            counts.drive_sync_count = read("driveSyncCount");
+            counts.index_file_request_count = read("indexFileRequestCount");
+            counts.permission_set_count = read("permissionSetCount");
+            counts.workflow_count = read("workflowCount");
+            counts.artifact_count = read("artifactCount");
+            counts.tag_count = read("tagCount");
+            counts.project_count = read("projectCount");
+            counts.integration_count = read("integrationCount");
+            counts.spend_event_count = read("spendEventCount");
+            counts.pool_count = read("poolCount");
+        }
+    }
+    let build = match object.get("build") {
+        Some(build_value) => {
+            let read = |key: &str| -> Option<String> {
+                build_value
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            DevBuildInfo {
+                namespace: read("namespace"),
+                build_source: read("buildSource"),
+                git_commit_sha: read("gitCommitSha"),
+                environment: read("environment"),
+            }
+        }
+        None => DevBuildInfo {
+            namespace: None,
+            build_source: None,
+            git_commit_sha: None,
+            environment: None,
+        },
+    };
+    Ok(DevPageData {
+        sandbox: object
+            .get("sandbox")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        counts,
+        build,
+    })
+}
+
 #[derive(Clone)]
 struct WorkflowRow {
     id: String,
@@ -33628,4 +35411,4057 @@ fn parse_key_value_segments(content: &str) -> Vec<KeyValueSegment> {
         rest = &after[end + 8..];
     }
     segments
+}
+
+// ── Codes parity: the /codes destination and its four pages ─────────────────
+// React's /codes family is a standalone URL route group (`/codes`,
+// `/codes/jurisdictions`, `/codes/documents`, `/codes/model-codes`) under
+// one layout ("Codes Explorer" + four nav tabs); nothing in React's sidebar
+// or dev-tools chrome links into it. The bridge scans the served pages the
+// way React renders them (the pages' client components' props serialize as
+// named flight keys), and the shell adopts those props; every derived
+// surface (stat cards, the jurisdictions table's columns, the processed
+// items, the progress bars) recomputes from the same data React derives it
+// from. No Figma frames exist for any codes surface, so the chrome's
+// styles are React-derived (the workflows page's own convention).
+
+/// The codes family's four pages — React's route group; the layout's
+/// nav tabs name them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodesPage {
+    Explorer,
+    Jurisdictions,
+    Documents,
+    ModelCodes,
+}
+impl CodesPage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Explorer => "explorer",
+            Self::Jurisdictions => "jurisdictions",
+            Self::Documents => "documents",
+            Self::ModelCodes => "model-codes",
+        }
+    }
+    /// The layout tab's label (React's own link text).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Explorer => "Explorer",
+            Self::Jurisdictions => "Jurisdictions",
+            Self::Documents => "Documents",
+            Self::ModelCodes => "Model Codes",
+        }
+    }
+}
+
+/// A hit's process state — search-data's own three states (the folder
+/// statuses' hasFiles/processed pair maps onto them).
+#[derive(Clone, Copy, PartialEq)]
+enum CodesEntryState {
+    Included,
+    Unprocessed,
+    Missing,
+}
+impl CodesEntryState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Included => "included",
+            Self::Unprocessed => "unprocessed",
+            Self::Missing => "missing",
+        }
+    }
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw {
+            Some("included") => Some(Self::Included),
+            Some("unprocessed") => Some(Self::Unprocessed),
+            Some("missing") => Some(Self::Missing),
+            _ => None,
+        }
+    }
+}
+
+/// React's badge-variant maps, verbatim from the two components
+/// (`getTypeBadgeVariant` in documents-filter.tsx; the adoption state's
+/// inline ternary in model-codes-list.tsx).
+fn codes_document_badge_kind(doc_type: &str) -> &'static str {
+    match doc_type {
+        "NEW_ADOPTION" => "default",
+        "ERRATA" => "secondary",
+        _ => "outline",
+    }
+}
+fn codes_adoption_badge_kind(state: &str) -> &'static str {
+    match state {
+        "ADOPTED_WITHOUT_AMENDMENTS" => "default",
+        "ADOPTED_WITH_AMENDMENTS" => "secondary",
+        _ => "outline",
+    }
+}
+
+/// One jurisdiction (React's zod-types.ts shape: slug, name, and the
+/// nullable parentSlug).
+#[derive(Clone)]
+struct CodesJurisdiction {
+    slug: String,
+    name: String,
+    parent_slug: Option<String>,
+}
+/// One model code (the Code schema's own fields).
+#[derive(Clone)]
+struct CodesCode {
+    short_title: String,
+    publisher: String,
+    long_title: Option<String>,
+    family: String,
+    pub_prefix: String,
+    years: Vec<i64>,
+}
+/// One "what the agent sees" model-code hit (search-data's
+/// RelevantModelCode, reduced to the fields the page renders: the badge
+/// reads pubPrefix_codeVersionYear, the state icon reads state, the
+/// grouping reads inclusionReason + sourceJurisdiction).
+#[derive(Clone)]
+struct CodesModelCodeHit {
+    pub_prefix: String,
+    code_version_year: Option<i64>,
+    state: CodesEntryState,
+    inclusion_reason: String,
+    source_jurisdiction: String,
+}
+/// One legislative-document hit (RelevantLegislation reduced to the
+/// rendered fields: the hash badge, the type badge, the name link).
+#[derive(Clone)]
+struct CodesLegislationHit {
+    doc_hash: String,
+    doc_type: String,
+    name: String,
+    state: CodesEntryState,
+    inclusion_reason: String,
+    source_jurisdiction: String,
+}
+/// The agent view's result (search-data's CodeSearchResult; the
+/// file-version ids dedupe the way React's rendered list does).
+#[derive(Clone)]
+struct CodesSearchResult {
+    file_version_ids: Vec<String>,
+    relevant_model_codes: Vec<CodesModelCodeHit>,
+    relevant_legislation: Vec<CodesLegislationHit>,
+}
+/// The explorer page's scanned props (CodesQueryExplorer's props, verbatim).
+#[derive(Clone)]
+struct CodesExplorerData {
+    jurisdictions: Vec<CodesJurisdiction>,
+    codes: Vec<CodesCode>,
+    jurisdiction_code_years: Vec<(String, Vec<i64>)>,
+    code_families: Vec<String>,
+    search_result: Option<CodesSearchResult>,
+    selected_jurisdiction: Option<String>,
+    selected_code_year: Option<i64>,
+    selected_code_family: Option<String>,
+}
+/// One legislative document (the LegislativeDocument schema).
+#[derive(Clone)]
+struct CodesDocument {
+    hash: String,
+    title: String,
+    doc_type: String,
+    jurisdiction_slug: String,
+    effective_date: Option<String>,
+    url: String,
+    affected_codes: Vec<(String, i64)>,
+}
+/// One coverage entry (getLegislativeDocCoverage's record value).
+#[derive(Clone)]
+struct CodesCoverageEntry {
+    hash: String,
+    has_files: bool,
+    processed: bool,
+}
+/// The documents page's scanned props (DocumentsFilter's props).
+#[derive(Clone)]
+struct CodesDocumentsData {
+    documents: Vec<CodesDocument>,
+    jurisdictions: Vec<CodesJurisdiction>,
+    coverage: Vec<CodesCoverageEntry>,
+}
+/// One adoption (the CodeAdoption schema's rendered fields).
+#[derive(Clone)]
+struct CodesAdoption {
+    code_version_code_short_title: String,
+    jurisdiction_slug: String,
+    code_version_year: Option<i64>,
+    jurisdiction_code_year: Option<i64>,
+    adoption_year: Option<i64>,
+    effective_start_date: Option<String>,
+    adoption_state: String,
+}
+/// One pubPrefix year's folder status (CodeYearInfo).
+#[derive(Clone)]
+struct CodesYearInfo {
+    year: i64,
+    processed: bool,
+    has_pdfs: bool,
+    file_id: Option<String>,
+}
+/// The model-codes page's scanned props (ModelCodesList's props).
+#[derive(Clone)]
+struct CodesModelCodesData {
+    codes: Vec<CodesCode>,
+    code_adoptions: Vec<CodesAdoption>,
+    jurisdictions: Vec<CodesJurisdiction>,
+    available_years: Vec<(String, Vec<CodesYearInfo>)>,
+}
+
+fn parse_json_object(json: &str, label: &str) -> Result<Map<String, Value>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid {label} envelope: {err}"))?;
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| format!("{label} page data is not an object"))
+}
+
+fn parse_codes_jurisdictions(value: Option<&Value>) -> Vec<CodesJurisdiction> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let slug = row.get("slug")?.as_str()?.trim().to_string();
+                    if slug.is_empty() {
+                        return None;
+                    }
+                    Some(CodesJurisdiction {
+                        slug,
+                        name: row
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        parent_slug: row
+                            .get("parentSlug")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_codes_codes(value: Option<&Value>) -> Vec<CodesCode> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let short_title = row.get("shortTitle")?.as_str()?.trim().to_string();
+                    if short_title.is_empty() {
+                        return None;
+                    }
+                    Some(CodesCode {
+                        short_title,
+                        publisher: row
+                            .get("publisher")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        long_title: row
+                            .get("longTitle")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        family: row
+                            .get("family")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        pub_prefix: row
+                            .get("pubPrefix")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        years: row
+                            .get("years")
+                            .and_then(Value::as_array)
+                            .map(|years| years.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_codes_entry_state(row: &Value) -> Option<CodesEntryState> {
+    CodesEntryState::parse(row.get("state").and_then(Value::as_str))
+}
+
+/// Parse the scanned explorer page (the bridge's normalized envelope of
+/// the /codes page's own client props). A non-object envelope is
+/// rejected wholesale; the props stay lenient the way the flight stream
+/// delivers them.
+fn parse_codes_explorer_page_data(json: &str) -> Result<CodesExplorerData, String> {
+    let object = parse_json_object(json, "codes explorer")?;
+    // The envelope's primary prop must exist and be an array — a foreign
+    // page's envelope (no codes props at all) adopts nothing, the same
+    // strictness the tags scan's missing-prop throw pins.
+    let jurisdictions_prop = object
+        .get("jurisdictions")
+        .ok_or_else(|| "codes explorer page data carries no jurisdictions prop".to_string())?;
+    if !jurisdictions_prop.is_array() {
+        return Err("codes explorer page data's jurisdictions prop is not an array".to_string());
+    }
+    let search_result = match object.get("searchResult") {
+        Some(Value::Null) | None => None,
+        Some(result) => {
+            let file_version_ids = result
+                .get("fileVersionIds")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let relevant_model_codes = result
+                .get("relevantModelCodes")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(CodesModelCodeHit {
+                                pub_prefix: row
+                                    .get("pubPrefix")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                code_version_year: row
+                                    .get("codeVersionYear")
+                                    .and_then(Value::as_i64),
+                                state: parse_codes_entry_state(row)?,
+                                inclusion_reason: row
+                                    .get("inclusionReason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                source_jurisdiction: row
+                                    .pointer("/sourceJurisdiction/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let relevant_legislation = result
+                .get("relevantLegislation")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(CodesLegislationHit {
+                                doc_hash: row
+                                    .pointer("/document/hash")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                doc_type: row
+                                    .pointer("/document/type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                name: row
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                state: parse_codes_entry_state(row)?,
+                                inclusion_reason: row
+                                    .get("inclusionReason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                source_jurisdiction: row
+                                    .pointer("/sourceJurisdiction/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            // The file version ids dedupe the way React renders the
+            // joined list (the Set around allFileVersionIds).
+            let mut seen = Vec::new();
+            let mut deduped = Vec::new();
+            for id in file_version_ids {
+                if !seen.contains(&id) {
+                    seen.push(id.clone());
+                    deduped.push(id);
+                }
+            }
+            Some(CodesSearchResult {
+                file_version_ids: deduped,
+                relevant_model_codes,
+                relevant_legislation,
+            })
+        }
+    };
+    Ok(CodesExplorerData {
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        codes: parse_codes_codes(object.get("codes")),
+        jurisdiction_code_years: object
+            .get("jurisdictionCodeYears")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .map(|(slug, years)| {
+                        (
+                            slug.clone(),
+                            years
+                                .as_array()
+                                .map(|rows| rows.iter().filter_map(Value::as_i64).collect())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        code_families: object
+            .get("codeFamilies")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        search_result,
+        selected_jurisdiction: object
+            .get("selectedJurisdiction")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        selected_code_year: object.get("selectedCodeYear").and_then(Value::as_i64),
+        selected_code_family: object
+            .get("selectedCodeFamily")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// Parse the scanned documents page (DocumentsFilter's props).
+fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, String> {
+    let object = parse_json_object(json, "codes documents")?;
+    let documents_prop = object
+        .get("documents")
+        .ok_or_else(|| "codes documents page data carries no documents prop".to_string())?;
+    if !documents_prop.is_array() {
+        return Err("codes documents page data's documents prop is not an array".to_string());
+    }
+    let documents = object
+        .get("documents")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let hash = row.get("hash")?.as_str()?.trim().to_string();
+                    if hash.is_empty() {
+                        return None;
+                    }
+                    Some(CodesDocument {
+                        hash,
+                        title: row
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        doc_type: row
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        jurisdiction_slug: row
+                            .get("jurisdictionSlug")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        effective_date: row
+                            .get("effectiveDate")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        url: row
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        affected_codes: row
+                            .get("affectedCodes")
+                            .and_then(Value::as_array)
+                            .map(|rows| {
+                                rows.iter()
+                                    .filter_map(|ac| {
+                                        Some((
+                                            ac.get("codeShortTitle")?.as_str()?.trim().to_string(),
+                                            ac.get("codeYear")?.as_i64()?,
+                                        ))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let coverage = object
+        .get("coverage")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(hash, info)| {
+                    Some(CodesCoverageEntry {
+                        hash: hash.clone(),
+                        has_files: info.get("hasFiles")?.as_bool()?,
+                        processed: info.get("processed")?.as_bool()?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CodesDocumentsData {
+        documents,
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        coverage,
+    })
+}
+
+/// Parse the scanned model-codes page (ModelCodesList's props).
+fn parse_codes_model_codes_page_data(json: &str) -> Result<CodesModelCodesData, String> {
+    let object = parse_json_object(json, "codes model codes")?;
+    let codes_prop = object
+        .get("codes")
+        .ok_or_else(|| "codes model-codes page data carries no codes prop".to_string())?;
+    if !codes_prop.is_array() {
+        return Err("codes model-codes page data's codes prop is not an array".to_string());
+    }
+    let code_adoptions = object
+        .get("codeAdoptions")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some(CodesAdoption {
+                        code_version_code_short_title: row
+                            .get("codeVersionCodeShortTitle")?
+                            .as_str()?
+                            .trim()
+                            .to_string(),
+                        jurisdiction_slug: row
+                            .get("jurisdictionSlug")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        code_version_year: row.get("codeVersionYear").and_then(Value::as_i64),
+                        jurisdiction_code_year: row
+                            .get("jurisdictionCodeYear")
+                            .and_then(Value::as_i64),
+                        adoption_year: row.get("adoptionYear").and_then(Value::as_i64),
+                        effective_start_date: row
+                            .get("effectiveStartDate")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        adoption_state: row
+                            .get("adoptionState")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let available_years = object
+        .get("availableYears")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(pub_prefix, years)| {
+                    let rows = years
+                        .as_object()
+                        .map(|years| {
+                            years
+                                .iter()
+                                .filter_map(|(year, info)| {
+                                    Some(CodesYearInfo {
+                                        year: year.parse::<i64>().ok()?,
+                                        processed: info.get("processed")?.as_bool()?,
+                                        has_pdfs: info.get("hasPdfs")?.as_bool()?,
+                                        file_id: info
+                                            .get("fileId")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (pub_prefix.clone(), rows)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CodesModelCodesData {
+        codes: parse_codes_codes(object.get("codes")),
+        code_adoptions,
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        available_years,
+    })
+}
+
+impl AppInteractions {
+    /// The portable core behind `apply_codes_explorer_page_data` (String
+    /// errors, the native tests' seam).
+    pub fn apply_codes_explorer_page_data_native(
+        &mut self,
+        explorer_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_codes_explorer_page_data_core(explorer_json)
+    }
+    fn apply_codes_explorer_page_data_core(&mut self, explorer_json: &str) -> Result<u32, String> {
+        let parsed = parse_codes_explorer_page_data(explorer_json)?;
+        let count = parsed.jurisdictions.len() as u32;
+        self.codes_explorer = Some(parsed);
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_codes_documents_page_data`.
+    pub fn apply_codes_documents_page_data_native(
+        &mut self,
+        documents_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_codes_documents_page_data_core(documents_json)
+    }
+    fn apply_codes_documents_page_data_core(
+        &mut self,
+        documents_json: &str,
+    ) -> Result<u32, String> {
+        let parsed = parse_codes_documents_page_data(documents_json)?;
+        let count = parsed.documents.len() as u32;
+        self.codes_documents = Some(parsed);
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_codes_model_codes_page_data`.
+    pub fn apply_codes_model_codes_page_data_native(
+        &mut self,
+        model_codes_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_codes_model_codes_page_data_core(model_codes_json)
+    }
+    fn apply_codes_model_codes_page_data_core(
+        &mut self,
+        model_codes_json: &str,
+    ) -> Result<u32, String> {
+        let parsed = parse_codes_model_codes_page_data(model_codes_json)?;
+        let count = parsed.codes.len() as u32;
+        self.codes_model_codes = Some(parsed);
+        Ok(count)
+    }
+
+    /// Open the codes destination the way React mounts the /codes route:
+    /// a fresh view state on the Explorer page (the route's default; the
+    /// selections live in the URL and come back only with the next
+    /// param'd scan). A no-op when the screen is already open.
+    fn enter_codes_screen(&mut self) {
+        if self.codes_screen {
+            return;
+        }
+        self.codes_screen = true;
+        self.codes_page = CodesPage::Explorer;
+        self.codes_select_open = None;
+        self.codes_documents_jurisdiction = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.codes_copy_seq = 0;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Leave the codes destination the way React navigates away: the
+    /// pages' view state dies with the screen (the scanned data stays
+    /// adopted — the glue refetches on the next open, React's route
+    /// data refetches on the next mount).
+    fn leave_codes_screen(&mut self) {
+        if !self.codes_screen {
+            return;
+        }
+        self.codes_screen = false;
+        self.codes_page = CodesPage::Explorer;
+        self.codes_select_open = None;
+        self.codes_documents_jurisdiction = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.codes_copy_seq = 0;
+    }
+
+    /// The layout's nav tabs, measured in the main column (React's
+    /// layout nav: flex gap-4 of same-styled links under the header —
+    /// React paints no active state, the page's own h1 tells where the
+    /// viewer is).
+    fn codes_tabs(&mut self) -> Vec<(&'static str, CodesPage, f64, f64, f64, f64)> {
+        let mut x = CODES_TAB_X;
+        let mut tabs = Vec::new();
+        for page in [
+            CodesPage::Explorer,
+            CodesPage::Jurisdictions,
+            CodesPage::Documents,
+            CodesPage::ModelCodes,
+        ] {
+            let width = self.measure_width(page.label()).max(24.0);
+            tabs.push((page.label(), page, x, CODES_TAB_Y, width, CODES_TAB_HEIGHT));
+            x += width + CODES_TAB_GAP;
+        }
+        tabs
+    }
+
+    /// The explorer page's stat counts (React's own `stats` object: the
+    /// two scanned lists' lengths).
+    fn codes_stats(&self) -> (usize, usize) {
+        match &self.codes_explorer {
+            Some(explorer) => (explorer.jurisdictions.len(), explorer.codes.len()),
+            None => (0, 0),
+        }
+    }
+
+    /// One jurisdiction's cycle years, from the explorer's
+    /// jurisdictionCodeYears (the adoptions' own derived map).
+    fn codes_jurisdiction_years(&self, slug: &str) -> Vec<i64> {
+        match &self.codes_explorer {
+            Some(explorer) => explorer
+                .jurisdiction_code_years
+                .iter()
+                .find(|(candidate, _)| candidate == slug)
+                .map(|(_, years)| years.clone())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The jurisdictions page's derived rows: React's columns are the
+    /// parentSlug tree (children counts) and the cycle years; the page
+    /// carries no client props of its own, so the explorer scan answers.
+    fn codes_jurisdiction_rows(&mut self) -> Vec<CodesJurisdictionRow> {
+        let explorer = match &self.codes_explorer {
+            Some(explorer) => explorer.clone(),
+            None => return Vec::new(),
+        };
+        explorer
+            .jurisdictions
+            .iter()
+            .enumerate()
+            .map(|(index, jurisdiction)| {
+                let children = explorer
+                    .jurisdictions
+                    .iter()
+                    .filter(|j| j.parent_slug.as_deref() == Some(jurisdiction.slug.as_str()))
+                    .count();
+                let years = self.codes_jurisdiction_years(&jurisdiction.slug);
+                let mut badges = Vec::new();
+                let mut x = CODES_JUR_YEARS_X;
+                for year in &years {
+                    let text = year.to_string();
+                    let width = 16.0 + self.measure_width(&text).max(8.0);
+                    badges.push((
+                        *year,
+                        x,
+                        Self::codes_jur_row_y(index),
+                        width,
+                        CODES_BADGE_HEIGHT,
+                    ));
+                    x += width + CODES_BADGE_GAP;
+                }
+                CodesJurisdictionRow {
+                    name: jurisdiction.name.clone(),
+                    slug: jurisdiction.slug.clone(),
+                    parent_slug: jurisdiction.parent_slug.clone(),
+                    children,
+                    code_years: years,
+                    year_badges: badges,
+                }
+            })
+            .collect()
+    }
+
+    /// One jurisdictions row's top y (the table's fixed rhythm).
+    fn codes_jur_row_y(index: usize) -> f64 {
+        CODES_JUR_ROWS_TOP + index as f64 * CODES_JUR_ROW_PITCH
+    }
+}
+
+/// One derived jurisdictions-table row plus its year badges' tap rects
+/// (the paint and the tap dispatch read the same derived geometry).
+#[derive(Clone)]
+struct CodesJurisdictionRow {
+    name: String,
+    slug: String,
+    parent_slug: Option<String>,
+    children: usize,
+    code_years: Vec<i64>,
+    year_badges: Vec<(i64, f64, f64, f64, f64)>,
+}
+
+/// The codes family's React-derived layout geometry (the layout's
+/// `container mx-auto p-6` mapped onto the desktop frame's main column;
+/// no Figma frames exist for these pages — the styles below are the
+/// React components' own tokens, the same rule the workflows page
+/// paints under).
+const CODES_PAGE_X: f64 = 276.0;
+const CODES_PAGE_RIGHT: f64 = 1896.0;
+const CODES_LAYOUT_TITLE_Y: f64 = 64.0;
+const CODES_LAYOUT_DESC_Y: f64 = 104.0;
+const CODES_TAB_X: f64 = 276.0;
+const CODES_TAB_Y: f64 = 132.0;
+const CODES_TAB_HEIGHT: f64 = 20.0;
+const CODES_TAB_GAP: f64 = 16.0;
+const CODES_PAGE_TOP: f64 = 172.0;
+/// The jurisdictions table's rhythm (the card's header, then the
+/// table's header row, then 44px rows; the Code Years column sits at
+/// its header's x).
+const CODES_JUR_CARD_TOP: f64 = 232.0;
+const CODES_JUR_CARD_TITLE_Y: f64 = 258.0;
+const CODES_JUR_HEADER_Y: f64 = 294.0;
+const CODES_JUR_ROWS_TOP: f64 = 334.0;
+const CODES_JUR_ROW_PITCH: f64 = 44.0;
+const CODES_JUR_YEARS_X: f64 = 1240.0;
+const CODES_BADGE_HEIGHT: f64 = 22.0;
+const CODES_BADGE_GAP: f64 = 4.0;
+
+impl AppInteractions {
+    /// The codes destination's published state block: the open page,
+    /// the layout's tab rects (the tap dispatch's seams), and each
+    /// page's adopted data plus its derived surfaces.
+    fn codes_ui_state(&mut self) -> Value {
+        let tabs = self.codes_tabs();
+        let tabs_json: Vec<Value> = tabs
+            .iter()
+            .map(|(label, page, x, y, width, height)| {
+                json!({
+                    "id": page.as_str(),
+                    "label": label,
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                })
+            })
+            .collect();
+        let (jurisdictions_count, codes_count) = self.codes_stats();
+        let explorer = match &self.codes_explorer {
+            Some(explorer) => {
+                let mut value = json!({
+                    "jurisdictions": explorer.jurisdictions.iter().map(|j| json!({
+                        "slug": j.slug,
+                        "name": j.name,
+                        "parentSlug": j.parent_slug,
+                    })).collect::<Vec<_>>(),
+                    "codes": explorer.codes.iter().map(|c| json!({
+                        "shortTitle": c.short_title,
+                        "publisher": c.publisher,
+                        "longTitle": c.long_title,
+                        "family": c.family,
+                        "pubPrefix": c.pub_prefix,
+                        "years": c.years,
+                    })).collect::<Vec<_>>(),
+                    "jurisdictionCodeYears": explorer.jurisdiction_code_years.iter().map(
+                        |(slug, years)| (slug.clone(), json!(years)),
+                    ).collect::<Map<String, Value>>(),
+                    "codeFamilies": explorer.code_families,
+                    "searchResult": match &explorer.search_result {
+                        Some(result) => json!({
+                            "fileVersionIds": result.file_version_ids,
+                            "relevantModelCodes": result.relevant_model_codes.iter().map(|mc| json!({
+                                "pubPrefix": mc.pub_prefix,
+                                "codeVersionYear": mc.code_version_year,
+                                "state": mc.state.as_str(),
+                                "inclusionReason": mc.inclusion_reason,
+                                "sourceJurisdiction": mc.source_jurisdiction,
+                            })).collect::<Vec<_>>(),
+                            "relevantLegislation": result.relevant_legislation.iter().map(|doc| json!({
+                                "hash": doc.doc_hash,
+                                "type": doc.doc_type,
+                                "name": doc.name,
+                                "state": doc.state.as_str(),
+                                "inclusionReason": doc.inclusion_reason,
+                                "sourceJurisdiction": doc.source_jurisdiction,
+                            })).collect::<Vec<_>>(),
+                        }),
+                        None => Value::Null,
+                    },
+                    "selectedJurisdiction": explorer.selected_jurisdiction,
+                    "selectedCodeYear": explorer.selected_code_year,
+                    "selectedCodeFamily": explorer.selected_code_family,
+                    "stats": {
+                        "jurisdictions": jurisdictions_count,
+                        "codes": codes_count,
+                    },
+                });
+                // The open select's options publish while it is open (the
+                // tap dispatch's menu rows; null while closed).
+                value["selectOptions"] = self.codes_select_options_json();
+                // The three selects' trigger rects (the taps' seams).
+                value["selects"] = json!(["jurisdiction", "codeYear", "codeFamily"]
+                    .iter()
+                    .map(|which| {
+                        let (x, y, width, height) = Self::codes_select_trigger_rect(which);
+                        json!({"id": which, "x": x, "y": y, "width": width, "height": height})
+                    })
+                    .collect::<Vec<_>>());
+                // The stat cards' View All links (the Adoptions card
+                // carries none).
+                value["viewAll"] = json!([
+                    json!({"page": "jurisdictions", "card": 0}),
+                    json!({"page": "model-codes", "card": 1}),
+                    json!({"page": "documents", "card": 3}),
+                ]
+                .iter()
+                .map(|link| {
+                    let (x, y) = self.codes_view_all_rect(link["card"].as_u64().unwrap() as usize);
+                    json!({
+                        "page": link["page"],
+                        "x": x,
+                        "y": y,
+                        "width": CODES_VIEW_ALL_W,
+                        "height": CODES_VIEW_ALL_H,
+                    })
+                })
+                .collect::<Vec<_>>());
+                // The one-shot selection request (the URL-param flow's
+                // observable; the glue refetches /codes with the params
+                // and the adopt replaces the optimistic selection with
+                // the server's own truth).
+                value["selectionRequest"] = if self.codes_selection_request_seq == 0 {
+                    Value::Null
+                } else {
+                    let explorer_ref = self.codes_explorer.as_ref();
+                    json!({
+                        "seq": self.codes_selection_request_seq,
+                        "jurisdiction": explorer_ref.and_then(|e| e.selected_jurisdiction.clone()),
+                        "codeYear": explorer_ref.and_then(|e| e.selected_code_year),
+                        "codeFamily": explorer_ref.and_then(|e| e.selected_code_family.clone()),
+                    })
+                };
+                value
+            }
+            None => Value::Null,
+        };
+        let jurisdictions = self.codes_jurisdiction_rows();
+        let jurisdictions_json = json!({
+            "rows": jurisdictions.iter().map(|row| {
+                json!({
+                    "name": row.name,
+                    "slug": row.slug,
+                    "parentSlug": row.parent_slug,
+                    "children": row.children,
+                    "codeYears": row.code_years,
+                    "yearBadges": row.year_badges.iter().map(|(year, x, y, width, height)| {
+                        json!({"year": year, "x": x, "y": y, "width": width, "height": height})
+                    }).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
+        });
+        let mut documents = match &self.codes_documents {
+            Some(page) => json!({
+                "documents": page.documents.iter().map(|doc| json!({
+                    "hash": doc.hash,
+                    "title": doc.title,
+                    "type": doc.doc_type,
+                    "jurisdictionSlug": doc.jurisdiction_slug,
+                    "effectiveDate": doc.effective_date,
+                    "url": doc.url,
+                    "affectedCodes": doc.affected_codes.iter().map(|(title, year)| {
+                        json!({"codeShortTitle": title, "codeYear": year})
+                    }).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "jurisdictions": page.jurisdictions.iter().map(|j| json!({
+                    "slug": j.slug,
+                    "name": j.name,
+                })).collect::<Vec<_>>(),
+                "coverage": page.coverage.iter().map(|entry| (
+                    entry.hash.clone(),
+                    json!({"hasFiles": entry.has_files, "processed": entry.processed}),
+                )).collect::<Map<String, Value>>(),
+                "filterJurisdiction": self.codes_documents_jurisdiction,
+            }),
+            None => Value::Null,
+        };
+        // The documents page's own seams: the filter's trigger + options,
+        // and the page's derived view (React's own client computations).
+        if let Some(documents) = documents.as_object_mut() {
+            let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+            documents.insert(
+                "filter".to_string(),
+                json!({
+                    "trigger": {"x": tx, "y": ty, "width": tw, "height": th},
+                    "open": self.codes_documents_select_open,
+                    "jurisdiction": self.codes_documents_jurisdiction,
+                }),
+            );
+            if self.codes_documents_select_open {
+                let width = tw.max(240.0);
+                let mut options = vec![("__none__".to_string(), "All jurisdictions".to_string())];
+                if let Some(page) = &self.codes_documents {
+                    let mut slugs: Vec<String> = Vec::new();
+                    for doc in &page.documents {
+                        if !slugs.iter().any(|s| s == &doc.jurisdiction_slug) {
+                            slugs.push(doc.jurisdiction_slug.clone());
+                        }
+                    }
+                    let mut named: Vec<(String, String)> = page
+                        .jurisdictions
+                        .iter()
+                        .filter(|j| slugs.contains(&j.slug))
+                        .map(|j| (j.slug.clone(), j.name.clone()))
+                        .collect();
+                    named.sort_by(|a, b| a.1.cmp(&b.1));
+                    options.extend(named);
+                }
+                documents.insert(
+                    "filterOptions".to_string(),
+                    json!(options
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (value, label))| {
+                            json!({
+                                "value": value,
+                                "label": label,
+                                "x": tx,
+                                "y": ty + th + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                                "width": width,
+                                "height": CODES_SELECT_MENU_ROW_H,
+                            })
+                        })
+                        .collect::<Vec<_>>()),
+                );
+            }
+            let (filtered, (processed, unprocessed, missing), types) = self.codes_documents_view();
+            documents.insert(
+                "visible".to_string(),
+                json!(filtered
+                    .iter()
+                    .map(|&index| {
+                        let doc = &self.codes_documents.as_ref().unwrap().documents[index];
+                        json!({
+                            "hash": doc.hash,
+                            "title": doc.title,
+                            "type": doc.doc_type,
+                            "jurisdictionSlug": doc.jurisdiction_slug,
+                            "effectiveDate": doc.effective_date,
+                            "url": doc.url,
+                            "affectedCodes": doc.affected_codes.iter().map(|(title, year)| {
+                                json!({"codeShortTitle": title, "codeYear": year})
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>()),
+            );
+            documents.insert(
+                "coverageStats".to_string(),
+                json!({
+                    "processed": processed,
+                    "unprocessed": unprocessed,
+                    "missing": missing,
+                    "total": filtered.len(),
+                }),
+            );
+            documents.insert(
+                "typeCounts".to_string(),
+                json!(types
+                    .iter()
+                    .map(|(kind, count)| json!({"type": kind, "count": count}))
+                    .collect::<Vec<_>>()),
+            );
+        }
+        let mut model_codes = match &self.codes_model_codes {
+            Some(page) => json!({
+                "codes": page.codes.iter().map(|c| json!({
+                    "shortTitle": c.short_title,
+                    "publisher": c.publisher,
+                    "longTitle": c.long_title,
+                    "family": c.family,
+                    "pubPrefix": c.pub_prefix,
+                    "years": c.years,
+                })).collect::<Vec<_>>(),
+                "codeAdoptions": page.code_adoptions.iter().map(|a| json!({
+                    "codeVersionCodeShortTitle": a.code_version_code_short_title,
+                    "jurisdictionSlug": a.jurisdiction_slug,
+                    "codeVersionYear": a.code_version_year,
+                    "jurisdictionCodeYear": a.jurisdiction_code_year,
+                    "adoptionYear": a.adoption_year,
+                    "effectiveStartDate": a.effective_start_date,
+                    "adoptionState": a.adoption_state,
+                })).collect::<Vec<_>>(),
+                "jurisdictions": page.jurisdictions.iter().map(|j| json!({
+                    "slug": j.slug,
+                    "name": j.name,
+                })).collect::<Vec<_>>(),
+                "availableYears": page.available_years.iter().map(|(pub_prefix, years)| (
+                    pub_prefix.clone(),
+                    json!(years.iter().map(|info| (
+                        info.year.to_string(),
+                        json!({
+                            "year": info.year,
+                            "processed": info.processed,
+                            "hasPdfs": info.has_pdfs,
+                            "fileId": info.file_id,
+                        })
+                    )).collect::<Map<String, Value>>()),
+                )).collect::<Map<String, Value>>(),
+                "familiesOpen": self.codes_families_open,
+                "accordions": self.codes_accordions_open,
+            }),
+            None => Value::Null,
+        };
+        // The model-codes page's interactive seams: the copy affordance
+        // and its clipboard payload, the progress stats, the processed
+        // items, the family filter, and the accordion triggers.
+        if let Some(model_codes) = model_codes.as_object_mut() {
+            let (copy_x, copy_y) = Self::codes_copy_rect();
+            model_codes.insert(
+                "copy".to_string(),
+                json!({
+                    "x": copy_x,
+                    "y": copy_y,
+                    "width": CODES_COPY_W,
+                    "height": CODES_COPY_H,
+                }),
+            );
+            model_codes.insert(
+                "processedJson".to_string(),
+                Value::from(self.codes_processed_json()),
+            );
+            model_codes.insert(
+                "copySeq".to_string(),
+                json!(if self.codes_copy_seq > 0 {
+                    Value::from(self.codes_copy_seq)
+                } else {
+                    Value::Null
+                }),
+            );
+            model_codes.insert("progress".to_string(), {
+                let (processed, unprocessed, empty, missing) = self.codes_model_progress();
+                json!({
+                    "processed": processed,
+                    "unprocessed": unprocessed,
+                    "empty": empty,
+                    "missing": missing,
+                    "total": processed + unprocessed + empty + missing,
+                })
+            });
+            model_codes.insert(
+                "processedItems".to_string(),
+                json!(self
+                    .codes_processed_items()
+                    .iter()
+                    .map(|(short_title, year)| json!({"shortTitle": short_title, "year": year}))
+                    .collect::<Vec<_>>()),
+            );
+            let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+            let (clear_x, clear_y) = Self::codes_families_clear_rect();
+            let selected = self.codes_family_selected.clone();
+            model_codes.insert(
+                "families".to_string(),
+                json!({
+                    "trigger": {"x": fx, "y": fy, "width": fw, "height": fh},
+                    "selected": selected,
+                    "clear": {"x": clear_x, "y": clear_y, "width": 48.0, "height": 20.0},
+                }),
+            );
+            // The open dropdown's own seams: the search field (the
+            // capture's focus target) and the narrowed option rows.
+            if self.codes_families_open {
+                if let Some((sx, sy, sw, sh)) = self.codes_family_search_rect() {
+                    model_codes.insert(
+                        "familiesSearch".to_string(),
+                        json!({"x": sx, "y": sy, "width": sw, "height": sh}),
+                    );
+                }
+                model_codes.insert(
+                    "familiesOptions".to_string(),
+                    json!(self
+                        .codes_family_rows()
+                        .iter()
+                        .filter(|(value, ..)| value != "__search__")
+                        .map(|(value, label, checked, x, y, w, h)| {
+                            json!({
+                                "value": value,
+                                "label": label,
+                                "checked": checked,
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                            })
+                        })
+                        .collect::<Vec<_>>()),
+                );
+            }
+            // The cards list the family filter leaves visible (React's
+            // filteredCodes; an empty selection is every code).
+            model_codes.insert(
+                "visibleCodes".to_string(),
+                json!(self
+                    .codes_model_codes
+                    .as_ref()
+                    .map(|page| {
+                        page.codes
+                            .iter()
+                            .filter(|code| {
+                                self.codes_family_selected.is_empty()
+                                    || self.codes_family_selected.contains(&code.family)
+                            })
+                            .map(|code| json!({"shortTitle": code.short_title}))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()),
+            );
+            model_codes.insert(
+                "cards".to_string(),
+                json!(self
+                    .codes_model_card_layouts()
+                    .iter()
+                    .map(|card| {
+                        json!({
+                            "shortTitle": card.short_title,
+                            "top": card.top,
+                            "height": card.height,
+                            "triggers": card.triggers.iter().map(|(key, label, ty, th)| {
+                                json!({"key": key, "year": label, "y": ty, "height": th})
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>()),
+            );
+        }
+        json!({
+            "page": self.codes_page.as_str(),
+            "tabs": tabs_json,
+            "explorer": explorer,
+            "jurisdictions": jurisdictions_json,
+            "documents": documents,
+            "modelCodes": model_codes,
+        })
+    }
+
+    /// The open select's option rows (the jurisdiction select, the code
+    /// year select, the code family select) — null while none is open.
+    fn codes_select_options_json(&mut self) -> Value {
+        let Some(which) = self.codes_select_open else {
+            return Value::Null;
+        };
+        let options: Vec<(String, bool)> = match which {
+            "jurisdiction" => {
+                let selected = self
+                    .codes_explorer
+                    .as_ref()
+                    .and_then(|e| e.selected_jurisdiction.clone());
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                if let Some(explorer) = &self.codes_explorer {
+                    for j in &explorer.jurisdictions {
+                        rows.push((j.slug.clone(), selected.as_deref() == Some(j.slug.as_str())));
+                    }
+                }
+                rows
+            }
+            "codeYear" => {
+                let explorer = self.codes_explorer.as_ref();
+                let selected = explorer.and_then(|e| e.selected_code_year);
+                let available: Vec<i64> = explorer
+                    .and_then(|e| {
+                        let selected_slug = e.selected_jurisdiction.as_deref()?;
+                        e.jurisdiction_code_years
+                            .iter()
+                            .find(|(slug, _)| slug == selected_slug)
+                            .map(|(_, years)| years.clone())
+                    })
+                    .unwrap_or_default();
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                for year in available {
+                    rows.push((year.to_string(), selected == Some(year)));
+                }
+                rows
+            }
+            "codeFamily" => {
+                let selected = self
+                    .codes_explorer
+                    .as_ref()
+                    .and_then(|e| e.selected_code_family.clone());
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                if let Some(explorer) = &self.codes_explorer {
+                    for family in &explorer.code_families {
+                        rows.push((family.clone(), selected.as_deref() == Some(family.as_str())));
+                    }
+                }
+                rows
+            }
+            _ => Vec::new(),
+        };
+        let (tx, ty, trigger_w, trigger_h) = Self::codes_select_trigger_rect(which);
+        let width = trigger_w.max(200.0);
+        json!(options
+            .iter()
+            .enumerate()
+            .map(|(index, (value, checked))| {
+                let label = if value == "__none__" {
+                    match which {
+                        "jurisdiction" => "Select jurisdiction",
+                        "codeYear" => "Most recent",
+                        _ => "All families",
+                    }
+                } else {
+                    value.as_str()
+                };
+                json!({
+                    "value": value,
+                    "label": label,
+                    "checked": checked,
+                    "x": tx,
+                    "y": ty + trigger_h + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                    "width": width,
+                    "height": CODES_SELECT_MENU_ROW_H,
+                })
+            })
+            .collect::<Vec<_>>())
+    }
+}
+
+/// The codes pages' React-derived state colors (the components' own
+/// tailwind tokens: emerald-500 / amber-500 / rose-500 / slate-400 for
+/// the progress bars and state badges; the compiled frame's muted track
+/// stands in for bg-muted, the shell's existing idiom).
+const CODES_COLOR_EMERALD: Rgba = Rgba(16, 185, 129, 255);
+const CODES_COLOR_AMBER: Rgba = Rgba(245, 158, 11, 255);
+const CODES_COLOR_ROSE: Rgba = Rgba(244, 63, 94, 255);
+const CODES_COLOR_SLATE: Rgba = Rgba(148, 163, 184, 255);
+const CODES_COLOR_BADGE_OUTLINE: Rgba = Rgba(220, 218, 210, 255);
+const CODES_COLOR_BADGE_SOFT: Rgba = Rgba(236, 240, 236, 255);
+
+/// The explorer's three selects (React's CardContent row: space-y-2
+/// labels over h-9 SelectTriggers — w-[220px], w-[180px], w-[220px] in
+/// flex gap-4 from the card's 24px padding).
+const CODES_SELECT_ROW_Y: f64 = 506.0;
+const CODES_SELECT_H: f64 = 36.0;
+const CODES_SELECT_MENU_ROW_H: f64 = 29.0;
+/// The stat cards' View All links (React's CardContent's text-sm
+/// text-primary link under the count; the Adoptions card carries none).
+const CODES_STAT_CARD_Y: f64 = 236.0;
+const CODES_STAT_CARD_H: f64 = 150.0;
+const CODES_STAT_CARD_W: f64 = 393.0;
+const CODES_STAT_CARD_GAP: f64 = 16.0;
+const CODES_VIEW_ALL_W: f64 = 72.0;
+const CODES_VIEW_ALL_H: f64 = 18.0;
+/// The jurisdictions table's Code Years cell x (the header's fifth
+/// column) — the year badges' home.
+/// The model-codes accordion's copy affordance.
+const CODES_COPY_W: f64 = 88.0;
+const CODES_COPY_H: f64 = 30.0;
+
+impl AppInteractions {
+    /// One select trigger's rect (React's own widths, in the query
+    /// card's content row).
+    fn codes_select_trigger_rect(which: &str) -> (f64, f64, f64, f64) {
+        match which {
+            "jurisdiction" => (300.0, CODES_SELECT_ROW_Y, 220.0, CODES_SELECT_H),
+            "codeYear" => (536.0, CODES_SELECT_ROW_Y, 180.0, CODES_SELECT_H),
+            _ => (732.0, CODES_SELECT_ROW_Y, 220.0, CODES_SELECT_H),
+        }
+    }
+
+    /// The open select's option rows (the menu paints under the trigger,
+    /// the house menus' geometry; the placeholder row leads).
+    fn codes_select_option_rects(
+        &mut self,
+        which: &str,
+    ) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+        let options = self.codes_select_options_json();
+        let Value::Array(rows) = options else {
+            return Vec::new();
+        };
+        let (tx, ty, trigger_w, trigger_h) = Self::codes_select_trigger_rect(which);
+        let width = trigger_w.max(200.0);
+        rows.iter()
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    row["value"].as_str().unwrap_or_default().to_string(),
+                    row["label"].as_str().unwrap_or_default().to_string(),
+                    row["checked"].as_bool().unwrap_or(false),
+                    tx,
+                    ty + trigger_h + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                    width,
+                    CODES_SELECT_MENU_ROW_H,
+                )
+            })
+            .collect()
+    }
+
+    fn codes_select_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        let which = self.codes_select_open?;
+        for (value, _, _, ox, oy, ow, oh) in self.codes_select_option_rects(which) {
+            if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    /// One select choice lands the way React's updateParams does: the
+    /// selection rides the URL, the year resets with a new jurisdiction,
+    /// the placeholder clears all three, and the page refetches with the
+    /// params (the glue's scan request).
+    fn apply_codes_select_option(&mut self, value: &str) {
+        let Some(which) = self.codes_select_open else {
+            return;
+        };
+        self.codes_select_open = None;
+        let placeholder = value == "__none__";
+        if let Some(explorer) = self.codes_explorer.as_mut() {
+            match which {
+                "jurisdiction" => {
+                    if placeholder {
+                        explorer.selected_jurisdiction = None;
+                        explorer.selected_code_year = None;
+                        explorer.selected_code_family = None;
+                    } else {
+                        explorer.selected_jurisdiction = Some(value.to_string());
+                        // React's rule: selecting a jurisdiction clears
+                        // the year (the "most recent" default) and keeps
+                        // the family.
+                        explorer.selected_code_year = None;
+                    }
+                }
+                "codeYear" => {
+                    explorer.selected_code_year = if placeholder {
+                        None
+                    } else {
+                        value.parse::<i64>().ok()
+                    };
+                }
+                _ => {
+                    explorer.selected_code_family = if placeholder {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    };
+                }
+            }
+        }
+        self.codes_selection_request_seq += 1;
+        self.last_action = format!("codes-select:{which}:{value}");
+    }
+
+    /// The layout tab under a tap (every page paints the same four).
+    fn codes_tab_at(&mut self, x: f64, y: f64) -> Option<CodesPage> {
+        self.codes_tabs()
+            .into_iter()
+            .find(|(_, _, tx, ty, tw, th)| x >= *tx && x <= tx + tw && y >= *ty && y <= ty + th)
+            .map(|(_, page, _, _, _, _)| page)
+    }
+
+    /// Switch the open page (React's route navigation inside the
+    /// layout): the transient states die with the page, and the glue's
+    /// page observer fetches the new route's scan.
+    fn select_codes_page(&mut self, page: CodesPage) {
+        if self.codes_page == page {
+            return;
+        }
+        self.codes_page = page;
+        self.codes_select_open = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.last_action = format!("codes-page:{}", page.as_str());
+    }
+
+    /// The explorer page's own taps: the three select triggers and the
+    /// stat cards' View All links (the Adoptions card carries none).
+    fn codes_explorer_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        for which in ["jurisdiction", "codeYear", "codeFamily"] {
+            let (tx, ty, tw, th) = Self::codes_select_trigger_rect(which);
+            if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                // The year select stays disabled until a jurisdiction is
+                // picked (React's disabled prop).
+                let enabled = which != "codeYear"
+                    || self
+                        .codes_explorer
+                        .as_ref()
+                        .and_then(|e| e.selected_jurisdiction.clone())
+                        .is_some_and(|slug| {
+                            !self
+                                .codes_explorer
+                                .as_ref()
+                                .map(|e| {
+                                    e.jurisdiction_code_years
+                                        .iter()
+                                        .any(|(candidate, _)| *candidate == slug)
+                                })
+                                .unwrap_or(false)
+                        });
+                if enabled {
+                    self.codes_select_open = Some(match which {
+                        "jurisdiction" => "jurisdiction",
+                        "codeYear" => "codeYear",
+                        _ => "codeFamily",
+                    });
+                    self.last_action = format!("codes-select-open:{which}");
+                    return Some(self.outcome(1));
+                }
+                self.last_action = "codes-select-disabled:codeYear".to_string();
+                return Some(self.outcome(1));
+            }
+        }
+        for (index, page) in [
+            (0usize, CodesPage::Jurisdictions),
+            (1, CodesPage::ModelCodes),
+            (3, CodesPage::Documents),
+        ] {
+            let (lx, ly) = self.codes_view_all_rect(index);
+            if x >= lx && x <= lx + CODES_VIEW_ALL_W && y >= ly && y <= ly + CODES_VIEW_ALL_H {
+                self.select_codes_page(page);
+                return Some(self.outcome(1));
+            }
+        }
+        None
+    }
+
+    /// One stat card's View All link rect (card index → the link's rect).
+    fn codes_view_all_rect(&self, card_index: usize) -> (f64, f64) {
+        let x = CODES_PAGE_X + card_index as f64 * (CODES_STAT_CARD_W + CODES_STAT_CARD_GAP) + 16.0;
+        (x, CODES_STAT_CARD_Y + 108.0)
+    }
+
+    /// The jurisdictions page's own taps: the year badges (React's
+    /// Code Years links — each navigates to the explorer with the
+    /// selection applied).
+    fn codes_jurisdictions_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let rows = self.codes_jurisdiction_rows();
+        for row in &rows {
+            for (year, bx, by, bw, bh) in &row.year_badges {
+                if x >= *bx && x <= bx + bw && y >= *by && y <= by + bh {
+                    self.codes_page = CodesPage::Explorer;
+                    if let Some(explorer) = self.codes_explorer.as_mut() {
+                        explorer.selected_jurisdiction = Some(row.slug.clone());
+                        explorer.selected_code_year = Some(*year);
+                    }
+                    self.codes_selection_request_seq += 1;
+                    self.last_action = format!("codes-year-badge:{}:{year}", row.slug);
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        None
+    }
+
+    /// The documents page's own taps: the jurisdiction filter's trigger
+    /// (the select is pure client state — no refetch in React).
+    fn codes_documents_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+        if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+            self.codes_documents_select_open = !self.codes_documents_select_open;
+            self.last_action = if self.codes_documents_select_open {
+                "codes-documents-filter-open".to_string()
+            } else {
+                "codes-documents-filter-close".to_string()
+            };
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    fn codes_documents_trigger_rect() -> (f64, f64, f64, f64) {
+        (332.0, 232.0, 280.0, 36.0)
+    }
+
+    fn codes_documents_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        let (tx, ty, tw, _) = Self::codes_documents_trigger_rect();
+        let width = tw.max(240.0);
+        let mut rows = vec![("__none__".to_string(), "All jurisdictions".to_string())];
+        if let Some(page) = &self.codes_documents {
+            // React's dropdown lists the documents' own jurisdictions
+            // (the unique slugs, name-sorted).
+            let mut slugs: Vec<String> = Vec::new();
+            for doc in &page.documents {
+                if !slugs.iter().any(|s| s == &doc.jurisdiction_slug) {
+                    slugs.push(doc.jurisdiction_slug.clone());
+                }
+            }
+            let mut named: Vec<(String, String)> = page
+                .jurisdictions
+                .iter()
+                .filter(|j| slugs.contains(&j.slug))
+                .map(|j| (j.slug.clone(), j.name.clone()))
+                .collect();
+            named.sort_by(|a, b| a.1.cmp(&b.1));
+            rows.extend(named);
+        }
+        rows.iter()
+            .enumerate()
+            .find(|(index, _)| {
+                let oy = ty + 36.0 + 4.0 + *index as f64 * CODES_SELECT_MENU_ROW_H;
+                y >= oy && y <= oy + CODES_SELECT_MENU_ROW_H && x >= tx && x <= tx + width
+            })
+            .map(|(_, (value, _))| value.clone())
+    }
+
+    /// The model-codes page's own taps: the family filter's trigger, the
+    /// accordion triggers, the copy affordance.
+    fn codes_model_codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        if x >= fx && x <= fx + fw && y >= fy && y <= fy + fh {
+            self.codes_families_open = !self.codes_families_open;
+            if self.codes_families_open && self.codes_family_search.is_none() {
+                self.codes_family_search = Some(String::new());
+            }
+            self.last_action = if self.codes_families_open {
+                "codes-families-open".to_string()
+            } else {
+                "codes-families-close".to_string()
+            };
+            return Some(self.outcome(1));
+        }
+        let (cx, cy) = Self::codes_copy_rect();
+        if x >= cx && x <= cx + CODES_COPY_W && y >= cy && y <= cy + CODES_COPY_H {
+            // React's Copy button: the docs JSON rides the clipboard and
+            // the label reads "Copied!" for 2s. The state publishes the
+            // one-shot seq; the glue writes the clipboard payload.
+            self.codes_copy_seq += 1;
+            self.last_action = "codes-copy-processed-json".to_string();
+            return Some(self.outcome(1));
+        }
+        if let Some(key) = self.codes_accordion_trigger_at(x, y) {
+            if self.codes_accordions_open.contains(&key) {
+                self.codes_accordions_open.retain(|open| *open != key);
+                self.last_action = format!("codes-accordion-close:{key}");
+            } else {
+                // React's Accordion type="single" collapsible: opening a
+                // group closes the card's other groups (the same code's
+                // keys share the short-title prefix).
+                let prefix = format!(
+                    "{}-",
+                    key.split_once('-').map(|(title, _)| title).unwrap_or(&key)
+                );
+                self.codes_accordions_open
+                    .retain(|open| *open == key || !open.starts_with(&prefix));
+                self.codes_accordions_open.push(key.clone());
+                self.last_action = format!("codes-accordion-open:{key}");
+            }
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    fn codes_families_trigger_rect() -> (f64, f64, f64, f64) {
+        (420.0, 708.0, 448.0, 36.0)
+    }
+
+    fn codes_copy_rect() -> (f64, f64) {
+        (CODES_PAGE_RIGHT - 24.0 - CODES_COPY_W, CODES_COPY_Y)
+    }
+
+    /// The family dropdown's own rows: the search field (the capture's
+    /// seam), the Clear action when selections exist, and the family
+    /// checkboxes (live-filtered by the search draft).
+    fn codes_family_rows(&mut self) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        let draft = self
+            .codes_family_search
+            .clone()
+            .unwrap_or_default()
+            .to_lowercase();
+        let families: Vec<String> = {
+            let codes = self
+                .codes_model_codes
+                .as_ref()
+                .map(|page| page.codes.clone());
+            let mut families: Vec<String> = codes
+                .unwrap_or_default()
+                .iter()
+                .map(|code| code.family.clone())
+                .collect();
+            families.sort();
+            families.dedup();
+            families
+        };
+        let mut rows = Vec::new();
+        // The search field rides the dropdown's top.
+        rows.push((
+            "__search__".to_string(),
+            draft.clone(),
+            false,
+            fx,
+            fy + fh + 4.0,
+            fw.max(240.0),
+            30.0,
+        ));
+        let mut y = fy + fh + 4.0 + 30.0;
+        for family in families {
+            if !draft.is_empty() && !family.to_lowercase().contains(&draft) {
+                continue;
+            }
+            rows.push((
+                family.clone(),
+                family.clone(),
+                self.codes_family_selected.contains(&family),
+                fx,
+                y,
+                fw.max(240.0),
+                CODES_SELECT_MENU_ROW_H,
+            ));
+            y += CODES_SELECT_MENU_ROW_H;
+        }
+        rows
+    }
+
+    fn codes_family_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        for (value, _, _, ox, oy, ow, oh) in self.codes_family_rows() {
+            if value == "__search__" {
+                continue;
+            }
+            if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn codes_family_search_rect(&mut self) -> Option<(f64, f64, f64, f64)> {
+        self.codes_family_rows()
+            .into_iter()
+            .find(|(value, ..)| value == "__search__")
+            .map(|(_, _, _, x, y, w, h)| (x, y, w, h))
+    }
+
+    /// The model-codes accordion trigger under a tap (each code card's
+    /// Adoption Jurisdictions section is React's single-collapsible
+    /// accordion, keyed per code).
+    fn codes_accordion_trigger_at(&mut self, x: f64, y: f64) -> Option<String> {
+        if !(CODES_PAGE_X + 16.0..=CODES_PAGE_RIGHT - 16.0).contains(&x) {
+            return None;
+        }
+        for card in self.codes_model_card_layouts() {
+            for (key, _, ty, th) in &card.triggers {
+                if y >= *ty && y <= ty + th {
+                    return Some(key.clone());
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The documents page's derived view (the filtered indices, the
+/// coverage stats, the type counts in first-seen order).
+type CodesDocumentsView = (Vec<usize>, (usize, usize, usize), Vec<(String, usize)>);
+
+impl AppInteractions {
+    /// The documents page's derived view (React's own client
+    /// computations): the filtered indices, the coverage stats, and the
+    /// type counts in first-seen order.
+    fn codes_documents_view(&self) -> CodesDocumentsView {
+        let Some(page) = &self.codes_documents else {
+            return (Vec::new(), (0, 0, 0), Vec::new());
+        };
+        let filtered: Vec<usize> = page
+            .documents
+            .iter()
+            .enumerate()
+            .filter(|(_, doc)| {
+                self.codes_documents_jurisdiction
+                    .as_deref()
+                    .is_none_or(|slug| doc.jurisdiction_slug == slug)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let mut processed = 0;
+        let mut unprocessed = 0;
+        let mut missing = 0;
+        let mut types: Vec<(String, usize)> = Vec::new();
+        for &index in &filtered {
+            let doc = &page.documents[index];
+            let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
+            match entry {
+                Some(entry) if entry.processed => processed += 1,
+                Some(entry) if entry.has_files => unprocessed += 1,
+                _ => missing += 1,
+            }
+            if let Some((_, count)) = types.iter_mut().find(|(kind, _)| *kind == doc.doc_type) {
+                *count += 1;
+            } else {
+                types.push((doc.doc_type.clone(), 1));
+            }
+        }
+        (filtered, (processed, unprocessed, missing), types)
+    }
+
+    /// The model-codes list's own progress loop (model-codes-list.tsx):
+    /// (processed, unprocessed, empty, missing) over every code year.
+    fn codes_model_progress(&self) -> (usize, usize, usize, usize) {
+        let Some(page) = &self.codes_model_codes else {
+            return (0, 0, 0, 0);
+        };
+        let mut processed = 0;
+        let mut unprocessed = 0;
+        let mut empty = 0;
+        let mut missing = 0;
+        for code in &page.codes {
+            for year in &code.years {
+                let info = page
+                    .available_years
+                    .iter()
+                    .find(|(prefix, _)| *prefix == code.pub_prefix)
+                    .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                match info {
+                    None => missing += 1,
+                    Some(info) if !info.has_pdfs => empty += 1,
+                    Some(info) if info.processed => processed += 1,
+                    Some(_) => unprocessed += 1,
+                }
+            }
+        }
+        (processed, unprocessed, empty, missing)
+    }
+
+    /// The processed items (shortTitle, year) React's Processed Items
+    /// list paints: every year whose folder status says processed,
+    /// shortTitle-ascending then year-descending.
+    fn codes_processed_items(&self) -> Vec<(String, i64)> {
+        let Some(page) = &self.codes_model_codes else {
+            return Vec::new();
+        };
+        let mut items: Vec<(String, i64)> = Vec::new();
+        for code in &page.codes {
+            for year in &code.years {
+                let processed = page
+                    .available_years
+                    .iter()
+                    .find(|(prefix, _)| *prefix == code.pub_prefix)
+                    .and_then(|(_, years)| years.iter().find(|info| info.year == *year))
+                    .is_some_and(|info| info.processed);
+                if processed {
+                    items.push((code.short_title.clone(), *year));
+                }
+            }
+        }
+        items.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        items
+    }
+
+    /// The docs JSON the page's Copy button carries
+    /// (buildSupportedCodesDocumentationList's output, JSON.stringify'd
+    /// with 2-space indent — React's own serialization).
+    fn codes_processed_json(&self) -> String {
+        let Some(page) = &self.codes_model_codes else {
+            return "[]".to_string();
+        };
+        let items: Vec<Value> = page
+            .codes
+            .iter()
+            .map(|code| {
+                let mut supported = Vec::new();
+                let mut unsupported = Vec::new();
+                for year in &code.years {
+                    let info = page
+                        .available_years
+                        .iter()
+                        .find(|(prefix, _)| *prefix == code.pub_prefix)
+                        .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                    match info {
+                        Some(info) if info.processed => supported.push(*year),
+                        Some(_) => unsupported.push(*year),
+                        None => {}
+                    }
+                }
+                supported.sort_by(|a, b| b.cmp(a));
+                unsupported.sort_by(|a, b| b.cmp(a));
+                let jurisdictions: Vec<&str> = page
+                    .code_adoptions
+                    .iter()
+                    .filter(|a| a.code_version_code_short_title == code.short_title)
+                    .map(|a| a.jurisdiction_slug.as_str())
+                    .collect();
+                let mut adopting = jurisdictions.clone();
+                adopting.sort();
+                adopting.dedup();
+                json!({
+                    "shortTitle": code.short_title,
+                    "longTitle": code.long_title,
+                    "family": code.family,
+                    "supportedYears": supported,
+                    "unsupportedYears": unsupported,
+                    "adoptingJurisdictionCount": adopting.len(),
+                })
+            })
+            .collect();
+        serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// One model-code card's layout: the stacked cards' fixed sections
+    /// (the paint and the accordion triggers share the geometry; the
+    /// open accordions grow their card).
+    fn codes_model_card_layouts(&self) -> Vec<CodesModelCard> {
+        let page = match &self.codes_model_codes {
+            Some(page) => page.clone(),
+            None => return Vec::new(),
+        };
+        let mut cards = Vec::new();
+        let mut top = CODES_MODELS_CARDS_TOP;
+        for code in &page.codes {
+            // The code's adoptions grouped by version year (React's
+            // adoptionsByCode; years sort descending, the self-published
+            // null group last).
+            let mut by_year: Vec<(Option<i64>, Vec<usize>)> = Vec::new();
+            for (index, adoption) in page.code_adoptions.iter().enumerate() {
+                if adoption.code_version_code_short_title != code.short_title {
+                    continue;
+                }
+                match by_year
+                    .iter_mut()
+                    .find(|(year, _)| *year == adoption.code_version_year)
+                {
+                    Some((_, rows)) => rows.push(index),
+                    None => by_year.push((adoption.code_version_year, vec![index])),
+                }
+            }
+            by_year.sort_by(|a, b| match (a.0, b.0) {
+                (Some(x), Some(y)) => y.cmp(&x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+            let header_h = 64.0 + if code.long_title.is_some() { 24.0 } else { 0.0 };
+            let years_h = 56.0;
+            let has_adoptions = !by_year.is_empty();
+            let adopt_label_h = if has_adoptions { 32.0 } else { 28.0 };
+            let mut triggers = Vec::new();
+            let mut acc_y = top + header_h + years_h + adopt_label_h;
+            for (year, rows) in &by_year {
+                let label = year
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "Self-published".to_string());
+                let key = format!(
+                    "{}-{}",
+                    code.short_title,
+                    year.map(|value| value.to_string())
+                        .unwrap_or_else(|| "self-published".to_string())
+                );
+                let open = self.codes_accordions_open.contains(&key);
+                triggers.push((key, label, acc_y, 44.0));
+                acc_y += 44.0;
+                if open {
+                    acc_y += rows.len() as f64 * 44.0 + 8.0;
+                }
+            }
+            let height = if has_adoptions {
+                acc_y - top + 16.0
+            } else {
+                header_h + years_h + adopt_label_h + 16.0
+            };
+            cards.push(CodesModelCard {
+                short_title: code.short_title.clone(),
+                top,
+                height,
+                triggers,
+            });
+            top += height + 16.0;
+        }
+        cards
+    }
+}
+
+/// One model-code card's laid-out geometry (the paint and the tap
+/// dispatch read the same layout).
+struct CodesModelCard {
+    short_title: String,
+    top: f64,
+    height: f64,
+    /// The accordion's year triggers: (key, year label, y, height).
+    triggers: Vec<(String, String, f64, f64)>,
+}
+/// The model-codes page's stacked sections' geometry (the processed
+/// card, the JSON card, the progress card, the filter bar, the cards).
+const CODES_MODELS_CARDS_TOP: f64 = 768.0;
+const CODES_COPY_Y: f64 = 340.0;
+
+impl AppInteractions {
+    /// The families filter's Clear link rect (React's beside-the-trigger
+    /// clear, shown only while selections exist).
+    fn codes_families_clear_rect() -> (f64, f64) {
+        let (_, fy, fw, _) = Self::codes_families_trigger_rect();
+        (fy + fw + 12.0, 708.0 + 8.0)
+    }
+
+    /// The codes destination's own chrome dispatch. Some(outcome) when
+    /// the tap landed on codes chrome; None keeps dispatching (React's
+    /// page lets unrelated taps through its own chrome the same way).
+    fn codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        // The open explorer select routes first (the house menus' rule);
+        // an outside tap closes it and keeps dispatching.
+        if self.codes_select_open.is_some() {
+            if let Some(value) = self.codes_select_option_at(x, y) {
+                self.apply_codes_select_option(&value);
+                return Some(self.outcome(1));
+            }
+            self.codes_select_open = None;
+            self.last_action = "codes-select-close".to_string();
+            return Some(self.outcome(1));
+        }
+        if self.codes_documents_select_open {
+            if let Some(slug) = self.codes_documents_option_at(x, y) {
+                self.codes_documents_jurisdiction = if slug == "__none__" {
+                    None
+                } else {
+                    Some(slug.clone())
+                };
+                self.codes_documents_select_open = false;
+                self.last_action = format!(
+                    "codes-documents-filter:{}",
+                    self.codes_documents_jurisdiction
+                        .clone()
+                        .unwrap_or_default()
+                );
+                return Some(self.outcome(1));
+            }
+            self.codes_documents_select_open = false;
+            self.last_action = "codes-documents-filter-close".to_string();
+            return Some(self.outcome(1));
+        }
+        if self.codes_families_open {
+            // The search field keeps the capture's focus (React's search
+            // input inside the dropdown).
+            if let Some((sx, sy, sw, sh)) = self.codes_family_search_rect() {
+                if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                    self.last_action = "codes-family-search-focus".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            if let Some(family) = self.codes_family_option_at(x, y) {
+                if self.codes_family_selected.contains(&family) {
+                    self.codes_family_selected.retain(|kept| *kept != family);
+                } else {
+                    self.codes_family_selected.push(family.clone());
+                }
+                self.last_action = format!("codes-family-toggle:{family}");
+                return Some(self.outcome(1));
+            }
+            if !self.codes_family_selected.is_empty() {
+                let (clear_x, clear_y) = Self::codes_families_clear_rect();
+                if x >= clear_x && x <= clear_x + 48.0 && y >= clear_y && y <= clear_y + 20.0 {
+                    self.codes_family_selected.clear();
+                    self.last_action = "codes-families-clear".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            self.codes_families_open = false;
+            self.codes_family_search = None;
+            self.last_action = "codes-families-close".to_string();
+            return Some(self.outcome(1));
+        }
+        // The layout's nav tabs (every page's chrome).
+        if let Some(page) = self.codes_tab_at(x, y) {
+            self.select_codes_page(page);
+            return Some(self.outcome(1));
+        }
+        match self.codes_page {
+            CodesPage::Explorer => self.codes_explorer_dispatch(x, y),
+            CodesPage::Jurisdictions => self.codes_jurisdictions_dispatch(x, y),
+            CodesPage::Documents => self.codes_documents_dispatch(x, y),
+            CodesPage::ModelCodes => self.codes_model_codes_dispatch(x, y),
+        }
+    }
+}
+
+impl AppInteractions {
+    /// Paint one React badge pill and return its width (the row's next
+    /// x). React's Badge: a rounded (6px) pill with 12px medium ink and
+    /// 8px side padding; the variant's fill/ink/border are the caller's.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_codes_badge(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        text: &str,
+        x: f64,
+        y: f64,
+        height: f64,
+        fill: Rgba,
+        ink: Rgba,
+        border: Rgba,
+        z: i64,
+    ) -> f64 {
+        let width = 16.0 + self.measure_width(text).max(8.0);
+        nodes.push(rounded(
+            x,
+            y,
+            width,
+            height,
+            6.0,
+            fill,
+            border,
+            if border == Rgba::TRANSPARENT {
+                0.0
+            } else {
+                1.0
+            },
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            text,
+            x + 8.0,
+            y + (height - 18.0) / 2.0,
+            12.0,
+            ink,
+            z + 1,
+            Some(width - 16.0),
+            500,
+        ));
+        width
+    }
+
+    /// Paint one segmented progress bar (React's rounded-full flex bar:
+    /// emerald/amber/rose/slate segments over the muted track).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_codes_bar(
+        nodes: &mut Vec<SceneNode>,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        segments: &[(usize, Rgba)],
+        z: i64,
+    ) {
+        let total: usize = segments.iter().map(|(count, _)| *count).sum();
+        nodes.push(rounded(
+            x,
+            y,
+            width,
+            height,
+            height / 2.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        if total == 0 {
+            return;
+        }
+        let mut cx = x;
+        for (count, color) in segments {
+            if *count == 0 {
+                continue;
+            }
+            let w = width * (*count as f64) / total as f64;
+            nodes.push(rounded(
+                cx,
+                y,
+                w.max(1.0),
+                height,
+                height / 2.0,
+                *color,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            cx += w;
+        }
+    }
+
+    /// The explorer page's paint (React's own layout: the h1, the four
+    /// stat cards, the query card, the coverage cards, the agent view).
+    fn paint_codes_explorer(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        nodes.push(text_node_weighted(
+            "Codes Data Explorer",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            "Browse building codes, jurisdictions, adoptions, and legislative documents. Query to see what the AI agent would receive.",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X),
+        ));
+        // The four stat cards (React's grid-cols-4 gap-4; the counts are
+        // the scanned lists' lengths, the Adoptions card carries the
+        // "Query below" badge — React's own copy).
+        let cards: [(&str, &str, bool); 4] = [
+            ("Jurisdictions", "States, cities, and counties", false),
+            ("Model Codes", "Building and safety codes", false),
+            ("Adoptions", "Jurisdiction code adoptions", true),
+            ("Documents", "Legislative documents", true),
+        ];
+        for (index, (title, description, badge_card)) in cards.iter().enumerate() {
+            let cx = CODES_PAGE_X + index as f64 * (CODES_STAT_CARD_W + CODES_STAT_CARD_GAP);
+            nodes.push(rounded(
+                cx,
+                CODES_STAT_CARD_Y,
+                CODES_STAT_CARD_W,
+                CODES_STAT_CARD_H,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                cx + 58.0,
+                CODES_STAT_CARD_Y + 18.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(CODES_STAT_CARD_W - 74.0),
+                600,
+            ));
+            nodes.push(text_node(
+                description,
+                cx + 16.0,
+                CODES_STAT_CARD_Y + 46.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(CODES_STAT_CARD_W - 32.0),
+            ));
+            let (jurisdictions, codes) = self.codes_stats();
+            let count = match *title {
+                "Jurisdictions" => jurisdictions,
+                "Model Codes" => codes,
+                _ => 0,
+            };
+            if *badge_card {
+                self.paint_codes_badge(
+                    nodes,
+                    "Query below",
+                    cx + 16.0,
+                    CODES_STAT_CARD_Y + 74.0,
+                    26.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            } else {
+                nodes.push(text_node_weighted(
+                    &count.to_string(),
+                    cx + 16.0,
+                    CODES_STAT_CARD_Y + 66.0,
+                    30.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                    700,
+                ));
+            }
+            if *title != "Adoptions" {
+                let (lx, ly) = self.codes_view_all_rect(index);
+                nodes.push(text_node(
+                    "View All →",
+                    lx,
+                    ly + 1.0,
+                    13.0,
+                    COLOR_PRIMARY,
+                    z + 1,
+                    Some(CODES_VIEW_ALL_W + 8.0),
+                ));
+            }
+        }
+        // The query card (React's CodesQueryExplorer card).
+        let card_y = 402.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            card_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            96.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Query by Jurisdiction",
+            CODES_PAGE_X + 52.0,
+            card_y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Select a jurisdiction to see what the agent would search. This uses the exact same function the agent uses.",
+            CODES_PAGE_X + 24.0,
+            card_y + 50.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0),
+        ));
+        for (label, which, _optional) in [
+            ("Jurisdiction", "jurisdiction", false),
+            ("Code Year (optional)", "codeYear", true),
+            ("Code Family (optional)", "codeFamily", true),
+        ] {
+            let (tx, _ty, tw, _th) = Self::codes_select_trigger_rect(which);
+            nodes.push(text_node(
+                label,
+                tx,
+                card_y + 84.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(tw),
+            ));
+        }
+        // The three triggers paint their current selection (React's
+        // SelectValue: the placeholder when none).
+        let (selected_jurisdiction, selected_year, selected_family) = match &self.codes_explorer {
+            Some(explorer) => (
+                explorer.selected_jurisdiction.clone(),
+                explorer.selected_code_year,
+                explorer.selected_code_family.clone(),
+            ),
+            None => (None, None, None),
+        };
+        let jurisdiction_name = selected_jurisdiction.as_deref().and_then(|slug| {
+            self.codes_explorer
+                .as_ref()
+                .and_then(|e| e.jurisdictions.iter().find(|j| j.slug == slug))
+                .map(|j| j.name.clone())
+        });
+        for (label, which, current) in [
+            ("Select jurisdiction", "jurisdiction", jurisdiction_name),
+            (
+                "Most recent",
+                "codeYear",
+                selected_year.map(|y| y.to_string()),
+            ),
+            ("All families", "codeFamily", selected_family),
+        ] {
+            let (tx, ty, tw, th) = Self::codes_select_trigger_rect(which);
+            let disabled = which == "codeYear" && selected_jurisdiction.is_none();
+            nodes.push(rounded(
+                tx,
+                ty,
+                tw,
+                th,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                current.as_deref().unwrap_or(label),
+                tx + 12.0,
+                ty + 8.0,
+                14.0,
+                if current.is_some() {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+                z + 2,
+                Some(tw - 24.0),
+            ));
+            let _ = disabled;
+        }
+        // The queried page's results (React's own sections, from the
+        // server's fresh scan).
+        let Some(explorer) = self.codes_explorer.clone() else {
+            return;
+        };
+        let Some(result) = &explorer.search_result else {
+            return;
+        };
+        let mut included = 0usize;
+        let mut unprocessed = 0usize;
+        let mut missing = 0usize;
+        for mc in &result.relevant_model_codes {
+            match mc.state {
+                CodesEntryState::Included => included += 1,
+                CodesEntryState::Unprocessed => unprocessed += 1,
+                CodesEntryState::Missing => missing += 1,
+            }
+        }
+        let coverage_y = 560.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            coverage_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            96.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Model Code Coverage",
+            CODES_PAGE_X + 16.0,
+            coverage_y + 16.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let legend: Vec<String> = vec![
+            format!("Processed ({included})"),
+            format!("Unprocessed ({unprocessed})"),
+            format!("Missing ({missing})"),
+        ];
+        let mut legend_x = CODES_PAGE_RIGHT - 24.0;
+        for text in legend.iter().rev() {
+            let width = self.measure_width(text);
+            legend_x -= width;
+            nodes.push(text_node(
+                text,
+                legend_x,
+                coverage_y + 18.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            legend_x -= 12.0;
+        }
+        Self::paint_codes_bar(
+            nodes,
+            CODES_PAGE_X + 16.0,
+            coverage_y + 56.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+            12.0,
+            &[
+                (included, CODES_COLOR_EMERALD),
+                (unprocessed, CODES_COLOR_AMBER),
+                (missing, CODES_COLOR_ROSE),
+            ],
+            z + 1,
+        );
+        // The legislative coverage card (the docs' own loop).
+        let mut doc_processed = 0usize;
+        let mut doc_unprocessed = 0usize;
+        let mut doc_missing = 0usize;
+        for doc in &result.relevant_legislation {
+            match doc.state {
+                CodesEntryState::Included => doc_processed += 1,
+                CodesEntryState::Unprocessed => doc_unprocessed += 1,
+                CodesEntryState::Missing => doc_missing += 1,
+            }
+        }
+        let doc_total = doc_processed + doc_unprocessed + doc_missing;
+        if doc_total > 0 {
+            let leg_y = coverage_y + 112.0;
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                leg_y,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                112.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Legislative Document Coverage",
+                CODES_PAGE_X + 16.0,
+                leg_y + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            nodes.push(text_node(
+                &format!("{doc_total} documents"),
+                CODES_PAGE_RIGHT - 24.0 - self.measure_width(&format!("{doc_total} documents")),
+                leg_y + 16.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            Self::paint_codes_bar(
+                nodes,
+                CODES_PAGE_X + 16.0,
+                leg_y + 44.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                12.0,
+                &[
+                    (doc_processed, CODES_COLOR_EMERALD),
+                    (doc_unprocessed, CODES_COLOR_AMBER),
+                    (doc_missing, CODES_COLOR_ROSE),
+                ],
+                z + 1,
+            );
+            let legend_line = format!(
+                "{} processed    {} unprocessed    {} missing",
+                doc_processed, doc_unprocessed, doc_missing
+            );
+            nodes.push(text_node(
+                &legend_line,
+                CODES_PAGE_X + 16.0,
+                leg_y + 76.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        // The agent view (React's bordered card: the file-version ids,
+        // the model-code badge groups, the legislative docs).
+        let agent_y = coverage_y + 240.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            agent_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            220.0,
+            8.0,
+            COLOR_WHITE,
+            Rgba(105, 154, 137, 51),
+            2.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "What the Agent Sees",
+            CODES_PAGE_X + 24.0,
+            agent_y + 20.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "This is exactly what the AI agent receives when querying with these parameters (using getCodesSearchData)",
+            CODES_PAGE_X + 24.0,
+            agent_y + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0),
+        ));
+        let ids = &result.file_version_ids;
+        nodes.push(text_node_weighted(
+            &format!("All File Version IDs ({})", ids.len()),
+            CODES_PAGE_X + 24.0,
+            agent_y + 72.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        if ids.is_empty() {
+            nodes.push(text_node(
+                "No processed files available",
+                CODES_PAGE_X + 24.0,
+                agent_y + 96.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        } else {
+            let joined = ids.join(", ");
+            nodes.push(rounded(
+                CODES_PAGE_X + 24.0,
+                agent_y + 94.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+                44.0,
+                6.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &joined,
+                CODES_PAGE_X + 32.0,
+                agent_y + 108.0,
+                12.0,
+                COLOR_MUTED,
+                z + 2,
+                Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 64.0),
+            ));
+        }
+        // The model-code badges (React's grouping: direct first, then the
+        // inherited groups per source jurisdiction, each sorted by state).
+        let mut badge_y = agent_y + 156.0;
+        nodes.push(text_node_weighted(
+            &format!("Model Codes ({})", result.relevant_model_codes.len()),
+            CODES_PAGE_X + 24.0,
+            badge_y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        badge_y += 24.0;
+        let direct: Vec<&CodesModelCodeHit> = Self::codes_sorted_hits(&result.relevant_model_codes)
+            .into_iter()
+            .filter(|hit| hit.inclusion_reason == "code")
+            .collect();
+        if !direct.is_empty() {
+            nodes.push(text_node(
+                "Direct adoptions:",
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            badge_y += 24.0;
+        }
+        let mut x = CODES_PAGE_X + 24.0;
+        for mc in &direct {
+            let text = Self::codes_hit_badge_text(mc);
+            if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
+                x = CODES_PAGE_X + 24.0;
+                badge_y += 26.0;
+            }
+            let w = self.paint_codes_badge(
+                nodes,
+                &text,
+                x,
+                badge_y,
+                22.0,
+                COLOR_WHITE,
+                COLOR_TEXT,
+                CODES_COLOR_BADGE_OUTLINE,
+                z + 1,
+            );
+            x += w + 8.0;
+        }
+        badge_y += 30.0;
+        // The inherited groups (React's per-source grouping).
+        let mut sources: Vec<&str> = Vec::new();
+        for mc in &result.relevant_model_codes {
+            if mc.inclusion_reason == "parent"
+                && !sources.contains(&mc.source_jurisdiction.as_str())
+            {
+                sources.push(mc.source_jurisdiction.as_str());
+            }
+        }
+        for source in sources {
+            nodes.push(text_node(
+                &format!("Inherited from {source}:"),
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            badge_y += 20.0;
+            let mut x = CODES_PAGE_X + 24.0;
+            for mc in Self::codes_sorted_hits(&result.relevant_model_codes) {
+                if mc.inclusion_reason != "parent" || mc.source_jurisdiction != source {
+                    continue;
+                }
+                let text = Self::codes_hit_badge_text(mc);
+                if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
+                    x = CODES_PAGE_X + 24.0;
+                    badge_y += 26.0;
+                }
+                let w = self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    x,
+                    badge_y,
+                    22.0,
+                    COLOR_WHITE,
+                    COLOR_TEXT,
+                    CODES_COLOR_BADGE_OUTLINE,
+                    z + 1,
+                );
+                x += w + 8.0;
+            }
+            badge_y += 30.0;
+        }
+        // The legislative docs (the same grouping).
+        nodes.push(text_node_weighted(
+            &format!(
+                "Legislative Documents ({})",
+                result.relevant_legislation.len()
+            ),
+            CODES_PAGE_X + 24.0,
+            badge_y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        badge_y += 24.0;
+        for doc in Self::codes_sorted_legislation(&result.relevant_legislation) {
+            let label = format!("{} {}", doc.doc_hash, doc.name);
+            let _ = label;
+            nodes.push(text_node(
+                &doc.name,
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                13.0,
+                COLOR_PRIMARY,
+                z + 1,
+                Some(360.0),
+            ));
+            nodes.push(text_node(
+                &doc.doc_type,
+                CODES_PAGE_X + 396.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(140.0),
+            ));
+            nodes.push(text_node(
+                &doc.doc_hash,
+                CODES_PAGE_X + 548.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(200.0),
+            ));
+            badge_y += 22.0;
+        }
+    }
+
+    /// The hits in React's own order (sortByState: included, then
+    /// unprocessed, then missing).
+    fn codes_sorted_hits(hits: &[CodesModelCodeHit]) -> Vec<&CodesModelCodeHit> {
+        let mut sorted: Vec<&CodesModelCodeHit> = hits.iter().collect();
+        sorted.sort_by_key(|hit| match hit.state {
+            CodesEntryState::Included => 0,
+            CodesEntryState::Unprocessed => 1,
+            CodesEntryState::Missing => 2,
+        });
+        sorted
+    }
+
+    fn codes_hit_badge_text(hit: &CodesModelCodeHit) -> String {
+        match hit.code_version_year {
+            Some(year) => format!("{}_{}", hit.pub_prefix, year),
+            None => hit.pub_prefix.clone(),
+        }
+    }
+
+    fn codes_sorted_legislation(docs: &[CodesLegislationHit]) -> Vec<&CodesLegislationHit> {
+        let mut sorted: Vec<&CodesLegislationHit> = docs.iter().collect();
+        sorted.sort_by_key(|doc| match doc.state {
+            CodesEntryState::Included => 0,
+            CodesEntryState::Unprocessed => 1,
+            CodesEntryState::Missing => 2,
+        });
+        sorted
+    }
+}
+
+impl AppInteractions {
+    /// The jurisdictions page's paint (React's server-rendered table).
+    fn paint_codes_jurisdictions(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let (count, top_level) = self.codes_jurisdiction_headline();
+        nodes.push(text_node_weighted(
+            "Jurisdictions",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} jurisdictions across {top_level} top-level regions"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            CODES_JUR_CARD_TOP,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            620.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "All Jurisdictions",
+            CODES_PAGE_X + 24.0,
+            CODES_JUR_CARD_TITLE_Y,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        for (header, hx) in [
+            ("Name", 300.0),
+            ("Slug", 560.0),
+            ("Parent", 800.0),
+            ("Children", 1040.0),
+            ("Code Years", CODES_JUR_YEARS_X),
+        ] {
+            nodes.push(text_node(
+                header,
+                hx,
+                CODES_JUR_HEADER_Y,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let rows = self.codes_jurisdiction_rows();
+        for (index, row) in rows.iter().enumerate() {
+            let ry = Self::codes_jur_row_y(index);
+            nodes.push(text_node_weighted(
+                &row.name,
+                300.0,
+                ry + 6.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(220.0),
+                500,
+            ));
+            nodes.push(rounded(
+                560.0,
+                ry + 4.0,
+                16.0 + self.measure_width(&row.slug).max(8.0),
+                22.0,
+                4.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &row.slug,
+                568.0,
+                ry + 9.0,
+                12.0,
+                COLOR_MUTED,
+                z + 2,
+                None,
+            ));
+            match &row.parent_slug {
+                Some(parent) => {
+                    let w = self.paint_codes_badge(
+                        nodes,
+                        parent,
+                        800.0,
+                        ry + 4.0,
+                        22.0,
+                        COLOR_WHITE,
+                        COLOR_TEXT,
+                        CODES_COLOR_BADGE_OUTLINE,
+                        z + 1,
+                    );
+                    let _ = w;
+                }
+                None => nodes.push(text_node(
+                    "—",
+                    800.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                )),
+            }
+            if row.children > 0 {
+                let text = format!("{} children", row.children);
+                self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    1040.0,
+                    ry + 4.0,
+                    22.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            } else {
+                nodes.push(text_node(
+                    "—",
+                    1040.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+            if row.year_badges.is_empty() {
+                nodes.push(text_node(
+                    "—",
+                    CODES_JUR_YEARS_X,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+            for (year, bx, by, bw, _bh) in &row.year_badges {
+                nodes.push(rounded(
+                    *bx,
+                    *by,
+                    *bw,
+                    CODES_BADGE_HEIGHT,
+                    6.0,
+                    COLOR_PRIMARY,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(text_node(
+                    &year.to_string(),
+                    bx + 8.0,
+                    by + 2.0,
+                    12.0,
+                    COLOR_WHITE,
+                    z + 2,
+                    Some(*bw - 16.0),
+                ));
+            }
+        }
+    }
+
+    /// The jurisdictions headline's own derivation (React's page: the
+    /// total count and the top-level regions' count).
+    fn codes_jurisdiction_headline(&self) -> (usize, usize) {
+        match &self.codes_explorer {
+            Some(explorer) => {
+                let top_level = explorer
+                    .jurisdictions
+                    .iter()
+                    .filter(|j| j.parent_slug.is_none())
+                    .count();
+                (explorer.jurisdictions.len(), top_level)
+            }
+            None => (0, 0),
+        }
+    }
+
+    /// The documents page's paint (the filter row, the coverage card,
+    /// the type-count cards, the documents table).
+    fn paint_codes_documents(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let (count, jurisdiction_count) = match &self.codes_documents {
+            Some(page) => {
+                let mut jurisdictions: Vec<&str> = Vec::new();
+                for doc in &page.documents {
+                    if !jurisdictions.contains(&doc.jurisdiction_slug.as_str()) {
+                        jurisdictions.push(&doc.jurisdiction_slug);
+                    }
+                }
+                (page.documents.len(), jurisdictions.len())
+            }
+            None => (0, 0),
+        };
+        nodes.push(text_node_weighted(
+            "Legislative Documents",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} documents across {jurisdiction_count} jurisdictions"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        // The filter row (React's label + Select w-[280px]).
+        nodes.push(text_node(
+            "Jurisdiction",
+            292.0,
+            240.0,
+            14.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+        let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+        nodes.push(rounded(
+            tx,
+            ty,
+            tw,
+            th,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let selected_name = self
+            .codes_documents_jurisdiction
+            .as_deref()
+            .and_then(|slug| {
+                self.codes_documents.as_ref().and_then(|page| {
+                    page.jurisdictions
+                        .iter()
+                        .find(|j| j.slug == slug)
+                        .map(|j| j.name.clone())
+                })
+            });
+        nodes.push(text_node(
+            selected_name.as_deref().unwrap_or("All jurisdictions"),
+            tx + 12.0,
+            ty + 8.0,
+            14.0,
+            if selected_name.is_some() {
+                COLOR_TEXT
+            } else {
+                COLOR_MUTED
+            },
+            z + 1,
+            Some(tw - 24.0),
+        ));
+        if self.codes_documents_jurisdiction.is_some() {
+            let (_, _, _, types) = self.codes_documents_columns();
+            let visible = self.codes_documents_view().0.len();
+            nodes.push(text_node(
+                &format!("{visible} documents"),
+                tx + tw + 16.0,
+                ty + 8.0,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            let _ = types;
+        }
+        // The coverage card (the filtered set's own stats).
+        let (_, (processed, unprocessed, missing), _) = self.codes_documents_view();
+        let total = processed + unprocessed + missing;
+        if total > 0 {
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                292.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                112.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Coverage",
+                CODES_PAGE_X + 24.0,
+                308.0,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            Self::paint_codes_bar(
+                nodes,
+                CODES_PAGE_X + 24.0,
+                344.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+                16.0,
+                &[
+                    (processed, CODES_COLOR_EMERALD),
+                    (unprocessed, CODES_COLOR_AMBER),
+                    (missing, CODES_COLOR_ROSE),
+                ],
+                z + 1,
+            );
+            let mut legend_x = CODES_PAGE_X + 24.0;
+            for (text, color) in [
+                (format!("Processed: {processed}"), CODES_COLOR_EMERALD),
+                (format!("Unprocessed: {unprocessed}"), CODES_COLOR_AMBER),
+                (format!("Missing: {missing}"), CODES_COLOR_ROSE),
+            ] {
+                nodes.push(rounded(
+                    legend_x,
+                    380.0,
+                    12.0,
+                    12.0,
+                    6.0,
+                    color,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                let w = self.measure_width(&text);
+                nodes.push(text_node(
+                    &text,
+                    legend_x + 18.0,
+                    378.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                ));
+                let _ = w;
+                let next = legend_x + 18.0 + self.measure_width(&text) + 24.0;
+                legend_x = next;
+            }
+        }
+        // The per-type count cards (React's grid-cols-3).
+        let types = self.codes_documents_view().2;
+        for (index, (kind, count)) in types.iter().enumerate() {
+            let cx = CODES_PAGE_X + index as f64 * (529.0 + 16.0);
+            nodes.push(rounded(
+                cx,
+                424.0,
+                529.0,
+                88.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            let (fill, ink, border) = match Self::codes_type_badge_colors(kind) {
+                0 => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
+                _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(
+                nodes,
+                kind,
+                cx + 24.0,
+                424.0 + 30.0,
+                24.0,
+                fill,
+                ink,
+                border,
+                z + 1,
+            );
+            nodes.push(text_node_weighted(
+                &count.to_string(),
+                cx + 529.0 - 24.0 - self.measure_width(&count.to_string()),
+                424.0 + 24.0,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                700,
+            ));
+        }
+        // The documents table (React's Card + Table).
+        let table_y = 528.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            table_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            480.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let title = match &self.codes_documents_jurisdiction {
+            None => "All Documents".to_string(),
+            Some(slug) => {
+                let name = self
+                    .codes_documents
+                    .as_ref()
+                    .and_then(|page| {
+                        page.jurisdictions
+                            .iter()
+                            .find(|j| j.slug == *slug)
+                            .map(|j| j.name.clone())
+                    })
+                    .unwrap_or_else(|| slug.clone());
+                format!("Documents for {name}")
+            }
+        };
+        nodes.push(text_node_weighted(
+            &title,
+            CODES_PAGE_X + 24.0,
+            table_y + 24.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let unfiltered = self.codes_documents_jurisdiction.is_none();
+        let mut headers: Vec<(&str, f64)> =
+            vec![("Status", 300.0), ("Title", 560.0), ("Type", 1060.0)];
+        if unfiltered {
+            headers.push(("Jurisdiction", 1180.0));
+        }
+        headers.extend([("Effective Date", 1340.0), ("Affected Codes", 1520.0)]);
+        for (header, hx) in &headers {
+            nodes.push(text_node(
+                header,
+                *hx,
+                table_y + 60.0,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let (visible, _, _) = self.codes_documents_view();
+        let page = self.codes_documents.clone();
+        let Some(page) = page else {
+            return;
+        };
+        for (row_index, doc_index) in visible.iter().enumerate() {
+            let doc = &page.documents[*doc_index];
+            let ry = table_y + 100.0 + row_index as f64 * 44.0;
+            // The status badge: processed emerald, unprocessed amber,
+            // missing outline (React's own mapping).
+            let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
+            let (fill, ink, border) = match entry {
+                Some(entry) if entry.processed => {
+                    (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
+                }
+                Some(entry) if entry.has_files => {
+                    (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT)
+                }
+                _ => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(nodes, &doc.hash, 300.0, ry, 24.0, fill, ink, border, z + 1);
+            nodes.push(text_node(
+                &doc.title,
+                560.0,
+                ry + 5.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(480.0),
+            ));
+            let (fill, ink, border) = match Self::codes_type_badge_colors(&doc.doc_type) {
+                0 => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
+                _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(
+                nodes,
+                &doc.doc_type,
+                1060.0,
+                ry,
+                24.0,
+                fill,
+                ink,
+                border,
+                z + 1,
+            );
+            if unfiltered {
+                nodes.push(text_node(
+                    &doc.jurisdiction_slug,
+                    1180.0,
+                    ry + 6.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(140.0),
+                ));
+            }
+            let date = doc
+                .effective_date
+                .as_deref()
+                .map(codes_effective_date_label)
+                .unwrap_or_else(|| "—".to_string());
+            nodes.push(text_node(
+                &date,
+                1340.0,
+                ry + 5.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(160.0),
+            ));
+            let mut ax = 1520.0;
+            for (title, year) in doc.affected_codes.iter().take(3) {
+                let text = format!("{title} {year}");
+                let w = self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    ax,
+                    ry,
+                    22.0,
+                    COLOR_WHITE,
+                    COLOR_TEXT,
+                    CODES_COLOR_BADGE_OUTLINE,
+                    z + 1,
+                );
+                ax += w + 6.0;
+            }
+            if doc.affected_codes.len() > 3 {
+                let text = format!("+{}", doc.affected_codes.len() - 3);
+                self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    ax,
+                    ry,
+                    22.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            }
+        }
+    }
+
+    /// React's badge-variant map as a paint triple index (0 default,
+    /// 1 secondary, 2 outline).
+    fn codes_type_badge_colors(doc_type: &str) -> u8 {
+        match codes_document_badge_kind(doc_type) {
+            "default" => 0,
+            "secondary" => 1,
+            _ => 2,
+        }
+    }
+
+    /// The documents table's column plan (kept with the paint).
+    fn codes_documents_columns(&self) -> (f64, f64, f64, usize) {
+        (300.0, 560.0, 1060.0, 6)
+    }
+}
+
+/// React's `new Date(effectiveDate).toLocaleDateString()` for the
+/// documents table (the shell's deterministic locale form).
+fn codes_effective_date_label(iso: &str) -> String {
+    let date = iso.split('T').next().unwrap_or(iso);
+    let mut parts = date.split('-');
+    let year = parts.next().unwrap_or("");
+    let month = parts.next().unwrap_or("");
+    let day = parts.next().unwrap_or("");
+    match (
+        year.parse::<i64>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) {
+        (Ok(y), Ok(m), Ok(d)) => format!("{m}/{d}/{y}"),
+        _ => date.to_string(),
+    }
+}
+
+impl AppInteractions {
+    /// The model-codes page's paint (the processed items, the JSON card
+    /// with its Copy affordance, the progress card, the family filter,
+    /// and the code cards with their adoption accordions).
+    fn paint_codes_model_codes(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let count = self
+            .codes_model_codes
+            .as_ref()
+            .map(|page| page.codes.len())
+            .unwrap_or(0);
+        nodes.push(text_node_weighted(
+            "Model Codes",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} model codes with adoption information"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        // The processed items card (React's emerald-tinted badges).
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            232.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            76.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Processed Items",
+            CODES_PAGE_X + 24.0,
+            248.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let items = self.codes_processed_items();
+        if items.is_empty() {
+            nodes.push(text_node(
+                "No processed items yet",
+                CODES_PAGE_X + 24.0,
+                276.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let mut bx = CODES_PAGE_X + 24.0;
+        for (short_title, year) in items.iter().take(24) {
+            let text = format!("{short_title} ({year})");
+            if bx + 160.0 > CODES_PAGE_RIGHT - 24.0 {
+                break;
+            }
+            let w = self.paint_codes_badge(
+                nodes,
+                &text,
+                bx,
+                272.0,
+                22.0,
+                Rgba(236, 253, 245, 255),
+                Rgba(6, 78, 59, 255),
+                Rgba(167, 243, 208, 255),
+                z + 1,
+            );
+            bx += w + 8.0;
+        }
+        // The processed items JSON card (the Copy affordance paints
+        // React's own label; the payload rides the published state).
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            324.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            256.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Processed Items JSON",
+            CODES_PAGE_X + 24.0,
+            340.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let (copy_x, copy_y) = Self::codes_copy_rect();
+        nodes.push(rounded(
+            copy_x,
+            copy_y,
+            CODES_COPY_W,
+            CODES_COPY_H,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            if self.codes_copy_seq > 0 {
+                "Copied!"
+            } else {
+                "Copy"
+            },
+            copy_x + 16.0,
+            copy_y + 6.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(CODES_COPY_W - 24.0),
+        ));
+        nodes.push(rounded(
+            CODES_PAGE_X + 24.0,
+            376.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+            192.0,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        let json_text = self.codes_processed_json();
+        let first_line = json_text.lines().next().unwrap_or("[]").to_string();
+        nodes.push(text_node(
+            &format!("{first_line}  …(the full list rides the clipboard payload)"),
+            CODES_PAGE_X + 32.0,
+            390.0,
+            12.0,
+            COLOR_MUTED,
+            z + 2,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 64.0),
+        ));
+        // The progress card (React's own four-state loop).
+        let (processed, unprocessed, empty, missing) = self.codes_model_progress();
+        let total = processed + unprocessed + empty + missing;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            596.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            100.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Code Processing Progress",
+            CODES_PAGE_X + 24.0,
+            612.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            &format!("{total} total code versions"),
+            CODES_PAGE_RIGHT - 24.0 - self.measure_width(&format!("{total} total code versions")),
+            612.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        Self::paint_codes_bar(
+            nodes,
+            CODES_PAGE_X + 24.0,
+            644.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+            16.0,
+            &[
+                (processed, CODES_COLOR_EMERALD),
+                (unprocessed, CODES_COLOR_AMBER),
+                (empty, CODES_COLOR_SLATE),
+                (missing, CODES_COLOR_ROSE),
+            ],
+            z + 1,
+        );
+        let mut legend_x = CODES_PAGE_X + 24.0;
+        for (text, color) in [
+            (
+                format!(
+                    "Processed: {processed} ({:.1}%)",
+                    if total > 0 {
+                        processed as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_EMERALD,
+            ),
+            (
+                format!(
+                    "Unprocessed: {unprocessed} ({:.1}%)",
+                    if total > 0 {
+                        unprocessed as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_AMBER,
+            ),
+            (
+                format!(
+                    "Empty folder: {empty} ({:.1}%)",
+                    if total > 0 {
+                        empty as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_SLATE,
+            ),
+            (
+                format!(
+                    "Missing: {missing} ({:.1}%)",
+                    if total > 0 {
+                        missing as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
+                ),
+                CODES_COLOR_ROSE,
+            ),
+        ] {
+            nodes.push(rounded(
+                legend_x,
+                680.0,
+                12.0,
+                12.0,
+                6.0,
+                color,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &text,
+                legend_x + 18.0,
+                678.0,
+                13.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+            ));
+            legend_x += 18.0 + self.measure_width(&text) + 28.0;
+        }
+        // The family filter bar (React's sticky row).
+        nodes.push(text_node_weighted(
+            "Filter by Family:",
+            292.0,
+            716.0,
+            14.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        nodes.push(rounded(
+            fx,
+            fy,
+            fw,
+            fh,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let trigger_label = if self.codes_family_selected.is_empty() {
+            "All families".to_string()
+        } else {
+            format!("{} families", self.codes_family_selected.len())
+        };
+        nodes.push(text_node(
+            &trigger_label,
+            fx + 12.0,
+            fy + 8.0,
+            14.0,
+            if self.codes_family_selected.is_empty() {
+                COLOR_MUTED
+            } else {
+                COLOR_TEXT
+            },
+            z + 1,
+            Some(fw - 24.0),
+        ));
+        if !self.codes_family_selected.is_empty() {
+            let (clear_x, clear_y) = Self::codes_families_clear_rect();
+            nodes.push(text_node(
+                "Clear",
+                clear_x,
+                clear_y,
+                14.0,
+                COLOR_PRIMARY,
+                z + 1,
+                Some(48.0),
+            ));
+        }
+        // The open dropdown: the search field, then the narrowed
+        // checkbox rows.
+        if self.codes_families_open {
+            let rows = self.codes_family_rows();
+            let total_h = rows
+                .last()
+                .map(|(_, _, _, _, oy, _, oh)| oy + oh - (fy + fh))
+                .unwrap_or(0.0);
+            nodes.push(rounded(
+                fx,
+                fy + fh + 4.0,
+                fw.max(240.0),
+                total_h + 12.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            for (value, label, checked, ox, oy, ow, oh) in rows {
+                if value == "__search__" {
+                    nodes.push(rounded(
+                        ox + 8.0,
+                        oy + 4.0,
+                        ow - 16.0,
+                        oh - 8.0,
+                        6.0,
+                        COLOR_TRACK,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 2,
+                    ));
+                    let draft = label;
+                    nodes.push(text_node(
+                        if draft.is_empty() {
+                            "Search families..."
+                        } else {
+                            &draft
+                        },
+                        ox + 18.0,
+                        oy + 9.0,
+                        13.0,
+                        if draft.is_empty() {
+                            COLOR_MUTED
+                        } else {
+                            COLOR_TEXT
+                        },
+                        z + 3,
+                        Some(ow - 36.0),
+                    ));
+                } else {
+                    nodes.push(rounded(
+                        ox + 12.0,
+                        oy + 7.0,
+                        14.0,
+                        14.0,
+                        3.0,
+                        if checked { COLOR_PRIMARY } else { COLOR_WHITE },
+                        COLOR_BORDER,
+                        1.0,
+                        z + 2,
+                    ));
+                    nodes.push(text_node(
+                        &label,
+                        ox + 34.0,
+                        oy + 5.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 2,
+                        Some(ow - 46.0),
+                    ));
+                }
+            }
+        }
+        // The code cards (React's per-code card + accordion).
+        for card in self.codes_model_card_layouts() {
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                card.top,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                card.height,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                &card.short_title,
+                CODES_PAGE_X + 16.0,
+                card.top + 16.0,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            let card_page = self.codes_model_codes.clone();
+            if let Some(page) = card_page.as_ref() {
+                if let Some(code) = page
+                    .codes
+                    .iter()
+                    .find(|code| code.short_title == card.short_title)
+                {
+                    let publisher_x =
+                        CODES_PAGE_X + 16.0 + 16.0 + self.measure_width(&code.short_title) + 8.0;
+                    self.paint_codes_badge(
+                        nodes,
+                        &code.publisher,
+                        publisher_x,
+                        card.top + 14.0,
+                        20.0,
+                        COLOR_WHITE,
+                        COLOR_TEXT,
+                        CODES_COLOR_BADGE_OUTLINE,
+                        z + 1,
+                    );
+                    if let Some(long_title) = &code.long_title {
+                        nodes.push(text_node(
+                            long_title,
+                            CODES_PAGE_X + 16.0,
+                            card.top + 42.0,
+                            13.0,
+                            COLOR_MUTED,
+                            z + 1,
+                            Some(900.0),
+                        ));
+                    }
+                    let family_w = self.measure_width(&code.family);
+                    self.paint_codes_badge(
+                        nodes,
+                        &code.family,
+                        CODES_PAGE_RIGHT - 24.0 - family_w - 16.0,
+                        card.top + 14.0,
+                        20.0,
+                        CODES_COLOR_BADGE_SOFT,
+                        COLOR_TEXT,
+                        Rgba::TRANSPARENT,
+                        z + 1,
+                    );
+                    // The years row (the state-colored badges).
+                    nodes.push(text_node_weighted(
+                        "Years",
+                        CODES_PAGE_X + 16.0,
+                        card.top + 80.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        None,
+                        500,
+                    ));
+                    let mut yx = CODES_PAGE_X + 16.0;
+                    for year in &code.years {
+                        let info = page
+                            .available_years
+                            .iter()
+                            .find(|(prefix, _)| *prefix == code.pub_prefix)
+                            .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                        let (fill, ink, border) = match &info {
+                            Some(info) if info.processed => {
+                                (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
+                            }
+                            Some(info) if !info.has_pdfs => {
+                                (CODES_COLOR_SLATE, COLOR_WHITE, Rgba::TRANSPARENT)
+                            }
+                            Some(_) => (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
+                            None => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+                        };
+                        let text = year.to_string();
+                        let w = self.paint_codes_badge(
+                            nodes,
+                            &text,
+                            yx,
+                            card.top + 104.0,
+                            22.0,
+                            fill,
+                            ink,
+                            border,
+                            z + 1,
+                        );
+                        yx += w + 6.0;
+                    }
+                }
+            }
+            // The adoption section (React's accordion, the open rows
+            // under their trigger).
+            let adoptions_page = self.codes_model_codes.clone();
+            if let Some(page) = adoptions_page.as_ref() {
+                let adoptions: Vec<&CodesAdoption> = page
+                    .code_adoptions
+                    .iter()
+                    .filter(|a| a.code_version_code_short_title == card.short_title)
+                    .collect();
+                nodes.push(text_node_weighted(
+                    if adoptions.is_empty() {
+                        "No adoption data available"
+                    } else {
+                        "Adoption Jurisdictions"
+                    },
+                    CODES_PAGE_X + 16.0,
+                    card.top + 136.0,
+                    14.0,
+                    if adoptions.is_empty() {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    },
+                    z + 1,
+                    None,
+                    500,
+                ));
+                let jurisdictions = &page.jurisdictions;
+                for (key, label, ty, th) in &card.triggers {
+                    let year_adoptions: Vec<&&CodesAdoption> = adoptions
+                        .iter()
+                        .filter(|a| {
+                            format!(
+                                "{}-{}",
+                                a.code_version_code_short_title,
+                                a.code_version_year
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_else(|| "self-published".to_string())
+                            ) == *key
+                        })
+                        .collect();
+                    nodes.push(text_node_weighted(
+                        label,
+                        CODES_PAGE_X + 16.0,
+                        ty + 12.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        None,
+                        500,
+                    ));
+                    let count_text = format!(
+                        "{} adoption{}",
+                        year_adoptions.len(),
+                        if year_adoptions.len() == 1 { "" } else { "s" }
+                    );
+                    let count_w = self.measure_width(&count_text) + 16.0;
+                    let label_width = self.measure_width(label);
+                    self.paint_codes_badge(
+                        nodes,
+                        &count_text,
+                        CODES_PAGE_X + 16.0 + label_width + 12.0,
+                        ty + 10.0,
+                        20.0,
+                        CODES_COLOR_BADGE_SOFT,
+                        COLOR_TEXT,
+                        Rgba::TRANSPARENT,
+                        z + 1,
+                    );
+                    let _ = count_w;
+                    nodes.push(rounded(
+                        CODES_PAGE_X + 16.0,
+                        ty + th,
+                        CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                        1.0,
+                        0.0,
+                        COLOR_BORDER,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 1,
+                    ));
+                    if self.codes_accordions_open.contains(key) {
+                        let mut row_y = ty + th + 8.0;
+                        for adoption in year_adoptions {
+                            let name = jurisdictions
+                                .iter()
+                                .find(|j| j.slug == adoption.jurisdiction_slug)
+                                .map(|j| j.name.clone())
+                                .unwrap_or_else(|| adoption.jurisdiction_slug.clone());
+                            let name_text = match adoption.jurisdiction_code_year {
+                                Some(cycle) => format!("{name} {cycle}"),
+                                None => name,
+                            };
+                            nodes.push(rounded(
+                                CODES_PAGE_X + 16.0,
+                                row_y,
+                                CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                                40.0,
+                                6.0,
+                                COLOR_TRACK,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                z + 1,
+                            ));
+                            nodes.push(text_node_weighted(
+                                &name_text,
+                                CODES_PAGE_X + 28.0,
+                                row_y + 4.0,
+                                14.0,
+                                COLOR_TEXT,
+                                z + 2,
+                                Some(600.0),
+                                500,
+                            ));
+                            if let Some(effective) = &adoption.effective_start_date {
+                                nodes.push(text_node(
+                                    &format!(
+                                        "Effective: {}",
+                                        codes_effective_date_label(effective)
+                                    ),
+                                    CODES_PAGE_X + 28.0,
+                                    row_y + 22.0,
+                                    12.0,
+                                    COLOR_MUTED,
+                                    z + 2,
+                                    None,
+                                ));
+                            }
+                            let state_text = adoption.adoption_state.replace('_', " ");
+                            let state_w = self.measure_width(&state_text) + 16.0;
+                            let (fill, ink, border) =
+                                match codes_adoption_badge_kind(&adoption.adoption_state) {
+                                    "default" => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                                    "secondary" => {
+                                        (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT)
+                                    }
+                                    _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+                                };
+                            self.paint_codes_badge(
+                                nodes,
+                                &state_text,
+                                CODES_PAGE_RIGHT - 24.0 - state_w,
+                                row_y + 9.0,
+                                22.0,
+                                fill,
+                                ink,
+                                border,
+                                z + 2,
+                            );
+                            row_y += 44.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

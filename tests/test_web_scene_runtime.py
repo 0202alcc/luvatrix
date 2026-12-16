@@ -2518,17 +2518,19 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         # pass's own branches sit within it — the window grew
         # accordingly; the intent is unchanged: the wheel listener
         # dispatches the pdf pane's scroll.
-        r'addEventListener\(\s*"wheel"[\s\S]{0,2000}?scroll_pdf', glue
+        r'addEventListener\(\s*"wheel"[\s\S]{0,2800}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
-        r"wheel[\s\S]{0,400}?pdf\?\.open", glue
+        # Every branch (dev, parse, the second pass's) rides between the
+        # listener and the pane's own gate; the window spans them all.
+        r"wheel[\s\S]{0,1200}?pdf\?\.open", glue
     ), "the wheel only scrolls the open pdf pane"
     assert re.search(
         # The parse branch (slice 7's scroll_parse_at) and the second
         # pass's own branches ride between the listener and its options
         # — the window grew accordingly; the intent is unchanged: the
         # listener is non-passive so it can prevent the page's scroll.
-        r"wheel[\s\S]{0,2200}?passive: false", glue
+        r"wheel[\s\S]{0,3000}?passive: false", glue
     ), "the wheel listener prevents the page's own scroll (passive: false)"
     assert re.search(
         r"deltaY[\s\S]{0,300}?scale", glue
@@ -3062,8 +3064,7 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl():
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
 
-
-
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
 @pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
 @pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
 def test_wasm_bundle_exports_every_wasm_call_the_glue_makes():
@@ -3215,6 +3216,63 @@ def test_parse_bridge_dials_live_in_the_wasm_bindgen_impl():
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
 
+def _dev_bridge_gates():
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js"
+        / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    return bridge, glue
+
+def test_data_bridge_carries_the_dev_page_scan_lane():
+    """Developer slice 2: the data bridge exposes the /dev landing's
+    scan lane — a thin caller over the invoker's getDevPageData (the
+    page's own server-rendered state), feeding the wasm state's
+    apply_dev_page_data, and fetching whenever the shell enters the dev
+    screen; soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge, _glue = _dev_bridge_gates()
+    assert (
+        "getDevPageData" in bridge
+    ), "the dev lane dials the invoker's page scan"
+    assert (
+        "apply_dev_page_data" in bridge
+    ), "the scanned landing feeds the wasm state"
+    assert (
+        "export async function fetchDevPageData" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getDevPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The screen-entry observer: entering the dev screen fetches the
+    # landing (the fresh truth, like the projects/workflows entries).
+    assert re.search(
+        r'screen\s*===\s*"dev"[\s\S]{0,400}?fetchDevPageData', bridge
+    ), "entering the dev screen drives the landing fetch"
+
+def test_interactions_glue_scrolls_the_dev_page():
+    """Developer slice: the open dev page is a ~2500px document in the
+    frame's viewport — the wheel scrolls it like React's own document
+    scroll (the pdf pane precedent's wheel lane, routed by the open
+    screen), clamped at both ends by the wasm state; the pane's own lane
+    keeps its pdf routing (grep gate over the shipped glue)."""
+    _bridge, glue = _dev_bridge_gates()
+    # The dev branch routes the wheel to the dev scroll when the screen
+    # is open, before the pane's own routing.
+    assert re.search(
+        r'screen\s*===\s*"dev"[\s\S]{0,600}?scroll_dev', glue
+    ), "the open dev page routes the wheel to its scroll"
+    assert re.search(
+        r"interactions\.scroll_dev\(deltaY\)", glue
+    ), "the scaled wheel delta drives the dev scroll"
+    # The pane's own lane keeps its routing.
+    assert re.search(
+        r"interactions\.scroll_pdf\(deltaY\)", glue
+    ), "the pdf pane's wheel lane keeps its routing"
 
 # ── Workflows parity, slice 5a: the Nomic gallery's data lane ────────────────
 # The gallery's rows are the /workflows page's second server-rendered flight
@@ -3288,43 +3346,7 @@ def test_data_bridge_carries_the_gallery_image_lane():
         bridge,
     ), "the observer dials the lane with the asset seam"
 
-def _wasm_glue_exports() -> list[str]:
-    """The generated wasm-bindgen glue's exported method names the data
-    bridge dials — the seam between the two surfaces."""
-    return [
-        "open_search_screen",
-        "open_search_screen_scoped",
-        "apply_search_page",
-        "apply_search_page_native",
-        "apply_search_suggestions",
-        "apply_search_suggestions_native",
-        "apply_search_integrations",
-        "apply_search_integrations_native",
-        "apply_search_status_envelope",
-        "apply_search_status_envelope_native",
-        "apply_palette_results",
-        "apply_palette_results_native",
-        "palette_fetch_failed",
-        "search_fetch_failed",
-        "refresh_search",
-        "toggle_file_palette",
-        "toggle_search_filter",
-        "toggle_search_bar_filter",
-        "clear_search_filters",
-        "toggle_search_select_all",
-        "execute_search_menu_option",
-        "execute_search_scope_option",
-        "move_search_cursor",
-        "move_search_cursor_native",
-        "move_search_selection",
-        "dismiss_search_suggestions",
-        "cancel_search_capture",
-        "remove_search_selection_ids",
-        "leave_search_screen",
-        "open_search_screen_scoped",
-    ]
-
-
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_data_bridge_carries_the_cad_drawing_lane():
     """CAD viewers parity: the data bridge drives the drawing pane — the
     cadRequest observer (the pdfRequest seq pattern: the dedup keys on
@@ -3591,3 +3613,129 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl():
         "the CAD lanes dial methods the generated glue never exports "
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
+
+def _wasm_bindgen_impl_app_interactions_spans(source: str) -> list[str]:
+    """The spans of every `#[wasm_bindgen] impl AppInteractions` block,
+    brace-matched (wasm-bindgen exports exactly these blocks' methods)."""
+    spans: list[str] = []
+    for match in re.finditer(r"#\[wasm_bindgen\]\s*impl AppInteractions \{", source):
+        depth = 1
+        index = match.end()
+        while depth and index < len(source):
+            char = source[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+            index += 1
+        spans.append(source[match.start():index])
+    return spans
+
+
+def test_codes_page_scan_adopters_are_wasm_exported():
+    """Codes parity: the bridge dials the wasm `AppInteractions` instance
+    directly (`interactions.apply_codes_*_page_data`), and wasm-bindgen
+    exports only the methods inside a `#[wasm_bindgen]`-attributed impl
+    block — an adopter in a plain impl block is invisible to the bridge,
+    the page scans would soft-degrade into empty pages forever, and every
+    text gate stays green (the adopters' `_native` twins test the logic,
+    not the export). The gate brace-matches the attributed impl spans and
+    requires each adopter the bridge actually calls inside one."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    spans = _wasm_bindgen_impl_app_interactions_spans(source)
+    assert spans, "the AppInteractions wasm-bindgen impl block is missing"
+    called = set(re.findall(r"interactions\.(apply_codes_\w+)", bridge))
+    assert called == {
+        "apply_codes_explorer_page_data",
+        "apply_codes_documents_page_data",
+        "apply_codes_model_codes_page_data",
+    }, f"the bridge's codes adopters drifted from the gate's contract: {sorted(called)}"
+    for name in sorted(called):
+        assert any(f"pub fn {name}(" in span for span in spans), (
+            f"{name} is called by the bridge but sits outside every "
+            "#[wasm_bindgen] impl AppInteractions block — wasm-bindgen does "
+            "not export it, the scan would soft-degrade into an empty page"
+        )
+
+
+def test_data_bridge_carries_the_codes_page_scan_lanes():
+    """Codes parity: the /codes destination's three page scans ride the
+    bridge — a thin caller over the invoker's page scans (the
+    CodesQueryExplorer / DocumentsFilter / ModelCodesList client
+    components' own flight props, the same pages React serves), feeding
+    the wasm state's apply_codes_*_page_data; the explorer's selection
+    request refetches with the URL params (React's router.push flow);
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's wire
+    tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    for method in (
+        "getCodesExplorerPageData",
+        "getCodesDocumentsPageData",
+        "getCodesModelCodesPageData",
+    ):
+        assert method in bridge, f"the lane dials the invoker's {method}"
+    for apply in (
+        "apply_codes_explorer_page_data",
+        "apply_codes_documents_page_data",
+        "apply_codes_model_codes_page_data",
+    ):
+        assert apply in bridge, f"the scanned page feeds the wasm state's {apply}"
+    for lane in (
+        "export async function fetchCodesExplorerPage",
+        "export async function fetchCodesDocumentsPage",
+        "export async function fetchCodesModelCodesPage",
+    ):
+        assert lane in bridge, f"the lane is exported ({lane})"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    for method in (
+        "getCodesExplorerPageData",
+        "getCodesDocumentsPageData",
+        "getCodesModelCodesPageData",
+    ):
+        assert re.search(
+            rf"if\s*\(!actions\?\.{method}\b", bridge
+        ), f"the optional-chain skip keeps the surface alive without {method}"
+    # The observer wiring: the screen watch drives the page's fetch, and a
+    # selection request refetches the explorer with the URL params.
+    assert re.search(
+        r'screen === "codes"[\s\S]{0,900}?fetchCodesExplorerPage', bridge
+    ), "opening the codes destination drives the explorer fetch"
+    assert re.search(
+        r"selectionRequest[\s\S]{0,900}?codesSelectionSeq", bridge
+    ), "the selection request's seq dedupes the refetch"
+    # React's URL flow: the params ride the route string (the null keys
+    # drop out of the query).
+    assert "codesExplorerRoute" in bridge, "the route builder rides the URL flow"
+    assert re.search(
+        r'params\.set\("jurisdiction"[\s\S]{0,200}?params\.set\("codeYear"[\s\S]{0,200}?params\.set\("codeFamily"',
+        bridge,
+    ), "the three params build React's query string"
+    # The Copy affordance's clipboard payload rides the one-shot seq.
+    assert re.search(
+        r"copySeq[\s\S]{0,300}?navigator\.clipboard\.writeText", bridge
+    ), "the copy's one-shot writes the clipboard payload"
+
+
+def test_data_bridge_codes_routes_match_reacts_url_flow():
+    """Codes parity: the explorer's route builder reproduces React's
+    updateParams — the placeholder values drop, the numbers stringify,
+    and the plain /codes route carries no query (grep gate)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"function codesExplorerRoute\(request\) \{[\s\S]*?\n\}", bridge
+    )
+    assert match, "the route builder exists"
+    body = match.group(0)
+    assert 'params.set("jurisdiction", request.jurisdiction)' in body
+    assert 'String(request.codeYear)' in body, "the year stringifies like the URL"
+    assert 'return query ? `/codes?${query}` : "/codes";' in body

@@ -2354,6 +2354,16 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       })();
     }
 
+    // Developer parity: entering the dev screen fetches the /dev
+    // landing's scan — the cards' counts ride the page's own render
+    // (the fresh truth on every entry, like the projects entry);
+    // leaving the screen resets the watch so a return refetches too.
+    if (state.screen === "dev" && seen.devScreen !== "dev") {
+      seen.devScreen = "dev";
+      void fetchDevPageData(interactions, presentComposed);
+    } else if (state.screen !== "dev" && seen.devScreen !== null) {
+      seen.devScreen = null;
+    }
     // Workflows parity: the gallery tab's activation fetches the seeded
     // templates (the cards' content and their same-origin catalog
     // images); every tab-(re)open refetches (the React page refetches on
@@ -2400,6 +2410,58 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       seen.workflowsArchivedView !== null
     ) {
       seen.workflowsArchivedView = null;
+    }
+
+    // Codes parity: the /codes destination's fetches ride the screen and
+    // page watches — the destination opens the explorer page's scan
+    // (React's /codes route data), the layout's tab switches fetch their
+    // own routes' scans, and a selection request refetches the explorer
+    // with the URL params (React's router.push flow: the server re-runs
+    // the agent's search and the adopt replaces the optimistic selection
+    // with the server's own truth).
+    if (state.screen === "codes") {
+      const page = state.codes?.page ?? "explorer";
+      const request = state.codes?.explorer?.selectionRequest ?? null;
+      const requestSeq = request?.seq ?? null;
+      if (seen.codesScreen !== "codes" || seen.codesPage !== page) {
+        seen.codesScreen = "codes";
+        seen.codesPage = page;
+        if (page === "documents") {
+          void fetchCodesDocumentsPage(interactions, presentComposed);
+        } else if (page === "model-codes") {
+          void fetchCodesModelCodesPage(interactions, presentComposed);
+        } else if (requestSeq !== null && requestSeq !== seen.codesSelectionSeq) {
+          seen.codesSelectionSeq = requestSeq;
+          void fetchCodesExplorerPage(request, interactions, presentComposed);
+        } else {
+          void fetchCodesExplorerPage(null, interactions, presentComposed);
+        }
+      } else if (requestSeq !== null && requestSeq !== seen.codesSelectionSeq) {
+        seen.codesSelectionSeq = requestSeq;
+        void fetchCodesExplorerPage(request, interactions, presentComposed);
+      }
+      // The Copy affordance's one-shot: the clipboard payload is the
+      // published docs JSON (React's navigator.clipboard.writeText).
+      const copySeq = state.codes?.modelCodes?.copySeq ?? null;
+      if (copySeq !== null && copySeq !== seen.codesCopySeq) {
+        seen.codesCopySeq = copySeq;
+        const payload = state.codes?.modelCodes?.processedJson;
+        if (typeof payload === "string") {
+          void (async () => {
+            try {
+              await navigator.clipboard.writeText(payload);
+              stats().codesCopies = (stats().codesCopies ?? 0) + 1;
+            } catch {
+              stats().errors += 1;
+            }
+          })();
+        }
+      }
+    } else if (seen.codesScreen !== null) {
+      seen.codesScreen = null;
+      seen.codesPage = null;
+      seen.codesSelectionSeq = null;
+      seen.codesCopySeq = null;
     }
 
     // Workflows parity: the confirmed unarchive — the one-shot
@@ -3359,6 +3421,38 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Developer parity: the /dev tools landing's scan lane ────────────────────
+// The landing (apps/drive-next/src/app/dev/(tools)/page.tsx) is
+// sysadmin-gated and renders its stats INLINE — the component's own
+// getStats() prisma counts, no named flight prop, no list action, no API
+// route. The invoker's getDevPageData() reads the page's own flight scan
+// (extractDevPageData) and this lane feeds the wasm state's
+// apply_dev_page_data; the paint follows (the chrome paints React's own
+// loading shape until the scan lands). Soft-degrading like every lane: a
+// missing invoker or a failed scan leaves the surface alive, and the
+// shared reAuth handles an expired session.
+export async function fetchDevPageData(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getDevPageData) {
+      stats().devSkipped = (stats().devSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getDevPageData();
+    stats().devFetches = (stats().devFetches ?? 0) + 1;
+    const adopted = interactions.apply_dev_page_data(JSON.stringify(page));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`dev landing scan failed: ${error}`);
     stats().errors += 1;
   }
 }
@@ -4467,6 +4561,106 @@ export async function fetchTagDetail(tagId, interactions, presentComposed) {
   }
 }
 
+// ── Codes parity: the /codes pages' scans ───────────────────────────────────
+// React's /codes route group reads its data through the same page loads the
+// browser makes (the layout's nav tabs are Links; the query explorer's
+// selections ride the URL and the server re-renders). The invoker scans the
+// served pages' flight streams (the CodesQueryExplorer / DocumentsFilter /
+// ModelCodesList client components' own named props) and these lanes feed
+// the wasm state's apply_codes_*_page_data. Soft-degrading like every lane.
+
+/** The explorer page's URL, built exactly as React's updateParams builds
+ * it (the null keys drop out of the query string). */
+function codesExplorerRoute(request) {
+  const params = new URLSearchParams();
+  if (request?.jurisdiction) params.set("jurisdiction", request.jurisdiction);
+  if (request?.codeYear != null) params.set("codeYear", String(request.codeYear));
+  if (request?.codeFamily) params.set("codeFamily", request.codeFamily);
+  const query = params.toString();
+  return query ? `/codes?${query}` : "/codes";
+}
+
+/** The explorer page's scan: the stats, the dropdown seeds, and — when the
+ * params select a jurisdiction — the agent view's own result. */
+export async function fetchCodesExplorerPage(request, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getCodesExplorerPageData) {
+      stats().codesExplorerSkipped = (stats().codesExplorerSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getCodesExplorerPageData({
+      jurisdiction: request?.jurisdiction ?? null,
+      codeYear: request?.codeYear ?? null,
+      codeFamily: request?.codeFamily ?? null,
+      route: codesExplorerRoute(request),
+    });
+    stats().codesExplorerFetches = (stats().codesExplorerFetches ?? 0) + 1;
+    const adopted = interactions.apply_codes_explorer_page_data(
+      JSON.stringify(page),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`codes explorer scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The documents page's scan (the filter's seeds and the coverage map). */
+export async function fetchCodesDocumentsPage(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getCodesDocumentsPageData) {
+      stats().codesDocumentsSkipped = (stats().codesDocumentsSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getCodesDocumentsPageData();
+    stats().codesDocumentsFetches = (stats().codesDocumentsFetches ?? 0) + 1;
+    const adopted = interactions.apply_codes_documents_page_data(
+      JSON.stringify(page),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`codes documents scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The model-codes page's scan (the codes, the adoptions, the folder
+ * statuses). */
+export async function fetchCodesModelCodesPage(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getCodesModelCodesPageData) {
+      stats().codesModelCodesSkipped = (stats().codesModelCodesSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getCodesModelCodesPageData();
+    stats().codesModelCodesFetches = (stats().codesModelCodesFetches ?? 0) + 1;
+    const adopted = interactions.apply_codes_model_codes_page_data(
+      JSON.stringify(page),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`codes model-codes scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
 // ── Parse parity: the /developer/parse playground's lanes ───────────────────
 // The parse tool's endpoints are PLAIN same-origin API routes (no server
 // action, no invoker — the render-pages precedent): POST /api/parse (the
