@@ -1268,6 +1268,40 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         return;
       }
     }
+    // The project row menu's pin toggle writes React's own payload
+    // (PinMenuItem → pinItem / unpinItem with the Home-scope project ref)
+    // through the invoker's generic invoke, then re-reads the pins so the
+    // pinned-first sort repaints. A fresh press re-arms a retried write.
+    if (!lastAction.startsWith("project-row-menu-select:")) {
+      seen.projectPin = null;
+    } else if (lastAction !== seen.projectPin) {
+      seen.projectPin = lastAction;
+      const pin = lastAction.endsWith(":Pin");
+      const projectId = lastAction.slice(
+        "project-row-menu-select:".length,
+        pin ? -":Pin".length : -":Unpin".length,
+      );
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.invoke) {
+          stats().projectPinsSkipped = (stats().projectPinsSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke(pin ? "pinItem" : "unpinItem", {
+            itemType: "project",
+            itemId: projectId,
+            projectId: null,
+          });
+          stats().projectPinWrites = (stats().projectPinWrites ?? 0) + 1;
+          await refreshPins(actions, interactions, presentComposed);
+        } catch (error) {
+          console.warn(`project pin toggle failed: ${error}`);
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
     // Round 14: the share dialog's Copy link — React writes the
     // canonical session URL to the clipboard, flips the button to
     // "Copied", and reverts it after two seconds.

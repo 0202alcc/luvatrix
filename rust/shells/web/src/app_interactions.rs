@@ -2522,6 +2522,10 @@ pub struct AppInteractions {
     /// kinds). Drives the list's pinned-first sort and the published
     /// flag; a dropped pin unpins on the next adopt.
     pinned_project_ids: Vec<String>,
+    /// The open project row context menu (React's PinnableProjectRow
+    /// menu: the pin toggle alone), opened by a long-press on a painted
+    /// project row.
+    project_row_menu: Option<ProjectRowMenu>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -3546,6 +3550,15 @@ impl AppInteractions {
             }
             self.row_menu = None;
             dismissed = true;
+        }
+        // The project row menu routes the same way.
+        if self.project_row_menu.is_some() {
+            if let Some(option) = self.project_row_menu_option_at(x, y) {
+                self.execute_project_row_menu_option(option);
+                return self.outcome(1);
+            }
+            dismissed |= !self.project_row_menu_options().is_empty();
+            self.project_row_menu = None;
         }
         // Global-search parity: the results page's row menu routes the same
         // way; its filter dropdowns close on an outside tap and keep
@@ -5079,6 +5092,31 @@ impl AppInteractions {
             self.cancel_project_create();
             return self.outcome(1);
         }
+        // React's project rows carry a context menu (the pin toggle): an
+        // open card routes first (an option hit executes, any other press
+        // closes), then a long-press on a painted project row opens its
+        // card. A card whose list left the region is already gone.
+        if self.project_row_menu.is_some() {
+            if self.project_row_menu_options().is_empty() {
+                self.project_row_menu = None;
+            } else {
+                if let Some(option) = self.project_row_menu_option_at(x, y) {
+                    self.execute_project_row_menu_option(option);
+                    return self.outcome(1);
+                }
+                self.project_row_menu = None;
+                self.last_action = "project-row-menu-close".to_string();
+                return self.outcome(1);
+            }
+        }
+        if let Some(project_id) = self.project_row_id_at(x, y) {
+            self.project_row_menu = Some(ProjectRowMenu {
+                project_id,
+                anchor: (x, y),
+            });
+            self.last_action = "project-row-menu-open".to_string();
+            return self.outcome(1);
+        }
         if self.row_menu.is_some() {
             if let Some(option) = self.row_menu_option_at(x, y) {
                 self.execute_row_menu_option(&option);
@@ -6316,6 +6354,19 @@ impl AppInteractions {
                 card
             }
             None => Value::Null,
+        };
+        let project_row_menu_rects = self.project_row_menu_option_rects();
+        let project_row_menu_json = match &self.project_row_menu {
+            Some(menu) if !project_row_menu_rects.is_empty() => {
+                let options = project_row_menu_rects
+                    .into_iter()
+                    .map(|(label, x, y, width, height)| {
+                        json!({"label": label, "x": x, "y": y, "width": width, "height": height})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"projectId": menu.project_id, "options": options})
+            }
+            _ => Value::Null,
         };
         let workflows_row_menu_json = match &self.workflows_row_menu {
             Some(menu) => {
@@ -7617,6 +7668,9 @@ impl AppInteractions {
                 Some(draft) => json!({ "draft": draft }),
                 None => Value::Null,
             },
+            // The open project row context menu (the pin toggle) and its
+            // option rects.
+            "projectRowMenu": project_row_menu_json,
             // Projects second pass: the pinned project ids (the sort's
             // source, published for the harnesses).
             "pinnedProjectIds": self
@@ -10191,6 +10245,7 @@ impl AppInteractions {
             projects_type_menu_open: false,
             projects_date_capture: None,
             pinned_project_ids: Vec::new(),
+            project_row_menu: None,
             region_label_donor: None,
             drive_target: None,
             drive_rows: Vec::new(),
@@ -11123,6 +11178,115 @@ impl AppInteractions {
     fn projects_painted_slot(&self, y: f64) -> Option<i64> {
         let (origin, pitch) = self.painted_rows_grid()?;
         Some(((y - origin) / pitch).floor() as i64)
+    }
+
+    /// The painted project row's id under a point — the list owns the
+    /// region, its rows painted through the compiled donors, and the
+    /// point's painted slot holds a visible row within the compiled
+    /// capacity. The woven label band and the trailing affordance are not
+    /// rows, and the filters drawer (React's modal Sheet) blocks the rows.
+    fn project_row_id_at(&self, x: f64, y: f64) -> Option<String> {
+        if !self.projects_screen
+            || self.project_detail.is_some()
+            || self.projects_filter_menu.is_some()
+        {
+            return None;
+        }
+        let capacity = self.session_donors.as_ref()?.capacity;
+        let (index, control) = self
+            .spec
+            .controls
+            .iter()
+            .enumerate()
+            .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
+        if !self.control_active(index) || !self.contains(control, x, y) {
+            return None;
+        }
+        let slot = usize::try_from(self.projects_painted_slot(y)?).ok()?;
+        if slot >= capacity {
+            return None;
+        }
+        self.visible_projects().get(slot).map(|p| p.id.clone())
+    }
+
+    /// The open project row menu's options — React's PinMenuItem: Unpin
+    /// once the project is pinned, else Pin. Empty while the list does
+    /// not own the region or the project left the scan (the card is gone).
+    fn project_row_menu_options(&self) -> Vec<&'static str> {
+        let Some(menu) = &self.project_row_menu else {
+            return Vec::new();
+        };
+        if !self.projects_screen
+            || self.project_detail.is_some()
+            || !self.projects.iter().any(|p| p.id == menu.project_id)
+        {
+            return Vec::new();
+        }
+        if self.pinned_project_ids.contains(&menu.project_id) {
+            vec!["Unpin"]
+        } else {
+            vec!["Pin"]
+        }
+    }
+
+    /// The project row menu's card rect — the session row menu's card
+    /// idiom, anchored at the press point and clamped inside the frame
+    /// and the sidebar's width band.
+    fn project_row_menu_box(&self) -> Rect {
+        let width = 140.0;
+        let height = self.project_row_menu_options().len().max(1) as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some(menu) = &self.project_row_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The project row menu's option rects (frame coordinates).
+    fn project_row_menu_option_rects(&self) -> Vec<(&'static str, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.project_row_menu_box();
+        self.project_row_menu_options()
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    /// The project row menu option under a point.
+    fn project_row_menu_option_at(&self, x: f64, y: f64) -> Option<&'static str> {
+        self.project_row_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, ..)| label)
+    }
+
+    /// The pin toggle: the card closes and the selection names the
+    /// project and the direction. The bridge writes React's pinItem /
+    /// unpinItem and re-reads the pins; the pinned-first sort follows the
+    /// re-read.
+    fn execute_project_row_menu_option(&mut self, option: &str) {
+        let Some(menu) = self.project_row_menu.take() else {
+            return;
+        };
+        self.last_action = format!("project-row-menu-select:{}:{option}", menu.project_id);
     }
 
     /// How many past rows the compose paints with the current pins
@@ -23691,6 +23855,48 @@ impl AppInteractions {
             for (label, ox, oy, ow, _) in self.row_menu_option_rects() {
                 nodes.push(text_node(
                     &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // The project row context menu — the same card idiom, anchored at
+        // the long-press point above the projects row band.
+        let project_row_menu_rects = self.project_row_menu_option_rects();
+        if !project_row_menu_rects.is_empty() {
+            let (bx, by, bw, bh) = self.project_row_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in project_row_menu_rects {
+                nodes.push(text_node(
+                    label,
                     ox + 16.0,
                     oy + 7.0,
                     BUBBLE_FONT,
@@ -39023,6 +39229,14 @@ fn workflows_section_copy(visibility: Option<WorkflowsVisibility>) -> (&'static 
 #[derive(Clone)]
 struct WorkflowsRowMenu {
     workflow_id: String,
+    anchor: (f64, f64),
+}
+/// The open project row context menu — the project's id (never the
+/// index: the scan can refetch underneath an open menu) and the press
+/// point it anchors at.
+#[derive(Clone)]
+struct ProjectRowMenu {
+    project_id: String,
     anchor: (f64, f64),
 }
 /// One adopted workflows-page row — the bridge's workflows-list shape
