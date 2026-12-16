@@ -28166,3 +28166,93 @@ fn the_tags_area_keeps_the_base_frame_under_its_rows() {
     let missing = survivors(&composed(&mut d, &base));
     assert!(missing.is_empty(), "the list wiped base nodes: {missing:?}");
 }
+
+// ── Tags list: taps follow the PAINTED rows (the projects lane's #471 class) ─
+// The rows control's static grid starts at y 333 (the region's label band);
+// the compiled donors paint the first row one band lower (title y 372, pitch
+// 29 in the mapped frame). Once compose has captured the donors, the list's
+// taps route through the painted grid — the sessions rows' own truth — so a
+// tap on a painted tag selects THAT tag, the painted "+ New tag" answers
+// where it paints, and the label band and the slots past the affordance or
+// the compiled capacity stay dead.
+
+/// A tap point on the painted text `needle` (the row band's middle).
+fn painted_text_point(nodes: &[Value], needle: &str) -> (f64, f64) {
+    let node = styled_text_nodes(nodes, needle)
+        .first()
+        .map(|n| (*n).clone())
+        .unwrap_or_else(|| panic!("{needle} paints"));
+    (40.0, node["y"].as_f64().unwrap() + 10.0)
+}
+
+fn open_painted_tags_list(d: &mut AppInteractions) -> Vec<Value> {
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(d, "home-pill", "Tags");
+    composed(d, &mapped_desktop_base())
+}
+
+#[test]
+fn a_tap_on_a_painted_tag_row_selects_that_tag() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let nodes = open_painted_tags_list(&mut d);
+    let (x, y) = painted_text_point(&nodes, "Sites");
+    assert_eq!(
+        d.tap(x, y).last_action(),
+        "select-tag-row:0",
+        "the painted first row selects the first tag"
+    );
+    assert_eq!(state(&mut d)["selectedTagId"], "t-1");
+    let (x, y) = painted_text_point(&nodes, "Empty tag");
+    assert_eq!(d.tap(x, y).last_action(), "select-tag-row:1");
+    assert_eq!(state(&mut d)["selectedTagId"], "t-2");
+}
+
+#[test]
+fn the_painted_create_affordance_answers_where_it_paints() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let nodes = open_painted_tags_list(&mut d);
+    let (x, y) = painted_text_point(&nodes, "+ New tag");
+    assert_eq!(
+        d.tap(x, y).last_action(),
+        "tag-create-intent",
+        "the painted affordance opens the capture"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["tagCreate"]["draft"], "");
+    assert!(s["selectedTagId"].is_null(), "the affordance selects no tag");
+}
+
+#[test]
+fn the_tags_list_dead_bands_stay_dead() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("sessions adopt");
+    let nodes = open_painted_tags_list(&mut d);
+    let label_y = styled_text_nodes(&nodes, "Tags")[0]["y"].as_f64().unwrap();
+    let (_, create_y) = painted_text_point(&nodes, "+ New tag");
+    let control = d.control_rect("past-rows".to_string()).unwrap();
+    let before = state(&mut d)["lastAction"].clone();
+    // The woven label band, the slot past the affordance, and a slot past
+    // the compiled capacity (five rows in the mapped frame).
+    for y in [label_y + 9.0, create_y + 29.0, create_y + 3.0 * 29.0] {
+        assert!(y <= control[1] + control[3], "the probe stays inside the rows control");
+        let outcome = d.tap(40.0, y);
+        let s = state(&mut d);
+        assert_eq!(
+            s["lastAction"], before,
+            "a dead band at y={y} answers nothing ({})",
+            outcome.last_action()
+        );
+        assert!(s["selectedTagId"].is_null(), "no tag selects at y={y}");
+        assert!(s["tagCreate"].is_null(), "no capture opens at y={y}");
+        assert!(
+            s["selection"].get("tag-row").is_none() && s["selection"].get("past-row").is_none(),
+            "no row selection rides a dead band: {}",
+            s["selection"]
+        );
+    }
+}
