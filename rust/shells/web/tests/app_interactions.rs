@@ -24571,23 +24571,6 @@ fn a_cad_files_open_publishes_the_drawing_request() {
     assert_eq!(s["cadRequest"]["fileId"], "f-cad");
 }
 
-#[test]
-fn a_dxf_file_dispatches_the_cad_lane_too() {
-    let mut d = desktop();
-    register_test_font(&mut d);
-    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
-        .expect("the directory page adopts");
-    tap(&mut d, "drive");
-    let (x, y) = row_point(&d, 1); // Elevation.dxf
-    let _ = d.tap(x, y); // select
-    let _ = d.double_tap(x, y); // open the file page
-    assert_eq!(state(&mut d)["screen"], "drive-file");
-    let s = state(&mut d);
-    assert_eq!(s["cadRequest"]["fileId"], "f-dxf");
-    assert_eq!(s["cadRequest"]["seq"], 1);
-    assert!(s["pdfRequest"].is_null());
-}
-
 // ── CAD viewers parity: the drawing pane ────────────────────────────────────
 // No compiled frame defines a CAD surface (the pane is "frame unverified"
 // until Alec's per-screen Figma inventory lands). The layout READS React's
@@ -25245,6 +25228,482 @@ fn cad_pane_proof_frames_dump_when_the_proof_env_is_set() {
     write("cad-pane-ready.json", &ready);
     write("cad-pane-loading.json", &loading_frame);
     write("cad-pane-unavailable.json", &unavailable_frame);
+}
+
+// ── The 2D viewer: one pane for PDF pages and DXF drawings ──────────────────
+// Alec's Dec 16 direction: the app carries a 2D viewer and a 3D viewer, not
+// separate PDF and CAD viewers — PDF and DXF both fall under the 2D viewer,
+// and its interaction is the Notability style (pan/zoom, page navigation,
+// the markup tools over both content kinds). The pages pane (the pdf lane's
+// surface) becomes that viewer: a DXF file's source bytes parse into
+// bounded 2D geometry (sheets — the model space plus the paper-space
+// entities) rendered as real vector content on the sheet cards, markup and
+// all, while PDF pages keep the server render route's rasters.
+
+/// A minimal ASCII DXF: a red line, a closed light polyline, a circle, a
+/// quarter arc, and a text label — the V1 geometry set's slices.
+fn dxf_source_bytes() -> Vec<u8> {
+    r#"0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+Walls
+10
+0.0
+20
+0.0
+30
+0.0
+11
+100.0
+21
+0.0
+31
+0.0
+62
+1
+0
+LWPOLYLINE
+8
+Outline
+90
+4
+70
+1
+10
+10.0
+20
+10.0
+10
+90.0
+20
+10.0
+10
+90.0
+20
+60.0
+10
+10.0
+20
+60.0
+0
+CIRCLE
+8
+Fixtures
+10
+50.0
+20
+30.0
+30
+0.0
+40
+7.5
+0
+ARC
+8
+Doors
+10
+20.0
+20
+10.0
+30
+0.0
+40
+10.0
+50
+0.0
+51
+90.0
+0
+TEXT
+8
+Labels
+10
+12.0
+20
+64.0
+30
+0.0
+40
+3.0
+1
+Kitchen
+0
+ENDSEC
+0
+EOF
+"#
+    .as_bytes()
+    .to_vec()
+}
+
+fn dxf_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Elevation.dxf", "mimeType": "image/vnd.dxf"},
+        "fileVersion": {"id": "fv-dxf-1", "size": 4096, "shortId": "dxf"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn dxf_source_parses_the_drawings_geometry_into_the_viewer() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    let adopted = d
+        .apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the drawing parses");
+    assert_eq!(
+        adopted, 1,
+        "one model sheet adopts (the paper space carries no entities)"
+    );
+    let pdf = state(&mut d)["pdf"].as_object().unwrap().clone();
+    assert_eq!(pdf["loadState"], "ready", "the parse answers the pipeline");
+    assert_eq!(pdf["pageCount"], 1, "the sheets are the document's pages");
+    let sheets = pdf["dxf"]["sheets"].as_array().expect("sheets publish");
+    assert_eq!(sheets.len(), 1);
+    let sheet = &sheets[0];
+    assert_eq!(sheet["name"], "Model");
+    assert_eq!(
+        sheet["width"], 100.0,
+        "the sheet spans its geometry's extents"
+    );
+    assert_eq!(sheet["height"], 64.0, "the text's anchor rides the extents");
+    assert_eq!(
+        sheet["strokeCount"], 3,
+        "the line, the closed polyline, and the arc flatten to strokes"
+    );
+    assert_eq!(sheet["circleCount"], 1);
+    assert_eq!(sheet["textCount"], 1);
+    let pages = pdf["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 1, "the sheet joins the page stack");
+    assert_eq!(pages[0]["page"], 1);
+    assert_eq!(pages[0]["status"], "rendered");
+    assert_eq!(pages[0]["sheet"]["width"], 100.0);
+    assert_eq!(pages[0]["sheet"]["height"], 64.0);
+    assert!(
+        pages[0]["raster"].is_null(),
+        "a drawing sheet carries geometry, not a raster"
+    );
+}
+
+#[test]
+fn dxf_source_rejects_garbage_and_marks_the_pane_failed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_dxf_source_native("fv-dxf-1", b"not a dxf at all")
+            .is_err(),
+        "non-DXF bytes are not a drawing the lane can serve"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "failed",
+        "a failed parse is the pipeline's failed state (the retry card)"
+    );
+}
+
+#[test]
+fn dxf_source_for_another_version_is_a_stale_race() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_dxf_source_native("fv-other", &dxf_source_bytes())
+            .is_err(),
+        "a parse for a version the pane never opened is stale"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "loading",
+        "the stale parse never moved the open document"
+    );
+}
+
+#[test]
+fn dxf_source_without_an_open_document_rejects() {
+    let mut d = desktop();
+    assert!(
+        d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+            .is_err(),
+        "a parse with no open viewer document has nothing to adopt into"
+    );
+}
+
+#[test]
+fn dxf_source_parsing_a_new_document_clears_the_old_sheets() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the first document opens");
+    d.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the first drawing parses");
+    let second = dxf_info_envelope().replace("fv-dxf-1", "fv-dxf-2");
+    d.apply_file_info_native("f-dxf", &second)
+        .expect("the new version adopts");
+    let adopted = d
+        .apply_dxf_source_native("fv-dxf-2", &dxf_source_bytes())
+        .expect("the second drawing parses");
+    assert_eq!(adopted, 1);
+    let pdf = state(&mut d)["pdf"].as_object().unwrap().clone();
+    assert_eq!(
+        pdf["pages"].as_array().unwrap().len(),
+        1,
+        "the new version's sheets replaced the old ones"
+    );
+    assert_eq!(pdf["dxf"]["sheets"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_dxf_file_opens_the_2d_viewer_not_the_drawing_pane() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdfRequest"]["fileId"], "f-dxf",
+        "the 2D viewer's request carries the DXF file (PDF and DXF share the viewer)"
+    );
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    assert!(
+        s["cadRequest"].is_null(),
+        "the DWG drawing pane never takes DXF (the one-viewer direction)"
+    );
+}
+
+#[test]
+fn a_dwg_file_still_opens_the_drawing_pane() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["cadRequest"]["fileId"], "f-cad",
+        "DWG keeps the drawing pane (the embedded-preview lane) in V1"
+    );
+    assert!(s["pdfRequest"].is_null());
+}
+
+// ── The 2D viewer: the drawing sheet's paint ────────────────────────────────
+// A DXF sheet is a page: the card takes the drawing's extents aspect, the
+// geometry paints inside it (Y flipped — the drawing's up is the card's
+// up), and the Notability machinery (pan, zoom, markup) treats it like any
+// page card. The stroke convention is the established one (the scene
+// graph's path-node gap: strokes chain thin rects; a drawing's ink is
+// hairline at the card, the CAD convention, while the MARKUP scales with
+// the page like a pdf annotation).
+
+/// The mapped geometry of the fixture drawing on the desktop pane: the
+/// card is the viewport's fit width (560) at the 100x64 extents aspect,
+/// centered, under the pane's 48px top inset.
+struct SheetGeometry {
+    card: (f64, f64, f64, f64),
+    scale: f64,
+}
+
+fn fixture_sheet_geometry() -> SheetGeometry {
+    let card_w = 560.0_f64;
+    let card_h = card_w / (100.0 / 64.0);
+    let card_x = 256.0 + (1664.0 - card_w) / 2.0;
+    let card_y = 48.0;
+    SheetGeometry {
+        card: (card_x, card_y, card_w, card_h),
+        scale: card_w / 100.0,
+    }
+}
+
+fn open_fixture_dxf(ix: &mut AppInteractions) {
+    ix.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    ix.apply_dxf_source_native("fv-dxf-1", &dxf_source_bytes())
+        .expect("the drawing parses");
+}
+
+#[test]
+fn the_dxf_sheet_paints_its_real_geometry() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let geo = fixture_sheet_geometry();
+    let (bx, by, bw, bh) = geo.card;
+    // The red LINE (0,0)→(100,0) runs along the card's BOTTOM edge (the
+    // drawing's Y is up): a horizontal hairline spanning the card. The
+    // chained-rect convention paints the segment's top edge at the line.
+    let line_rect = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rect"
+                && n["color_rgba"].as_array().and_then(|c| c.first()) == Some(&json!(255))
+                && (n["height"].as_f64().unwrap() - 1.5).abs() < 0.01
+                && (n["width"].as_f64().unwrap() - bw).abs() < 1.0
+                && (n["y"].as_f64().unwrap() - (by + bh)).abs() < 0.5
+        })
+        .expect("the line's hairline paints along the card's bottom edge");
+    assert!(
+        (line_rect["x"].as_f64().unwrap() - bx).abs() < 1.0,
+        "the line starts at the card's left edge"
+    );
+    // The CIRCLE (50, 30) r 7.5: centered, Y flipped. The frame's chrome
+    // carries its own circles (the pill's washes), so the drawing's
+    // circle finds by its scaled radius.
+    let expected_radius = 7.5 * geo.scale;
+    let circle = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "circle"
+                && (n["radius"].as_f64().unwrap() - expected_radius).abs() < 1.0
+        })
+        .expect("the fixture's circle paints");
+    let expected_cx = bx + 50.0 * geo.scale;
+    let expected_cy = by + (64.0 - 30.0) * geo.scale;
+    assert!(
+        (circle["cx"].as_f64().unwrap() - expected_cx).abs() < 1.0
+            && (circle["cy"].as_f64().unwrap() - expected_cy).abs() < 1.0,
+        "the circle sits at its drawing position (Y flipped)"
+    );
+    assert!(
+        (circle["radius"].as_f64().unwrap() - 7.5 * geo.scale).abs() < 1.0,
+        "the circle's radius scales with the sheet"
+    );
+    // The TEXT rides its anchor with the flipped Y (the top-left anchor).
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t.contains("Kitchen")),
+        "the drawing's text paints"
+    );
+}
+
+#[test]
+fn the_dxf_sheet_paints_an_empty_drawing_as_a_real_sheet() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_file_info_native("f-dxf", &dxf_info_envelope())
+        .expect("the document opens");
+    // A valid DXF with no entities: the sheet is real (its card paints),
+    // not the CAD pane's empty viewport wound.
+    let empty = "0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n".as_bytes();
+    d.apply_dxf_source_native("fv-dxf-1", empty)
+        .expect("the empty drawing parses");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && (n["width"].as_f64().unwrap() - 560.0).abs() < 1.0
+        })
+        .expect("the empty drawing's sheet card paints");
+    assert_eq!(card["height"].as_f64().unwrap(), 560.0, "the 1:1 default extent's square card");
+}
+
+#[test]
+fn the_dxf_sheet_carries_the_markup_pipeline() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    // The rectangle tool draws over the sheet (the Notability flow —
+    // the same markup machinery a pdf page carries).
+    d.pdf_tool_native("rectangle");
+    assert!(d.pdf_markup_begin_native(900.0, 150.0), "the draw begins");
+    assert!(d.pdf_markup_extend_native(1100.0, 250.0), "the draw extends");
+    assert!(d.pdf_markup_end_native(), "the draw completes");
+    let s = state(&mut d);
+    let markups = s["pdf"]["markups"].as_array().unwrap();
+    assert_eq!(markups.len(), 1, "the drawing markup lands");
+    assert_eq!(markups[0]["page"], 1, "the sheet is page 1");
+    assert_eq!(
+        markups[0]["tool"], "rectangle",
+        "the markup's geometry is sheet-relative (the card's box)"
+    );
+    // The style bar + delete ride too (the selection's own rules).
+    assert!(s["pdf"]["markup"]["selected"].is_u64(), "the draw auto-selects");
+    assert!(d.pdf_delete_selected_native(), "the delete removes");
+    assert_eq!(
+        state(&mut d)["pdf"]["markups"].as_array().unwrap().len(),
+        0,
+        "the deleted markup is gone"
+    );
+}
+
+#[test]
+fn the_dxf_sheet_zooms_and_pans_like_a_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    let before = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    let after = d.pdf_zoom_native(1);
+    assert!(
+        after > before,
+        "the drawing zooms on the same step grid a pdf page carries"
+    );
+    // The zoomed-in card overflows the viewport (the wide-screen pane's
+    // 1032px viewport against the sheet's aspect): the pan lane moves
+    // the stack, exactly the pdf page's behavior.
+    for _ in 0..4 {
+        d.pdf_zoom_native(1);
+        let zoomed_card_h = 560.0 * state(&mut d)["pdf"]["zoom"].as_f64().unwrap() / (100.0 / 64.0);
+        if zoomed_card_h > 1032.0 {
+            break;
+        }
+    }
+    let scroll_before = state(&mut d)["pdf"]["scroll"].as_f64().unwrap();
+    assert!(
+        d.scroll_pdf_native(120.0),
+        "the drawing pans with the scroll lane once the zoomed card overflows"
+    );
+    let scroll_after = state(&mut d)["pdf"]["scroll"].as_f64().unwrap();
+    assert!(
+        scroll_after > scroll_before,
+        "the pan moved the sheet stack"
+    );
+}
+
+#[test]
+fn the_dxf_thumbs_rail_paints_the_sheet_mini() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_fixture_dxf(&mut d);
+    // The thumbnails toggle is the header's first control (the desktop
+    // pane's toggle sits at panel_x + 12, its 28px box's center).
+    d.tap(256.0 + 12.0 + 14.0, 4.0 + 14.0);
+    assert!(state(&mut d)["pdf"]["thumbsOpen"].as_bool().unwrap());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The mini carries the drawing's ink (a hairline inside the rail's
+    // band), not a bare page label.
+    let rail_x_limit = 256.0 + 128.0;
+    let mini_ink = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rect"
+                && n["z_index"].as_i64() == Some(9023)
+                && n["x"].as_f64().unwrap() < rail_x_limit
+        })
+        .expect("the sheet's mini geometry paints in the rail");
+    assert!(
+        mini_ink["y"].as_f64().unwrap() > 36.0,
+        "the mini sits under the header band"
+    );
 }
 
 // ── Codes parity: the /codes destination joins the shell's screen chain ─────
