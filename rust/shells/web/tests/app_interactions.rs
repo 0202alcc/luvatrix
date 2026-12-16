@@ -28311,6 +28311,147 @@ fn the_popover_glyphs_ride_reacts_inks() {
         "the white plus never paints on the surface"
     );
 }
+/// The icon lane's picker glyphs (#474 declares them; this lane paints the
+/// sites). A bare name is the foreground ink.
+const PICKER_GLYPH_IDS: [&str; 9] = [
+    "icon-globe",
+    "icon-gavel",
+    "icon-magnifying-glass-ink",
+    "icon-plus-ink",
+    "icon-info-muted",
+    "icon-warning-destructive",
+    "icon-plugs-muted",
+    "icon-caret-down-muted",
+    "icon-pencil-simple-muted",
+];
+fn glyph_at<'a>(nodes: &'a [Value], id: &str, x: f64, y: f64) -> &'a Value {
+    nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "image"
+                && n["image_id"] == id
+                && (num(n, "x") - x).abs() < 0.01
+                && (num(n, "y") - y).abs() < 0.01
+        })
+        .unwrap_or_else(|| panic!("the {id} glyph paints at ({x}, {y})"))
+}
+#[test]
+fn the_picker_glyph_sites_follow_reacts_geometry_once_declared() {
+    // React's glyphs at React's geometry, keyed to the register: the
+    // Tools heading's InfoIcon (size-3.5 at the heading's px-2 end,
+    // items-end pb-0.5), Web Search's GlobeIcon and Codes Search's
+    // foreground MagnifyingGlass (size-4 at the row's px-2), each MCP
+    // row's McpPluginIcon fallback PlugsIcon (62.5% of the size-4 circle),
+    // Add MCP's PlusIcon, the alerts' WarningIcon (items-center in the
+    // load alert; mt-0.5 at px-3 py-2 in the refresh banner), and the
+    // trigger's chips (Globe / Gavel at h-3.5, the MCP's size-3 mark) and
+    // CaretDownIcon (h-3 after gap-1.5).
+    let mut d = picker_ready_desktop();
+    d.declare_overlay_image_ids_native(&PICKER_GLYPH_IDS);
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_icons_declared(&d, &nodes);
+    let rect = |row: &Value| {
+        (
+            row["x"].as_f64().unwrap(),
+            row["y"].as_f64().unwrap(),
+            row["width"].as_f64().unwrap(),
+        )
+    };
+    let (hx, hy, hw) = rect(&picker_row(&mut d, "Tools"));
+    let info = glyph_at(&nodes, "icon-info-muted", hx + hw - 8.0 - 14.0, hy + 14.0);
+    assert_eq!(num(info, "width"), 14.0);
+    let (wx, wy, _) = rect(&picker_row(&mut d, "Web Search"));
+    assert_eq!(
+        num(glyph_at(&nodes, "icon-globe", wx + 8.0, wy + 10.0), "width"),
+        16.0
+    );
+    let (cx, cy, _) = rect(&picker_row(&mut d, "Codes Search"));
+    glyph_at(&nodes, "icon-magnifying-glass-ink", cx + 8.0, cy + 10.0);
+    let (lx, ly, _) = rect(&picker_row(&mut d, "Linear"));
+    let plugs = glyph_at(&nodes, "icon-plugs-muted", lx + 11.0, ly + 13.0);
+    assert_eq!(num(plugs, "width"), 10.0);
+    let add = picker(&mut d)["addMcp"].clone();
+    glyph_at(
+        &nodes,
+        "icon-plus-ink",
+        add["x"].as_f64().unwrap() + 8.0,
+        add["y"].as_f64().unwrap() + 10.0,
+    );
+    // The hover-only row Edit (opacity-0 off hover on a fine pointer)
+    // never paints at rest.
+    assert!(icon_nodes(&nodes, "icon-pencil-simple-muted").is_empty());
+
+    // The trigger: Web Search + Linear on → the Globe chip, the MCP chip's
+    // plugs mark, then the caret after gap-1.5.
+    let web = picker_row(&mut d, "Web Search");
+    tap_value_rect(&mut d, &web);
+    let linear = picker_row(&mut d, "Linear");
+    tap_value_rect(&mut d, &linear);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    glyph_at(&nodes, "icon-globe", 846.0 + 6.0 + 3.0, 536.0 + 9.0);
+    let chip_plugs = glyph_at(
+        &nodes,
+        "icon-plugs-muted",
+        846.0 + 6.0 + 12.0 + 6.25,
+        536.0 + 12.25,
+    );
+    assert_eq!(num(chip_plugs, "width"), 7.5);
+    glyph_at(
+        &nodes,
+        "icon-caret-down-muted",
+        846.0 + 6.0 + 20.0 + 12.0 + 6.0,
+        536.0 + 10.0,
+    );
+
+    // The load alert's and the refresh banner's WarningIcon.
+    let mut d = picker_ready_desktop();
+    d.declare_overlay_image_ids_native(&PICKER_GLYPH_IDS);
+    tap(&mut d, "integrations");
+    assert!(d.fail_composer_mcp_catalog());
+    let retry = picker(&mut d)["retry"].clone();
+    let alert_y = retry["y"].as_f64().unwrap() - 8.0;
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let (ex, _, _) = rect(&picker_row(&mut d, "Tools"));
+    glyph_at(
+        &nodes,
+        "icon-warning-destructive",
+        ex + 4.0 + 8.0,
+        alert_y + 14.0,
+    );
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    assert!(d.fail_composer_mcp_catalog());
+    let retry = picker(&mut d)["retry"].clone();
+    let banner_y = retry["y"].as_f64().unwrap() - 8.0;
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    glyph_at(
+        &nodes,
+        "icon-warning-destructive",
+        ex + 4.0 + 12.0,
+        banner_y + 10.0,
+    );
+}
+#[test]
+fn undeclared_picker_glyphs_keep_the_interim() {
+    // Until the register declares a glyph (the icon lane's #474), its site
+    // keeps the documented interim — the boot registers declared ids only,
+    // so an undeclared node would drop from the wire.
+    let mut d = picker_ready_desktop();
+    assert!(d.apply_composer_mcp_catalog(member_mcp_catalog()));
+    tap(&mut d, "integrations");
+    let declared = d.overlay_image_ids();
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert_icons_declared(&d, &nodes);
+    for id in PICKER_GLYPH_IDS {
+        if !declared.contains(&id.to_string()) {
+            assert!(
+                icon_nodes(&nodes, id).is_empty(),
+                "{id} is not declared yet"
+            );
+        }
+    }
+}
 /// The proof driver (the house recipe, env-gated so CI stays a no-op):
 /// the picker's states compose into scene JSON under
 /// ASSISTANT_PICKERS_PROOF_DIR — the PR's side-by-sides' render half.

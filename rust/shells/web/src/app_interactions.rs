@@ -2765,6 +2765,10 @@ pub struct AppInteractions {
     /// The compiled trigger label the Tools-label repaint clones
     /// (compose-transient, captured before masking).
     capabilities_label_donor: Option<SceneNode>,
+    /// Native-test seam: glyph ids declared beside the register (another
+    /// lane's register entries a test stands in for). Always empty in the
+    /// shipped surface.
+    extra_overlay_ids: Vec<String>,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
@@ -9316,7 +9320,11 @@ impl AppInteractions {
     /// overlays' image nodes ride the same wire prep as the base
     /// scene's images.
     pub fn overlay_image_ids(&self) -> Vec<String> {
-        OVERLAY_IMAGE_IDS.iter().map(|id| id.to_string()).collect()
+        OVERLAY_IMAGE_IDS
+            .iter()
+            .map(|id| id.to_string())
+            .chain(self.extra_overlay_ids.iter().cloned())
+            .collect()
     }
 
     /// Replace the workflows list from the scanned /workflows page data
@@ -10734,6 +10742,7 @@ impl AppInteractions {
             mcp_activating: None,
             composer_intents: Vec::new(),
             capabilities_label_donor: None,
+            extra_overlay_ids: Vec::new(),
             share_dialog: None,
             self_serve: false,
             dev_screen: false,
@@ -10846,6 +10855,13 @@ impl AppInteractions {
     /// tests ride these shims — the same core the wasm methods call).
     pub fn new_native(frame: &str) -> Result<AppInteractions, String> {
         Self::new_core(frame)
+    }
+
+    /// Declare glyph ids beside the register (the native tests' stand-in
+    /// for another lane's register entries).
+    pub fn declare_overlay_image_ids_native(&mut self, ids: &[&str]) {
+        self.extra_overlay_ids
+            .extend(ids.iter().map(|id| id.to_string()));
     }
 
     pub fn compose_native(&mut self, base_json: &str) -> Result<String, String> {
