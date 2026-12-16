@@ -27230,6 +27230,32 @@ fn the_family_filters_clear_resets_with_the_dropdown_closed() {
 }
 
 #[test]
+fn the_family_selection_dies_with_the_model_codes_page() {
+    // React's selectedFamilies is ModelCodesList's useState: leaving the
+    // /codes/model-codes route (a tab switch, Home) unmounts it, and the
+    // next visit lists every code again.
+    let mut d = codes_on_page("model-codes");
+    pick_codes_family(&mut d, "Fire Code");
+    tap_codes_tab(&mut d, "documents");
+    tap_codes_tab(&mut d, "model-codes");
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["families"]["selected"],
+        json!([]),
+        "a tab switch remounts the list"
+    );
+    assert_eq!(codes_card_titles(&mut d), ["IBC", "IFC"]);
+    pick_codes_family(&mut d, "Fire Code");
+    tap_pill_option(&mut d, "Home");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    assert_eq!(
+        state(&mut d)["codes"]["modelCodes"]["families"]["selected"],
+        json!([]),
+        "leaving the destination unmounts the list"
+    );
+}
+
+#[test]
 fn the_year_badges_sort_descending_like_react() {
     let mut d = desktop();
     register_test_font(&mut d);
