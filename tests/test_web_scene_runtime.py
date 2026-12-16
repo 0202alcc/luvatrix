@@ -4804,3 +4804,16 @@ def test_interaction_glue_routes_the_capabilities_search_and_dismissal():
     assert "interactions.scroll_capabilities_picker(" in glue, "the wheel scrolls the list"
 
 
+def test_interaction_glue_escape_cancels_the_queue_edit():
+    """React's queued-row editor exits on Escape (exitEditMode): while the
+    queue edit owns the hidden input, the glue's Escape chain dials
+    cancel_queue_edit (the rename's cancel never touched the queue edit,
+    so Escape left the editor open)."""
+    glue = _GLUE_JS.read_text(encoding="utf-8")
+    assert re.search(
+        r'key === "Escape"[\s\S]{0,2400}?state\?\.focus === "queue-edit"\s*\?\s*'
+        r"interactions\.cancel_queue_edit\(\)",
+        glue,
+    ), "Escape cancels the open queue edit"
+
+
