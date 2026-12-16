@@ -48929,11 +48929,18 @@ impl AppInteractions {
 /// The codes pages' React-derived state colors (the components' own
 /// tailwind tokens: emerald-500 / amber-500 / rose-500 / slate-400 for
 /// the progress bars and state badges; the compiled frame's muted track
-/// stands in for bg-muted, the shell's existing idiom).
-const CODES_COLOR_EMERALD: Rgba = Rgba(16, 185, 129, 255);
-const CODES_COLOR_AMBER: Rgba = Rgba(245, 158, 11, 255);
-const CODES_COLOR_ROSE: Rgba = Rgba(244, 63, 94, 255);
-const CODES_COLOR_SLATE: Rgba = Rgba(148, 163, 184, 255);
+/// stands in for bg-muted, the shell's existing idiom). drive-next runs
+/// Tailwind v4 with its default palette, so each is the sRGB Chrome
+/// paints for v4's oklch value (not the classic v3 hex).
+const CODES_COLOR_EMERALD: Rgba = Rgba(0, 188, 125, 255);
+const CODES_COLOR_AMBER: Rgba = Rgba(254, 154, 0, 255);
+const CODES_COLOR_ROSE: Rgba = Rgba(255, 32, 86, 255);
+const CODES_COLOR_SLATE: Rgba = Rgba(144, 161, 185, 255);
+/// The processed items' badges: bg-emerald-50, text-emerald-900,
+/// border-emerald-200 (Tailwind v4, as Chrome paints them).
+const CODES_COLOR_EMERALD_50: Rgba = Rgba(236, 253, 245, 255);
+const CODES_COLOR_EMERALD_900: Rgba = Rgba(0, 79, 59, 255);
+const CODES_COLOR_EMERALD_200: Rgba = Rgba(164, 244, 207, 255);
 const CODES_COLOR_BADGE_OUTLINE: Rgba = Rgba(220, 218, 210, 255);
 const CODES_COLOR_BADGE_SOFT: Rgba = Rgba(236, 240, 236, 255);
 
@@ -51213,7 +51220,7 @@ impl AppInteractions {
                 ),
                 _ => (
                     (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
-                    "icon-warning-circle",
+                    "icon-warning-circle-muted",
                 ),
             };
             self.paint_codes_icon_badge(
@@ -51477,9 +51484,9 @@ impl AppInteractions {
                 bx,
                 272.0,
                 22.0,
-                Rgba(236, 253, 245, 255),
-                Rgba(6, 78, 59, 255),
-                Rgba(167, 243, 208, 255),
+                CODES_COLOR_EMERALD_50,
+                CODES_COLOR_EMERALD_900,
+                CODES_COLOR_EMERALD_200,
                 z + 1,
             );
             bx += w + 8.0;
