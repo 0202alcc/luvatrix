@@ -27516,6 +27516,9 @@ fn overlay_image_ids_carries_the_assistant_picker_glyphs() {
         "icon-caret-down-muted",
         "icon-pencil-simple-muted",
     ] {
-        assert!(ids.contains(&id.to_string()), "the {id} glyph is declared: {ids:?}");
+        assert!(
+            ids.contains(&id.to_string()),
+            "the {id} glyph is declared: {ids:?}"
+        );
     }
 }
