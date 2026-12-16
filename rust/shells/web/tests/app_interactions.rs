@@ -9238,11 +9238,11 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     let nodes = composed(&mut d, &base);
     // The welcome headline is REPLACED by the hero's headline (the same
     // donor, the same weave the greeting rides): base - welcome + ring +
-    // hero headline + button + button label.
+    // hero headline + button + icon + button label.
     assert_eq!(
         nodes.len(),
-        at_rest.len() - 1 + 4,
-        "the hero (headline + React's button) plus the pill's tap ring"
+        at_rest.len() - 1 + 5,
+        "the hero (headline + React's button with its glyph) plus the pill's tap ring"
     );
     let texts = node_texts(&nodes);
     assert!(
@@ -9258,7 +9258,7 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     d.apply_projects_page_data_native("[]", NOW_MS)
         .expect("an empty scan is a valid scan");
     let nodes = composed(&mut d, &base);
-    assert_eq!(nodes.len(), at_rest.len() - 1 + 4);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 5);
     let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
@@ -17861,6 +17861,467 @@ fn queue_items_json() -> String {
     .to_string()
 }
 
+// ── Projects second pass: the icon-lane glyphs on the two interim paints ────
+// The icon lane (PR #447, commit 09f4627a) carries Projects' two reported
+// glyphs as captured vector assets — icon-plus in the white ink (the
+// new-project button's glyph on the primary fill) and icon-magnifying-glass
+// in the muted ink (the search input's leading icon). The second pass swaps
+// the label-only interims for the real glyphs at React's own geometry: the
+// button's 16px icon, an 8px gap, then the label (React's size-4 icon +
+// gap-2 rhythm); the input's 16px leading icon at left-3 with the text at
+// React's pl-9. An unloaded icon drops from the wire — the surfaces stay
+// alive without it.
+
+#[test]
+fn the_hero_cta_carries_the_plus_glyph_and_reacts_label_offset() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let cta = d.control_rect("projects-hero-cta".to_string()).unwrap();
+    let icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-plus")
+        .expect("the plus glyph paints on the hero CTA");
+    assert_eq!(icon["x"], cta[0] + 12.0);
+    assert_eq!(icon["y"], cta[1] + 8.0);
+    assert_eq!(icon["width"], 16.0);
+    assert_eq!(icon["height"], 16.0);
+    // The label sits after the icon + the 8px gap (React's flex rhythm).
+    let label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "New project")
+        .expect("the CTA label paints");
+    assert_eq!(label["x"], cta[0] + 36.0, "icon 16 + gap 8 + the label");
+}
+
+#[test]
+fn the_search_input_carries_the_magnifier_glyph() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let input = d.control_rect("projects-search".to_string()).unwrap();
+    let icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-magnifying-glass")
+        .expect("the magnifier paints in the search input");
+    assert_eq!(icon["x"], input[0] + 12.0, "React's left-3");
+    assert_eq!(icon["y"], input[1] + 10.0);
+    assert_eq!(icon["width"], 16.0);
+    assert_eq!(icon["height"], 16.0);
+    // The typed value keeps the pl-9 text offset with the icon present.
+    let (sx, sy) = (input[0] + input[2] / 2.0, input[1] + input[3] / 2.0);
+    d.tap(sx, sy);
+    d.insert_text("seis".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "seis"),
+        "the typed query paints at its React offset with the icon present"
+    );
+}
+
+// ── Projects second pass: the filters drawer (React-derived) ────────────────
+// React's /projects toolbar carries a Filters trigger beside the search
+// input (the funnel glyph + "Filters" + the active dot), opening the
+// ProjectsFilterDrawer: the header ("Filters" / "Refine your project
+// list"), the Project type select (All project types + the integrations
+// the scanned rows carry, 'Nomic' for the native ones), the Created on
+// date input, and the Clear filters button while a filter is active. The
+// predicate: the type matches the row's integration ('nomic' matches the
+// null-integration rows), the date matches the createdAt's ISO date
+// prefix. No Figma frame exists for this surface — the layout is
+// React-derived (the PR body says so per the standing rule), painted over
+// the desktop main column only while the projects list owns it.
+
+#[test]
+fn the_filters_trigger_paints_beside_the_search_input() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Filters"),
+        "the trigger's label paints beside the search input: {texts:?}"
+    );
+    // The trigger is an active control only while the list owns the region.
+    let rect = d
+        .control_rect("projects-filters".to_string())
+        .expect("the filters trigger exists while the list owns");
+    assert_eq!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .as_deref(),
+        Some("projects-filters")
+    );
+
+    // At rest the trigger is not active.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    let rect2 = d2.control_rect("projects-filters".to_string()).unwrap();
+    assert!(d2
+        .hit_test(rect2[0] + rect2[2] / 2.0, rect2[1] + rect2[3] / 2.0)
+        .is_none());
+}
+
+#[test]
+fn the_filters_drawer_opens_with_reacts_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    assert_eq!(
+        d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .last_action(),
+        "projects-filter-close",
+        "a second tap on the trigger closes the drawer"
+    );
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in [
+        "Filters",
+        "Refine your project list",
+        "Project type",
+        "Created on",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "the drawer carries React's copy ({copy}): {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "All project types"),
+        "the select shows the all sentinel: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Clear filters"),
+        "no Clear button while nothing is active: {texts:?}"
+    );
+}
+
+#[test]
+fn the_type_select_opens_the_scanned_options_and_filters() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    // The drawer shows the select's VALUE; the options open on the tap
+    // (React's Select).
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "autodesk"),
+        "the options stay closed until the select is tapped: {texts:?}"
+    );
+
+    // Tapping the select row opens the options; picking one filters.
+    let select = d.control_rect("projects-type-select".to_string()).unwrap();
+    d.tap(select[0] + select[2] / 2.0, select[1] + select[3] / 2.0);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "autodesk"),
+        "the scanned integration appears as an option (the slug; the served title map is not in the scan): {texts:?}"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["projectsTypeMenuOpen"], true);
+    // The options card paints: tap the 'autodesk' option (the second row).
+    let option_y = select[1] + select[3] + 4.0 + 29.0 + 14.5;
+    d.tap(select[0] + select[2] / 2.0, option_y);
+    let s = state(&mut d);
+    assert_eq!(s["projectsFilters"]["projectType"], "autodesk");
+    assert_eq!(s["projectsTypeMenuOpen"], false);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "only the autodesk row stays visible"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the filtered-out row leaves the region: {texts:?}"
+    );
+    // The trigger carries React's active dot affordance.
+    assert!(
+        texts.iter().any(|t| t == "Filters"),
+        "the trigger's label stays"
+    );
+}
+
+#[test]
+fn the_nomic_type_filter_matches_null_integration_rows() {
+    // React's sentinel: 'nomic' matches the projects with no integration.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_type("nomic".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-1",
+        "the null-integration row matches the nomic sentinel"
+    );
+}
+
+#[test]
+fn the_created_on_filter_matches_the_created_date() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_created_on("2026-12-10".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "the createdAt's date prefix matches"
+    );
+}
+
+#[test]
+fn clear_filters_resets_both_and_the_publish_carries_them() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_type("autodesk".to_string());
+    d.apply_projects_filter_created_on("2026-12-10".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectsFilters"]["projectType"], "autodesk");
+    assert_eq!(s["projectsFilters"]["createdOn"], "2026-12-10");
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(
+        visible.len(),
+        1,
+        "the filters AND together: only the row matching both stays"
+    );
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "p-2 is autodesk AND created 2026-12-10"
+    );
+
+    d.clear_projects_filters();
+    let s = state(&mut d);
+    assert!(s["projectsFilters"]["projectType"].is_null());
+    assert!(s["projectsFilters"]["createdOn"].is_null());
+    assert_eq!(
+        s["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["visible"] == true)
+            .count(),
+        2,
+        "the clear restores every row"
+    );
+}
+
+#[test]
+fn the_filters_chrome_lives_on_the_projects_list_only() {
+    // The detail owns the region while open: no trigger, no drawer, no
+    // chrome.
+    let (mut d, base) = open_project_detail();
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    assert!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .is_none(),
+        "the filters trigger is inactive on the detail"
+    );
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "Refine your project list"),
+        "no drawer chrome over the detail: {texts:?}"
+    );
+}
+
+// ── Projects second pass: the project pins and the pinned-first sort ────────
+// React's projects table prioritizes the viewer's pinned projects: the
+// comparator places pinned rows first (newest-updated first within the
+// pinned group) and leaves the unpinned rows in their scanned order
+// (comparePrioritizedFirstByRecency with no unpinned tiebreak). The pins
+// ride the sidebar-pins payload the bridge already fetches at attach
+// (listPins' home scope carries both kinds; PinnedProject = {itemType:
+// 'project', itemId, name, updatedAt}) — the same adopt that feeds the
+// session pins now also feeds the projects sort, and a fresh list adopt
+// re-sorts with the standing pins.
+
+fn pins_payload() -> String {
+    r#"[
+        {"itemType": "session", "itemId": "s-9", "title": "A pinned chat",
+         "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"},
+        {"itemType": "project", "itemId": "p-2", "name": "Seismic survey 2026",
+         "updatedAt": "2026-12-13T21:00:00.000Z"}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn project_pins_adopt_and_sort_the_list_pinned_first() {
+    let mut d = desktop();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-2", "the pinned project sorts first");
+    assert_eq!(projects[0]["pinned"], true);
+    assert_eq!(projects[1]["id"], "p-1");
+    assert_eq!(projects[1]["pinned"], false);
+    assert_eq!(
+        s["pinnedProjectIds"].as_array().unwrap().len(),
+        1,
+        "the session pin never joins the projects set"
+    );
+}
+
+#[test]
+fn the_pinned_group_sorts_by_recency_and_the_unpinned_keep_their_order() {
+    // Three projects: the middle one pinned, an older unpinned first, a
+    // newer unpinned last. Pinned first (recency among pinned), then the
+    // unpinned rows STAY in their scanned order (React's comparator has
+    // no unpinned tiebreak).
+    let mut d = desktop();
+    let three = r#"[
+        {"id": "p-a", "name": "Older unpinned", "updatedAt": "2026-12-01T00:00:00.000Z"},
+        {"id": "p-b", "name": "The pinned one", "updatedAt": "2026-12-05T00:00:00.000Z"},
+        {"id": "p-c", "name": "Newer unpinned", "updatedAt": "2026-12-14T00:00:00.000Z"}
+    ]"#
+    .to_string();
+    let pins = r#"[{"itemType": "project", "itemId": "p-b",
+        "name": "The pinned one", "updatedAt": "2026-12-05T00:00:00.000Z"}]"#
+        .to_string();
+    d.apply_pins(pins);
+    d.apply_projects_page_data_native(&three, NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let ids: Vec<&str> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["p-b", "p-a", "p-c"]);
+}
+
+#[test]
+fn a_fresh_list_adopt_keeps_the_pinned_first_order() {
+    // Pins may land before OR after the list: whichever lands last sorts.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list first");
+    d.apply_pins(pins_payload());
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-2", "the pins adopt re-sorted");
+    assert_eq!(projects[0]["pinned"], true);
+}
+
+#[test]
+fn a_dropped_pin_unpins_the_row_on_the_next_adopt() {
+    let mut d = desktop();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    // The fresh pins payload carries no project pins: the row unpins and
+    // falls back to its scanned position.
+    d.apply_pins("[]".to_string());
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-1", "the scanned order returns");
+    assert_eq!(projects[0]["pinned"], false);
+    assert!(s["pinnedProjectIds"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn project_pins_leave_the_at_rest_frame_untouched() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays and no surgery at rest"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}
+
+// ── Projects second pass: the destinations are exclusive ────────────────────
+// React navigates away: opening one destination's screen leaves the other
+// destinations' screens (the tags slice's own cross-clear is the model).
+// The projects opens — the home-pill menu's Projects option (and the
+// sidebar row when the capture lands) — clear the drive/workflows/search/
+// tags screens, and the drive/workflows opens clear the projects screens
+// the same way. Two flags true at once would publish one screen while two
+// surfaces paint the compiled region.
+
+#[test]
+fn the_projects_open_leaves_the_other_destinations() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    // Drive first, then Projects: the projects open must leave the drive
+    // screens (and the reverse order holds by the same rule).
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "projects",
+        "the projects open wins the surface"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveNav"].is_null() || s["driveNav"] == Value::Null,
+        "the drive fetch trigger drops with its screen"
+    );
+}
+
 // ── PDF viewer second pass: the thumbnails rail ─────────────────────────────
 // React's viewer: a header-start ThumbnailsToggle shows/hides WebViewer's
 // thumbnails sidebar (ApryseThumbnailsResizer drags its width); a
@@ -18347,6 +18808,126 @@ fn the_pill_leads_with_select_pan_and_react_s_pinned_markup_tools() {
         Some(436.0),
         "the pill carries Select, Pan, the pinned tools, and More before the zoom cluster"
     );
+}
+
+#[test]
+fn the_drive_open_leaves_the_projects_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+
+    tap(&mut d, "drive");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive", "the drive open wins the surface");
+    assert!(
+        s["projectDetail"].is_null(),
+        "the projects detail closes with its screen"
+    );
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the selection drops with it"
+    );
+}
+
+// ── Projects second pass: Create project from files (React's selection bar) ─
+// React's FileSelectionBar offers "Create project from files" when every
+// selected row would MOVE into the new project (the wizard's own
+// classification): an upload-service file the viewer owns
+// (willMoveIntoProject) that the viewer may manage (the move capability's
+// ADMIN clause), never a session file, never the personal uploads root,
+// never a linked/integration row. Selecting it routes to the create
+// wizard with the selection carried (fileIds=); the shell opens its
+// create capture with the ids carried — the commit lane creates the
+// project and moves the files into its root folder (the wizard's
+// handleSubmit's move step), then opens the created project's detail.
+
+/// The drive ROOT page shape the gate's fixtures ride: the personal
+/// uploads folder is a row here (the folder React excludes by id), beside
+/// owned uploads and the blocked controls (another owner's upload, an
+/// integration row, a non-admin row, a session file).
+fn create_project_drive_page() -> String {
+    r#"{
+        "target": {
+            "id": "drive-root", "name": "Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "up-root", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/My Uploads", "parentId": null,
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"}},
+            {"id": "u-1", "name": "Spec.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 48213,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/My Uploads/Spec.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-2", "name": "Notes.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 1024,
+             "contentUpdatedAt": "2026-12-12T08:00:00.000Z",
+             "path": "/My Uploads/Notes.docx", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-3", "name": "Theirs.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 482,
+             "contentUpdatedAt": "2026-12-11T09:30:00.000Z",
+             "path": "/My Uploads/Theirs.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "someone-else",
+                        "uploader": {"id": "someone-else", "name": "Ben",
+                                     "email": "ben@nomic.ai", "image": null}}},
+            {"id": "u-4", "name": "Integrated.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 2048,
+             "contentUpdatedAt": "2026-12-11T08:00:00.000Z",
+             "path": "/Integrated.docx", "parentId": null,
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-sp", "service": "sharepoint"}},
+            {"id": "u-5", "name": "Risky.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 99,
+             "contentUpdatedAt": "2026-12-11T07:00:00.000Z",
+             "path": "/My Uploads/Risky.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": false},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-6", "name": "Session.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 4096,
+             "contentUpdatedAt": "2026-12-11T06:00:00.000Z",
+             "path": "/My Uploads/Session.docx", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "sessionId": "sess-9",
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}}
+        ],
+        "nextCursor": null,
+        "ancestors": [],
+        "driveSync": null
+    }"#
+    .to_string()
 }
 
 #[test]
@@ -19138,6 +19719,15 @@ fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
         panel["x"].as_f64().unwrap() >= 256.0,
         "the panel centers in the main column"
     );
+}
+
+fn bar_labels(s: &Value) -> Vec<String> {
+    s["driveBar"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect()
 }
 
 #[test]
@@ -20105,6 +20695,57 @@ fn composed_texts(ix: &mut AppInteractions) -> Vec<String> {
 }
 
 #[test]
+fn the_selection_bar_offers_create_project_from_files_for_a_movable_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // One owned upload selects: the bar's label is the count.
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    assert_eq!(state(&mut d)["driveLabel"], "1 selected");
+    let _ = d.tap(18.0, 324.0); // the bar menu opens
+    let s = state(&mut d);
+    assert_eq!(
+        bar_labels(&s),
+        vec![
+            "Clear",
+            "Start session",
+            "Move",
+            "Create project from files",
+            "Permissions",
+            "Delete"
+        ],
+        "React's bar order with the create action after Move, the menu's \
+         Permissions on the single managed selection, and Delete last in the \
+         remove slot"
+    );
+    // React's dropdown sizes to its content: the shell's card widens for
+    // the long label (the short-label card is 140 wide).
+    let create = s["driveBar"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        create["width"].as_f64().unwrap(),
+        216.0,
+        "the long label's card width (the label paints untruncated)"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Create project from files"),
+        "the option's label paints in full: {texts:?}"
+    );
+}
+
+#[test]
 fn the_parse_screen_paints_the_header_band() {
     let mut d = desktop();
     register_test_font(&mut d);
@@ -20701,6 +21342,164 @@ fn the_results_drive_hit_open_navigates_the_drive_file_page() {
 }
 
 #[test]
+fn the_create_project_option_fails_closed_on_every_react_block() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let open_bar = |d: &mut AppInteractions| {
+        let _ = d.tap(18.0, 324.0);
+    };
+    // A tap outside the open menu card closes it (the menu's own miss
+    // rule) — each blocked case re-selects from a closed bar.
+    let close_bar = |d: &mut AppInteractions| {
+        assert_eq!(d.tap(960.0, 700.0).last_action(), "drive-bar-close");
+    };
+
+    // No viewer id known yet: the owner comparison fails closed (the
+    // invoker's getViewerId contract — null keeps the gates closed).
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "an unknown viewer id keeps the action off the bar"
+    );
+    close_bar(&mut d);
+
+    // The viewer known but the row owned by someone else.
+    d.set_viewer_id_native("viewer-1");
+    let (x3, y3) = row_point(&d, 3);
+    let _ = modifier_tap(&mut d, x3, y3, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "another owner's upload cannot move into the project"
+    );
+    close_bar(&mut d);
+
+    // An integration-owned row (a linked source, React's storage block).
+    let (x4, y4) = row_point(&d, 4);
+    let _ = modifier_tap(&mut d, x4, y4, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "an integration row cannot move into the project"
+    );
+    close_bar(&mut d);
+
+    // A non-admin row (the move capability's permission block).
+    let (x5, y5) = row_point(&d, 5);
+    let _ = modifier_tap(&mut d, x5, y5, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "a row the viewer cannot manage keeps the action off the bar"
+    );
+    close_bar(&mut d);
+
+    // A session file (React's sessionId clause).
+    let (x6, y6) = row_point(&d, 6);
+    let _ = modifier_tap(&mut d, x6, y6, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "a session file stays with its chat (the action omits)"
+    );
+    close_bar(&mut d);
+
+    // The personal uploads root itself (the drive root lists it as a row).
+    let (x0, y0) = row_point(&d, 0);
+    let _ = modifier_tap(&mut d, x0, y0, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "the personal uploads root cannot move into the project"
+    );
+    // The card is the short-label width on a blocked bar (the menu still
+    // open — the published rects read only while it paints).
+    assert_eq!(
+        state(&mut d)["driveBar"].as_array().unwrap()[0]["width"]
+            .as_f64()
+            .unwrap(),
+        140.0,
+        "the blocked bars keep the short-label card"
+    );
+    close_bar(&mut d);
+}
+
+#[test]
+fn the_create_project_option_opens_the_create_capture_with_the_files_carried() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let (x2, y2) = row_point(&d, 2);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = modifier_tap(&mut d, x2, y2, true, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-bar-create-project:u-1,u-2",
+        "the activation's observable carries the selection (the move commit lane's idiom)"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "projects",
+        "React routes to /projects/create — the projects surface wins"
+    );
+    assert_eq!(
+        s["focus"], "project-create",
+        "the create capture owns the keystrokes (the wizard's info step)"
+    );
+    assert_eq!(
+        s["projectCreateFiles"],
+        serde_json::json!(["u-1", "u-2"]),
+        "the selection rides the capture (the wizard's pre-selected files)"
+    );
+    assert!(
+        s["driveBar"].is_null(),
+        "the bar menu closed with the navigation"
+    );
+    assert!(
+        s["driveSelectedIds"].as_array().unwrap().is_empty(),
+        "the selection cleared with the drive surface (React's clearSelection)"
+    );
+    assert!(
+        s["driveNav"].is_null(),
+        "the drive fetch trigger drops with its screen"
+    );
+}
+
+#[test]
 fn the_reset_button_resets_and_disables_at_the_defaults() {
     let mut d = desktop();
     register_test_font(&mut d);
@@ -20749,6 +21548,66 @@ fn the_status_watch_publishes_the_visible_ids_scope() {
         search(&mut d)["statusWatch"],
         Value::Null,
         "the watch closes with the page"
+    );
+}
+
+#[test]
+fn the_carried_files_ride_the_commit_and_reset_with_the_next_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    d.insert_text("Tower job".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreateCommitted"], "Tower job",
+        "the committed name is the create observable"
+    );
+    assert_eq!(
+        s["projectCreateFiles"],
+        serde_json::json!(["u-1"]),
+        "the files STAY published beside the commit — the bridge's one-shot observer reads both"
+    );
+
+    // The next capture is a plain one (the list's own affordance): the
+    // carried files reset with it — a stale selection never rides a new
+    // project.
+    menu_tap(&mut d, "home-pill", "Home");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 14.0 + 29.0 * 2.0);
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "project-create", "the plain capture opens");
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "a plain create carries no files"
+    );
+    d.insert_text("Plain".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["projectCreateCommitted"], "Plain");
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "the plain commit carries no files either"
     );
 }
 
@@ -20870,6 +21729,46 @@ fn a_status_envelope_updates_the_rows_live() {
     )
     .expect("the envelope parses");
     assert_eq!(search_rows(&mut d)[0]["status"], "unopenable");
+}
+
+#[test]
+fn the_carried_files_cancel_with_the_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["projectCreateFiles"],
+        serde_json::json!(["u-1"])
+    );
+    // An empty commit cancels (the capture's own rule): the carried files
+    // drop with it — React's abandoned wizard leaves nothing behind.
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["focus"].is_null(),
+        "the capture released the keys (the focus publishes null off a cancel)"
+    );
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "the cancelled wizard's files drop"
+    );
 }
 
 #[test]
