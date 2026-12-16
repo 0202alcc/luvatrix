@@ -3778,6 +3778,15 @@ export async function attachNomicData({
   // pages' observables.
   void fetchMiscPageData(interactions, presentComposed);
   wireMiscObservables(interactions, presentComposed);
+  // Misc parity: the /welcome/[step] stepper — its attach-time scan (only
+  // when the address IS a step route; the page 404s a step the viewer is
+  // not served, and the scan's null keeps the dashboard) and its own
+  // observables.
+  const welcomeStepRoute = welcomeStepFromPath(globalThis.location?.pathname);
+  if (welcomeStepRoute) {
+    void fetchWelcomeStepPageData(welcomeStepRoute, interactions, presentComposed);
+  }
+  wireWelcomeStepObservables(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed, insertImageAsset);
   // Onboarding parity: the sidebar pref lane (React's localStorage
@@ -6056,12 +6065,16 @@ function wireMiscObservables(interactions, presentComposed) {
           interactions.close_misc_screen("welcome");
           return;
         }
-        // The stepper routes live in the onboarding area's screen; the
-        // hand-off publishes here and opens it when the area's branch
-        // carries the open (the cross-area contract).
-        if (typeof interactions.open_onboarding_screen === "function") {
-          interactions.open_onboarding_screen(route === "login-rules" ? 0 : 3);
-        }
+        // React's `getStepUrl` pushes `/welcome/<stepId>` — the stepper is
+        // its own screen, so the card's Continue hands the step id to the
+        // stepper's dial. The merged slice dialed `open_onboarding_screen`
+        // with an index that dial never took, which landed the card on the
+        // /onboarding hub instead of the step it named.
+        await fetchWelcomeStepPageData(
+          route,
+          interactions,
+          presentComposed,
+        );
       });
       return;
     }
@@ -6156,6 +6169,146 @@ function wireMiscObservables(interactions, presentComposed) {
       // already closed onto the chat surface; the misc scan re-runs so
       // a still-standing gate reopens it (React's re-render truth).
       void fetchMiscPageData(interactions, presentComposed);
+      return;
+    }
+  }, 250);
+}
+
+// ── Misc parity: the welcome stepper ────────────────────────────────────────
+// React's `(welcome)/welcome/[step]` — the OnboardingStepper. The page
+// resolves its step set from the viewer's own props (a first-time admin
+// walks login-rules → invite-members → integrations; everyone else gets
+// connect-integrations alone) and 404s an id outside it, so the scan answers
+// null for a step this viewer is not served and the shell never opens a
+// blank card. Soft-degrading like every lane: a missing invoker or a failed
+// scan leaves the painted surface alive.
+
+/** The step id when the address is React's own `/welcome/<step>` route
+ * (null on every other address — the dashboard, the welcome card's bare
+ * `/welcome`, and the app's own routes never scan the stepper). */
+function welcomeStepFromPath(pathname) {
+  const match = /^\/welcome\/([^/?#]+)\/?$/.exec(String(pathname ?? ""));
+  if (!match) return null;
+  const step = decodeURIComponent(match[1]);
+  if (step === "about-you") return null; // React's own notFound() stub.
+  return step;
+}
+
+/** The stepper's own scan. `step` is the id the caller wants painted (the
+ * welcome card's Continue hand-off, or the bridge's own walk). A null scan
+ * means React would have 404'd — the current surface stays as it was. */
+export async function fetchWelcomeStepPageData(
+  step,
+  interactions,
+  presentComposed,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWelcomeStepPageData) {
+      // No invoker on this deploy: the scan cannot run, so the stepper opens
+      // from the shell's own step set. The card's Continue still lands on the
+      // step it names instead of dying on an unpainted hand-off.
+      stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+      if (interactions.open_welcome_step?.(step)) {
+        await presentComposed();
+      }
+      return;
+    }
+    const data = await actions.getWelcomeStepPageData(step);
+    if (!data) return;
+    if (interactions.apply_misc_page_data("welcome-step", JSON.stringify(data)) > 0) {
+      stats().miscFetches = (stats().miscFetches ?? 0) + 1;
+      await presentComposed();
+    }
+  } catch (error) {
+    // The redirect truth (an unserved step) or a soft scan failure: the
+    // surface stays closed either way.
+    stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+    console.warn(`welcome step lane ${step} failed: ${error}`);
+  }
+}
+
+/// The stepper's observables (the wasm state's lastAction keys): the step
+/// walk re-scans the page React would have navigated to, the admin-portal
+/// hand-offs leave for their same-site intents, the per-user sign-in rows
+/// start their OAuth flows, and the invite commit rides the invoker's
+/// inviteMembers.
+export function wireWelcomeStepObservables(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const seen = { lastAction: "" };
+  setInterval(() => {
+    const state = readState();
+    if (!state) return;
+    const lastAction = String(state.lastAction ?? "");
+    if (!lastAction || lastAction === seen.lastAction) return;
+    seen.lastAction = lastAction;
+    const stepper = state.welcomeStep;
+    if (!stepper) return;
+    const act = async (work) => {
+      try {
+        await work();
+      } catch (error) {
+        console.warn(`welcome step observable failed: ${error}`);
+        stats().errors += 1;
+      }
+      publish(interactions);
+    };
+    if (
+      lastAction.startsWith("welcome-step-next:") ||
+      lastAction.startsWith("welcome-step-back:")
+    ) {
+      // React's router.push(getStepUrl(id)): the page for that step loads.
+      const separator = lastAction.indexOf(":");
+      const step = lastAction.slice(separator + 1);
+      void fetchWelcomeStepPageData(step, interactions, presentComposed);
+      return;
+    }
+    if (lastAction === "welcome-step-complete") {
+      // React's handleComplete: markOnboardingCompleted + enableGettingStarted,
+      // then /assistant (the /admin fallback on an isAdmin error).
+      void act(async () => {
+        const actions = await loadServerActions();
+        try {
+          await actions?.invoke?.("markOnboardingCompleted", {});
+          await actions?.invoke?.("enableGettingStartedForNewUser", {});
+        } finally {
+          interactions.ack_welcome_step_complete();
+        }
+      });
+      return;
+    }
+    if (lastAction === "welcome-step-verify-domain") {
+      miscOpenExternal("/api/auth/admin-portal?intent=domain_verification");
+      return;
+    }
+    if (lastAction === "welcome-step-sso-portal") {
+      miscOpenExternal("/api/auth/admin-portal?intent=sso");
+      return;
+    }
+    if (lastAction.startsWith("welcome-step-integration:")) {
+      // React's IntegrationCard in the sign-in presentation: the row links
+      // to the same-site OAuth start with ?returnTo=the current page.
+      const slug = lastAction.slice("welcome-step-integration:".length);
+      const path = `${globalThis.location.pathname}${globalThis.location.search}`;
+      const returnTo = new URLSearchParams({ returnTo: path });
+      miscOpenExternal(
+        `/api/integration/${encodeURIComponent(slug)}/init?${returnTo}`,
+      );
+      return;
+    }
+    if (lastAction === "welcome-step-invite-commit") {
+      // React's inviteMembers({ emails, role }) — the one-shot commit the
+      // shell published.
+      const committed = state.welcomeStepInviteCommitted;
+      if (!committed) return;
+      void act(async () => {
+        const actions = await loadServerActions();
+        await actions?.invoke?.("inviteMembers", {
+          emails: committed.emails,
+          role: committed.role,
+        });
+      });
       return;
     }
   }, 250);
