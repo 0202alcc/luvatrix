@@ -19022,6 +19022,12 @@ impl AppInteractions {
                 .clone();
             let panel = layout.panel;
             let (px, py, pw, ph) = layout.panel;
+            // The page rows indexed once per paint, not scanned per card:
+            // a linear `pages.iter().find()` inside the per-page loops is
+            // quadratic in the page count — the same shape the
+            // `pdf_page_box` hoist removed from the stack walk.
+            let page_index: std::collections::HashMap<u64, usize> =
+                pdf.pages.iter().enumerate().map(|(i, row)| (row.page, i)).collect();
             // The pane surface: the React split pane's own
             // bg-background — full-bleed, square corners, no floating
             // shadow (the pane docks; it does not float).
@@ -19078,12 +19084,10 @@ impl AppInteractions {
                     PDF_THUMBS_RAIL_Z,
                 ));
                 let current = self.pdf_current_page();
-                let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
-                ordered.sort_by_key(|page| page.page);
                 let rows = self.pdf_thumb_rows(&layout);
                 for (page, mx, my, mw_, mh) in &rows {
                     let is_current = current == Some(*page);
-                    let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                    let page_data = page_index.get(page).map(|i| &pdf.pages[*i]);
                     let stroke = if is_current { COLOR_RING } else { COLOR_BORDER };
                     let stroke_w = if is_current { 2.0 } else { 1.0 };
                     nodes.push(rounded(
@@ -19537,7 +19541,7 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 2,
                 ));
-                let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                let page_data = page_index.get(page).map(|i| &pdf.pages[*i]);
                 match page_data.and_then(|candidate| candidate.raster.as_ref()) {
                     Some(raster) => {
                         let scale = (*cw / raster.width).min(*ch / raster.height);
