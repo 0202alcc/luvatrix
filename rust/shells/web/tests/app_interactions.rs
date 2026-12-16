@@ -28090,3 +28090,156 @@ fn the_admin_data_pages_scroll_like_reacts_document() {
     assert!(texts.iter().any(|t| t == "Used Seats"), "a navigation remounts at the top");
     assert!(!texts.iter().any(|t| t == "User Number 19"));
 }
+
+const ADMIN_ROW_ANALYTICS: f64 = 492.0;
+
+/// The /admin/analytics page's scanned props: AnalyticsPageClient's
+/// (dateRange, users, the filters, the active-users series + totals, the
+/// heatmap days) and UsageLeaderboard's `users` (its own boundary).
+fn admin_analytics_envelope() -> String {
+    r#"{
+      "dateRange": {"from": "2026-11-14T00:00:00.000Z", "to": "2026-12-14T00:00:00.000Z"},
+      "users": [{"id": "u1", "name": "Ada Lovelace", "email": "ada@acme.co"}],
+      "selectedUserId": null,
+      "timezone": "local",
+      "includeWeekends": true,
+      "quickSelect": "30d",
+      "activeUsersData": [
+        {"date": "2026-11-20", "category": "all", "count": 4},
+        {"date": "2026-12-10", "category": "all", "count": 7},
+        {"date": "2026-12-11", "category": "all", "count": 5}
+      ],
+      "activeUserTotals": {"period": 9, "last24h": 3, "last7d": 6, "last30d": 9},
+      "activityHeatmapData": [
+        {"date": "2025-06-01", "sessions": 50, "workflows": 50},
+        {"date": "2026-12-10", "sessions": 5, "workflows": 2},
+        {"date": "2026-12-11", "sessions": 3, "workflows": 0},
+        {"date": "2026-12-13", "sessions": 1, "workflows": 1}
+      ],
+      "leaderboard": [
+        {"id": "u1", "email": "ada@acme.co", "name": "Ada Lovelace", "sessionCount": 12, "messageCount": 340, "fileCount": 4, "favoriteModel": "claude-sonnet-4-5"},
+        {"id": "u2", "email": "bob@acme.co", "name": null, "sessionCount": 3, "messageCount": 1200, "fileCount": 0, "favoriteModel": null}
+      ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_analytics_page_paints_the_scanned_charts_and_leaderboard() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_ANALYTICS);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_ANALYTICS_CHART), "the skeleton paints before the data");
+    let adopted = d
+        .apply_admin_analytics_data_native(&admin_analytics_envelope(), NOW_MS)
+        .expect("the analytics page adopts");
+    assert_eq!(adopted, 3, "the adopt reports the active-users points");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(!rect_at(&nodes, ADMIN_ANALYTICS_CHART), "the skeleton yields");
+    let texts = node_texts(&nodes);
+    for expected in [
+        "Analytics",
+        // The filter bar.
+        "Nov 14 – Dec 14",
+        "1d",
+        "7d",
+        "30d",
+        // The active users card.
+        "Active users",
+        "9",
+        "Nov 14",
+        "Dec 14",
+        "Last 24h",
+        "3",
+        "Last 7d",
+        "6",
+        "Last 30d",
+        // The heatmap card: the in-grid total (the year-old day is outside
+        // the 53-week grid), the view toggle, and the stats row.
+        "Total Activity",
+        "12",
+        "All",
+        "Assistant",
+        "Workflows",
+        "Most Active Month",
+        "December",
+        "Most Active Day",
+        "Dec 10, 2026",
+        "Longest Streak",
+        "2d",
+        "Current Streak",
+        "0d",
+        "Fewer",
+        "More",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the analytics page carries '{expected}': {texts:?}"
+        );
+    }
+    // The leaderboard sits below the fold: the document scroll brings it in.
+    assert!(d.scroll_admin_native(2000.0), "the analytics page scrolls");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "Usage Leaderboard",
+        "Export CSV",
+        "User",
+        "Favorite Model",
+        "Assistant Messages",
+        "Assistant Sessions",
+        "Files Uploaded",
+        // Sorted by messages (React's default): bob first, his name the
+        // email's local part, his model the em dash.
+        "bob",
+        "bob@acme.co",
+        "1,200",
+        "—",
+        "Ada Lovelace",
+        "claude-sonnet-4-5",
+        "340",
+        "Top 2 of 2 Members",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the leaderboard carries '{expected}': {texts:?}"
+        );
+    }
+    let bob = texts.iter().position(|t| t == "bob").unwrap();
+    let ada = texts.iter().position(|t| t == "Ada Lovelace").unwrap();
+    assert!(bob < ada, "the messages sort ranks bob above Ada");
+}
+
+#[test]
+fn the_admin_analytics_leaderboard_streams_and_rejects_malformed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    open_admin_page(&mut d, ADMIN_ROW_ANALYTICS);
+    // The leaderboard is its own boundary: a scan without it keeps React's
+    // leaderboard skeleton under the landed charts.
+    let mut value: Value = serde_json::from_str(&admin_analytics_envelope()).unwrap();
+    value.as_object_mut().unwrap().remove("leaderboard");
+    d.apply_admin_analytics_data_native(&value.to_string(), NOW_MS)
+        .expect("the charts adopt without the leaderboard");
+    assert!(d.scroll_admin_native(2000.0));
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(!texts.iter().any(|t| t == "Usage Leaderboard"), "the skeleton holds its slot");
+    // An empty leaderboard paints React's empty row and count.
+    value["leaderboard"] = json!([]);
+    d.apply_admin_analytics_data_native(&value.to_string(), NOW_MS)
+        .expect("the empty leaderboard adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "No usage data for this period."), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Top 0 of 0 Members"));
+    for malformed in [
+        "{}",
+        r#"{"dateRange": {"from": "2026-11-14", "to": "2026-12-14"}}"#,
+        r#"{"activeUsersData": [], "activeUserTotals": {"period": 1}}"#,
+    ] {
+        assert!(d.apply_admin_analytics_data_native(malformed, NOW_MS).is_err(), "{malformed}");
+    }
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Top 0 of 0 Members"), "the last landing stays");
+}
