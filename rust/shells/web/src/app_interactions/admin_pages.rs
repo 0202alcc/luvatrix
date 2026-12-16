@@ -20,6 +20,7 @@ pub(super) struct AdminPagesData {
     action_requests: Option<RequestsPage>,
     budgets: Option<BudgetsPage>,
     workflows: Option<WorkflowsPage>,
+    projects: Option<ProjectsPage>,
     /// The requests card's History tab (React's local tab state; a page
     /// navigation remounts it on Pending).
     requests_history: bool,
@@ -174,6 +175,38 @@ fn distance_to_now(iso: &str, now_ms: f64) -> String {
         format!("{words} ago")
     } else {
         format!("in {words}")
+    }
+}
+
+/// formatTokens (admin-format-utils): K/M/B with one decimal, grouped
+/// below a thousand.
+fn format_tokens(value: f64) -> String {
+    if value >= 1_000_000_000.0 {
+        format!("{:.1}B", value / 1_000_000_000.0)
+    } else if value >= 1_000_000.0 {
+        format!("{:.1}M", value / 1_000_000.0)
+    } else if value >= 1_000.0 {
+        format!("{:.1}K", value / 1_000.0)
+    } else {
+        grouped(value as i64)
+    }
+}
+
+/// FormattedDate's default format in en-US (month short, day numeric,
+/// 2-digit hour and minute): "Feb 3, 12:00 PM".
+fn formatted_date_default(iso: &str) -> String {
+    match iso8601_to_epoch_ms(iso) {
+        Some(ms) => {
+            let (_, m, d, hh, mm, _) = utc_civil(ms);
+            let (hour, meridiem) = match hh {
+                0 => (12, "AM"),
+                1..=11 => (hh, "AM"),
+                12 => (12, "PM"),
+                _ => (hh - 12, "PM"),
+            };
+            format!("{} {d}, {hour:02}:{mm:02} {meridiem}", MONTHS_SHORT[(m - 1) as usize])
+        }
+        None => "Never".to_string(),
     }
 }
 
@@ -2502,6 +2535,196 @@ impl AppInteractions {
                 self.admin_button(&mut body, "Previous", ix + iw - next_w - 8.0 - prev_w, y, false, z_admin(3));
                 y += 32.0;
             }
+        }
+        y += ADMIN_UI_CARD_INSET;
+        nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
+        nodes.extend(body);
+        nodes
+    }
+}
+
+// ── the projects page (projects-analytics-table.tsx) ────────────────────────
+
+#[derive(Clone, Debug)]
+struct AdminProjectRow {
+    name: String,
+    project_number: Option<String>,
+    created_at: String,
+    members: Vec<StackItem>,
+    attached_file_count: f64,
+    workflow_count: f64,
+    workflow_run_count: f64,
+    assistant_session_count: f64,
+    ai_session_spend_usd: f64,
+    last_used: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct ProjectsPage {
+    rows: Vec<AdminProjectRow>,
+    current_search: Option<String>,
+    current_sort: Option<String>,
+    current_period: Option<String>,
+}
+
+/// Parse the projects page's scan: the card's `projects` array (required)
+/// and the current search/sort/period.
+fn parse_projects_page(json: &str, now_ms: f64) -> Result<ProjectsPage, String> {
+    let object = parse_object(json, "projects")?;
+    let rows = object
+        .get("projects")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "projects page data carries no projects array".to_string())?;
+    let page = Value::Object(object.clone());
+    Ok(ProjectsPage {
+        rows: rows
+            .iter()
+            .filter_map(|row| {
+                Some(AdminProjectRow {
+                    name: str_field(row, "name")?,
+                    project_number: str_field(row, "project_number").filter(|n| !n.is_empty()),
+                    created_at: str_field(row, "created_at").unwrap_or_default(),
+                    members: row
+                        .get("members")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|member| {
+                            Some(StackItem::Person(str_field(member, "name"), str_field(member, "email")?))
+                        })
+                        .collect(),
+                    attached_file_count: num_field(row, "attached_file_count").unwrap_or(0.0),
+                    workflow_count: num_field(row, "workflow_count").unwrap_or(0.0),
+                    workflow_run_count: num_field(row, "workflow_run_count").unwrap_or(0.0),
+                    assistant_session_count: num_field(row, "assistant_session_count").unwrap_or(0.0),
+                    ai_session_spend_usd: num_field(row, "ai_session_spend_usd").unwrap_or(0.0),
+                    last_used: str_field(row, "last_used_at").map(|at| distance_to_now(&at, now_ms)),
+                })
+            })
+            .collect(),
+        current_search: str_field(&page, "currentSearch").filter(|s| !s.is_empty()),
+        current_sort: str_field(&page, "currentSort"),
+        current_period: str_field(&page, "currentPeriod"),
+    })
+}
+
+/// SORT_LABELS (the project analytics sort vocabulary; `spend` is the
+/// default ordering).
+fn project_sort_label(sort: &str) -> &'static str {
+    match sort {
+        "members" => "Most members",
+        "workflows" => "Most workflows",
+        "workflow_runs" => "Most workflow runs",
+        "assistant_sessions" => "Most assistant sessions",
+        "files" => "Most attached files",
+        "recent" => "Recently created",
+        "last_used" => "Last used",
+        "name" => "Name",
+        "project_number" => "Project number",
+        _ => "Highest AI session spend",
+    }
+}
+
+impl AppInteractions {
+    /// Admin data lanes: the portable core behind `apply_admin_projects_data`
+    /// (the last-used distances compute at adopt time). Returns the row
+    /// count.
+    pub(super) fn apply_admin_projects_data_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_projects_page(page_json, now_ms)?;
+        let count = parsed.rows.len() as u32;
+        self.admin_pages.projects = Some(parsed);
+        Ok(count)
+    }
+
+    /// The projects page's body: the PageSection + the analytics card when
+    /// the scan landed, else React's h-16 Skeleton fallback.
+    pub(super) fn admin_projects_page_body(&mut self) -> Vec<SceneNode> {
+        let Some(page) = self.admin_pages.projects.clone() else {
+            return Self::admin_projects_skeleton_body();
+        };
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        Self::admin_page_title(&mut nodes, "Projects", None, z_admin(2));
+        let x = ADMIN_CONTENT_X;
+        let w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let mut y = ADMIN_CARDS_TOP;
+        // PageSection: the title row (items-end with the export action).
+        nodes.push(text_node_weighted("All projects", x, y, 14.0, COLOR_TEXT, z_admin(3), None, 500));
+        nodes.push(text_node(
+            "Project activity, owned workflows, and metadata.",
+            x,
+            y + 20.0,
+            14.0,
+            COLOR_MUTED,
+            z_admin(3),
+            None,
+        ));
+        let export_w = self.admin_button_width("Export CSV");
+        self.admin_button(&mut nodes, "Export CSV", x + w - export_w, y + 8.0, false, z_admin(3));
+        y += 40.0 + 12.0;
+        let top = y;
+        let ix = x + ADMIN_UI_CARD_INSET;
+        let iw = w - ADMIN_UI_CARD_INSET * 2.0;
+        let mut body: Vec<SceneNode> = Vec::new();
+        let filters_y = top + ADMIN_UI_CARD_INSET;
+        Self::admin_search(&mut body, "Search by name, project number, or owner...", ix, filters_y, 384.0, z_admin(3));
+        let sort = project_sort_label(page.current_sort.as_deref().unwrap_or("spend"));
+        let sort_x = ix + 384.0 + 12.0;
+        self.admin_select(&mut body, sort, sort_x, filters_y, 208.0, z_admin(3));
+        let active = ["1d", "7d", "30d", "all"]
+            .iter()
+            .position(|p| *p == page.current_period.as_deref().unwrap_or("all"));
+        self.admin_quick_select(&mut body, &["1d", "7d", "30d", "All"], active, sort_x + 208.0 + 12.0, filters_y);
+        y = filters_y + 36.0 + 8.0;
+        let columns = admin_columns(
+            ix,
+            iw,
+            &[
+                ("Name", None, false),
+                ("Project number", Some(130.0), false),
+                ("Members", Some(110.0), false),
+                ("Created on", Some(140.0), false),
+                ("Last used", Some(120.0), false),
+                ("Attached files", Some(110.0), false),
+                ("Workflows", Some(90.0), false),
+                ("Workflow runs", Some(110.0), false),
+                ("Assistant sessions", Some(130.0), false),
+                ("AI session spend", Some(120.0), false),
+                ("", Some(36.0), false),
+            ],
+        );
+        self.admin_table_header(&mut body, &columns, y, z_admin(3));
+        y += 41.0;
+        const ROW_H: f64 = 52.0;
+        for row in &page.rows {
+            if y < ADMIN_FRAME_BOTTOM {
+                let text_y = y + center_text(ROW_H, 14.0);
+                body.push(text_node_weighted(&row.name, columns[0].x + 8.0, text_y, 14.0, COLOR_TEXT, z_admin(3), Some(columns[0].w - 16.0), 500));
+                match &row.project_number {
+                    Some(number) => self.admin_cell(&mut body, &columns[1], number, y + center_text(ROW_H, 12.0), 12.0, COLOR_TEXT, z_admin(3)),
+                    None => self.admin_cell(&mut body, &columns[1], "—", text_y, 14.0, COLOR_MUTED, z_admin(3)),
+                }
+                self.admin_avatar_stack(&mut body, &row.members, columns[2].x + 8.0, y + ROW_H / 2.0);
+                self.admin_cell(&mut body, &columns[3], &formatted_date_default(&row.created_at), text_y, 14.0, COLOR_MUTED, z_admin(3));
+                let last = row.last_used.clone().unwrap_or_else(|| "Never".to_string());
+                self.admin_cell(&mut body, &columns[4], &last, text_y, 14.0, COLOR_MUTED, z_admin(3));
+                self.admin_cell(&mut body, &columns[5], &grouped(row.attached_file_count as i64), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[6], &grouped(row.workflow_count as i64), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[7], &format_tokens(row.workflow_run_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[8], &format_tokens(row.assistant_session_count), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                self.admin_cell(&mut body, &columns[9], &format_usd(row.ai_session_spend_usd), text_y, 14.0, COLOR_TEXT, z_admin(3));
+                body.push(text_node(">", columns[10].x + 12.0, y + center_text(ROW_H, 12.0), 12.0, COLOR_MUTED, z_admin(3), None));
+                Self::admin_row_rule(&mut body, &columns, y + ROW_H, z_admin(3));
+            }
+            y += ROW_H;
+        }
+        if page.rows.is_empty() {
+            let copy = if page.current_search.is_some() {
+                "No projects match your filters"
+            } else {
+                "No projects found."
+            };
+            self.admin_empty_row(&mut body, copy, ix, iw, y, z_admin(3));
+            y += 84.0;
         }
         y += ADMIN_UI_CARD_INSET;
         nodes.push(rounded(x, top, w, y - top, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z_admin(2)));
