@@ -27361,8 +27361,12 @@ fn the_documents_status_badges_carry_reacts_state_icons() {
     );
     let (nodes, y) = status_icon(&mut d, 1);
     assert!(
-        image_at(&nodes, "icon-warning-circle", (308.0, y + 6.0, 12.0, 12.0)),
-        "the missing row leads with WarningCircle"
+        image_at(
+            &nodes,
+            "icon-warning-circle-muted",
+            (308.0, y + 6.0, 12.0, 12.0)
+        ),
+        "the missing row leads with the muted WarningCircle"
     );
     assert!(
         !nodes.iter().any(|n| n["type"] == "circle"
@@ -27434,6 +27438,75 @@ fn overlay_image_ids_carries_the_codes_glyphs() {
 // ones the pills use) ride the icon lane (#474): its register declares
 // and ships them.
 
+// drive-next styles with Tailwind v4 (@tailwindcss/postcss 4.1.15) and
+// no palette override, so React's emerald / amber / slate / rose are v4's
+// oklch defaults — the sRGB below is what Chrome paints for each.
+/// emerald-500: oklch(69.6% 0.17 162.48).
+const TW4_EMERALD_500: [u8; 4] = [0, 188, 125, 255];
+/// amber-500: oklch(76.9% 0.188 70.08).
+const TW4_AMBER_500: [u8; 4] = [254, 154, 0, 255];
+/// slate-400: oklch(70.4% 0.04 256.788).
+const TW4_SLATE_400: [u8; 4] = [144, 161, 185, 255];
+/// rose-500: oklch(64.5% 0.246 16.439).
+const TW4_ROSE_500: [u8; 4] = [255, 32, 86, 255];
+/// emerald-50 / emerald-200 / emerald-900 (the processed items' badges).
+const TW4_EMERALD_50: [u8; 4] = [236, 253, 245, 255];
+const TW4_EMERALD_200: [u8; 4] = [164, 244, 207, 255];
+const TW4_EMERALD_900: [u8; 4] = [0, 79, 59, 255];
+
+#[test]
+fn the_codes_palette_paints_reacts_tailwind_v4_inks() {
+    let mut d = codes_on_page("model-codes");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let fill_at = |rect: (f64, f64, f64, f64)| -> Value {
+        nodes
+            .iter()
+            .find(|n| {
+                n["type"] == "rounded_rect"
+                    && n["x"].as_f64() == Some(rect.0)
+                    && n["y"].as_f64() == Some(rect.1)
+                    && n["width"].as_f64() == Some(rect.2)
+            })
+            .map(|n| n["color_rgba"].clone())
+            .unwrap_or(Value::Null)
+    };
+    for (year, ink) in [
+        (2024, TW4_EMERALD_500),
+        (2021, TW4_AMBER_500),
+        (2018, TW4_SLATE_400),
+    ] {
+        let badge = codes_year_badge(&mut d, "IBC", year);
+        assert_eq!(
+            fill_at(rect_of(&badge)),
+            json!(ink),
+            "the {year} pill paints React's v4 ink"
+        );
+    }
+    let label = styled_text_nodes(&nodes, "IBC (2024)")
+        .into_iter()
+        .next()
+        .expect("the processed item paints")
+        .clone();
+    assert_eq!(label["color_rgba"], json!(TW4_EMERALD_900));
+    let pill = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"].as_f64() == Some(label["x"].as_f64().unwrap() - 8.0)
+                && n["color_rgba"] == json!(TW4_EMERALD_50)
+        })
+        .expect("the processed item's emerald-50 pill paints");
+    assert_eq!(pill["stroke_rgba"], json!(TW4_EMERALD_200));
+    for ink in [TW4_EMERALD_500, TW4_AMBER_500, TW4_SLATE_400, TW4_ROSE_500] {
+        assert!(
+            nodes.iter().any(|n| n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(644.0)
+                && n["color_rgba"] == json!(ink)),
+            "the progress bar carries a {ink:?} segment"
+        );
+    }
+}
+
 /// The legend items at one row: each dot's x (sorted) with its rgba.
 fn legend_dots(nodes: &[Value], y: f64) -> Vec<(f64, Value)> {
     let mut dots: Vec<(f64, Value)> = nodes
@@ -27481,14 +27554,10 @@ fn the_progress_legend_carries_reacts_state_icons() {
         &nodes,
         680.0,
         &[
-            ("icon-check-emerald", "Processed:", [16, 185, 129, 255]),
-            ("icon-clock-amber", "Unprocessed:", [245, 158, 11, 255]),
-            (
-                "icon-folder-open-slate",
-                "Empty folder:",
-                [148, 163, 184, 255],
-            ),
-            ("icon-warning-circle-rose", "Missing:", [244, 63, 94, 255]),
+            ("icon-check-emerald", "Processed:", TW4_EMERALD_500),
+            ("icon-clock-amber", "Unprocessed:", TW4_AMBER_500),
+            ("icon-folder-open-slate", "Empty folder:", TW4_SLATE_400),
+            ("icon-warning-circle-rose", "Missing:", TW4_ROSE_500),
         ],
     );
 }
@@ -27501,9 +27570,9 @@ fn the_documents_coverage_legend_carries_reacts_state_icons() {
         &nodes,
         380.0,
         &[
-            ("icon-check-emerald", "Processed:", [16, 185, 129, 255]),
-            ("icon-clock-amber", "Unprocessed:", [245, 158, 11, 255]),
-            ("icon-warning-circle-rose", "Missing:", [244, 63, 94, 255]),
+            ("icon-check-emerald", "Processed:", TW4_EMERALD_500),
+            ("icon-clock-amber", "Unprocessed:", TW4_AMBER_500),
+            ("icon-warning-circle-rose", "Missing:", TW4_ROSE_500),
         ],
     );
 }
@@ -27554,7 +27623,7 @@ const CODES_ICON_LANE_PENDING: &[&str] = &[
     "icon-check-emerald",
     "icon-clock-amber",
     "icon-folder-open-slate",
-    "icon-warning-circle",
+    "icon-warning-circle-muted",
     "icon-warning-circle-rose",
     "icon-x-muted",
 ];
