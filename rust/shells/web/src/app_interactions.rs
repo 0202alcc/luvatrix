@@ -52913,7 +52913,22 @@ impl AppInteractions {
                         None,
                     ),
                 };
+                // The CaretDownIcon (h-3) after the label's gap-1.5.
+                let (label_x, size) = match &node {
+                    SceneNode::Text {
+                        x, font_size_px, ..
+                    } => (*x, *font_size_px),
+                    _ => (tx + 12.0, 14.0),
+                };
+                let caret_x = label_x + self.measure_width_at("Integrations/Tools", size) + 6.0;
                 nodes.push(node);
+                self.push_caps_glyph(
+                    nodes,
+                    "icon-caret-down-muted",
+                    (caret_x, ty + th / 2.0 - 6.0),
+                    12.0,
+                    Z_OVERLAY + 6,
+                );
             }
             CapsTriggerMode::Chips => {
                 let chips = self.capabilities_enabled_chips();
@@ -52932,7 +52947,10 @@ impl AppInteractions {
                         stroke_align: StrokeAlign::Inside,
                         z_index: Z_OVERLAY + 6 + index as i64,
                     });
+                    let z = Z_OVERLAY + 6 + index as i64;
                     if chip.starts_with("mcp-") {
+                        // McpPluginIcon size-3: the bordered circle around
+                        // the PlugsIcon at 62.5%.
                         nodes.push(SceneNode::Circle {
                             cx,
                             cy,
@@ -52941,8 +52959,23 @@ impl AppInteractions {
                             stroke_rgba: CAPS_HAIRLINE,
                             stroke_width: 1.0,
                             stroke_align: StrokeAlign::Inside,
-                            z_index: Z_OVERLAY + 6 + index as i64,
+                            z_index: z,
                         });
+                        self.push_caps_glyph(
+                            nodes,
+                            "icon-plugs-muted",
+                            (cx - 3.75, cy - 3.75),
+                            7.5,
+                            z,
+                        );
+                    } else {
+                        // The Globe / Gavel at h-3.5.
+                        let icon = if chip == "webSearch" {
+                            "icon-globe"
+                        } else {
+                            "icon-gavel"
+                        };
+                        self.push_caps_glyph(nodes, icon, (cx - 7.0, cy - 7.0), 14.0, z);
                     }
                     cx += 12.0;
                 }
@@ -52972,8 +53005,45 @@ impl AppInteractions {
                     }
                     nodes.push(count);
                 }
+                // The CaretDownIcon (h-3) after the chips' -space-x-2 run
+                // and gap-1.5.
+                let chips_width = 20.0 + 12.0 * (visible + usize::from(hidden > 0) - 1) as f64;
+                self.push_caps_glyph(
+                    nodes,
+                    "icon-caret-down-muted",
+                    (tx + 6.0 + chips_width + 6.0, cy - 6.0),
+                    12.0,
+                    Z_OVERLAY + 6,
+                );
             }
             CapsTriggerMode::Compiled | CapsTriggerMode::Hidden => {}
+        }
+    }
+
+    fn overlay_glyph_declared(&self, id: &str) -> bool {
+        OVERLAY_IMAGE_IDS.contains(&id) || self.extra_overlay_ids.iter().any(|extra| extra == id)
+    }
+
+    /// A glyph site: the declared glyph at React's box; an id the register
+    /// does not declare keeps the documented interim (the boot registers
+    /// declared ids only).
+    fn push_caps_glyph(
+        &self,
+        nodes: &mut Vec<SceneNode>,
+        id: &str,
+        origin: (f64, f64),
+        size: f64,
+        z: i64,
+    ) {
+        if self.overlay_glyph_declared(id) {
+            nodes.push(SceneNode::Image {
+                image_id: id.to_string(),
+                x: origin.0,
+                y: origin.1,
+                width: size,
+                height: size,
+                z_index: z,
+            });
         }
     }
 
@@ -53137,11 +53207,31 @@ impl AppInteractions {
                         *font_weight = 500;
                     }
                     nodes.push(text);
+                    if *label == "Tools" {
+                        // The InfoIcon (size-3.5) at the heading's px-2 end,
+                        // its box on the pb-0.5 baseline.
+                        self.push_caps_glyph(
+                            nodes,
+                            "icon-info-muted",
+                            (rx + rw - 8.0 - 14.0, ry + 14.0),
+                            14.0,
+                            z + 3,
+                        );
+                    }
                 }
-                CapsItemKind::Tool { label, checked, .. } => {
-                    // The Globe (Web Search) and the foreground MagnifyingGlass
-                    // (Codes Search) are the icon lane's: the label keeps its
-                    // slot after React's size-4 icon + gap-2.
+                CapsItemKind::Tool {
+                    key,
+                    label,
+                    checked,
+                } => {
+                    // React's size-4 row icon at the px-2 inset (the Globe;
+                    // the foreground MagnifyingGlass), the label after gap-2.
+                    let icon = if *key == "webSearch" {
+                        "icon-globe"
+                    } else {
+                        "icon-magnifying-glass-ink"
+                    };
+                    self.push_caps_glyph(nodes, icon, (rx + 8.0, ry + 10.0), 16.0, z + 3);
                     nodes.push(left_text(
                         label,
                         rx + 32.0,
@@ -53160,8 +53250,8 @@ impl AppInteractions {
                     activating,
                 } => {
                     // McpPluginIcon inline without a brand logo: the
-                    // bordered size-4 circle (the PlugsIcon glyph and the
-                    // logos are the icon lane's).
+                    // bordered size-4 circle around the PlugsIcon at 62.5%
+                    // (the brand logos await the licensing call).
                     nodes.push(SceneNode::Circle {
                         cx: rx + 16.0,
                         cy: ry + 18.0,
@@ -53172,6 +53262,13 @@ impl AppInteractions {
                         stroke_align: StrokeAlign::Inside,
                         z_index: z + 3,
                     });
+                    self.push_caps_glyph(
+                        nodes,
+                        "icon-plugs-muted",
+                        (rx + 11.0, ry + 13.0),
+                        10.0,
+                        z + 4,
+                    );
                     let needs_auth = server.auth != "ready";
                     nodes.push(left_text(
                         &server.name,
@@ -53260,6 +53357,14 @@ impl AppInteractions {
                         0.0,
                         z + 2,
                     ));
+                    // The WarningIcon: items-center in the load alert (px-2);
+                    // mt-0.5 at the banner's px-3 py-2.
+                    let warning = if banner {
+                        (rx + 12.0, ry + 10.0)
+                    } else {
+                        (rx + 8.0, ry + 14.0)
+                    };
+                    self.push_caps_glyph(nodes, "icon-warning-destructive", warning, 16.0, z + 3);
                     if banner {
                         let text_w = self.caps_refresh_text_width();
                         nodes.push(text_node(
@@ -53318,8 +53423,7 @@ impl AppInteractions {
                 color_rgba: CAPS_HAIRLINE,
                 z_index: z + 2,
             });
-            // The foreground PlusIcon is the icon lane's (the register's
-            // icon-plus is white): the label keeps React's slot.
+            self.push_caps_glyph(nodes, "icon-plus-ink", (fx + 8.0, fy + 10.0), 16.0, z + 3);
             nodes.push(left_text(
                 "Add MCP",
                 fx + 32.0,

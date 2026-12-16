@@ -28431,6 +28431,20 @@ fn the_picker_glyph_sites_follow_reacts_geometry_once_declared() {
         ex + 4.0 + 12.0,
         banner_y + 10.0,
     );
+
+    // Tools only: the caret follows React's "Integrations/Tools" label.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.declare_overlay_image_ids_native(&PICKER_GLYPH_IDS);
+    assert!(d.set_available_capabilities(picker_capabilities(true, false, true)));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let label = text_node_of(&nodes, "Integrations/Tools");
+    let caret = icon_node_of(&nodes, "icon-caret-down-muted");
+    // The test font measures the label (its own advances); the caret
+    // rides after it.
+    assert!(num(caret, "x") > num(label, "x"), "after the label");
+    assert_eq!(num(caret, "y"), 536.0 + 10.0);
+    assert_eq!(num(caret, "width"), 12.0);
 }
 #[test]
 fn undeclared_picker_glyphs_keep_the_interim() {
