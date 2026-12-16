@@ -10107,6 +10107,7 @@ impl AppInteractions {
             }
         }
         kept.extend(self.overlay_nodes());
+        self.occlude_under_upload_overlays(&mut kept);
         document.frame.nodes = kept;
         serde_json::to_string(&document).map_err(|err| format!("compose serialization: {err}"))
     }
@@ -51584,8 +51585,10 @@ const FOLDER_LIST_MAX_H: f64 = 208.0;
 const FOLDER_ZONE_H: f64 = 150.0;
 const FOLDER_ZONE_DRAG_H: f64 = 128.0;
 const FOLDER_BUTTON_H: f64 = 32.0;
+/// Chrome's border-2 dashed period (6px dashes, ~4px gaps, spread evenly
+/// along each run).
 const FOLDER_ZONE_DASH: f64 = 6.0;
-const FOLDER_ZONE_GAP: f64 = 6.0;
+const FOLDER_ZONE_GAP: f64 = 4.0;
 const FOLDER_DIALOG_TITLE: &str = "Upload Folders";
 const FOLDER_DIALOG_DESCRIPTION: &str = "To upload multiple folders at once, drag them in from your file manager. To upload a single folder, click the zone below.";
 const FOLDER_ZONE_TITLE: &str = "Drag one or more folders here";
@@ -51596,8 +51599,9 @@ const COLOR_DIALOG_SCRIM: Rgba = Rgba(0, 0, 0, 128);
 /// shadow-md / shadow-lg's 10% black.
 const COLOR_UPLOAD_SHADOW: Rgba = Rgba(0, 0, 0, 26);
 /// The zone's dashed border at rest (border-muted-foreground/30: the muted
-/// ink's 60% alpha at 30%).
-const COLOR_FOLDER_ZONE_BORDER: Rgba = Rgba(46, 52, 48, 46);
+/// ink's 60% alpha at 30%), composited over the dialog's bg-background —
+/// the renderer draws no translucent 2px stroke.
+const COLOR_FOLDER_ZONE_BORDER: Rgba = Rgba(213, 214, 212, 255);
 /// bg-primary/5 composited over the dialog's bg-background (the dashes'
 /// gaps paint opaque in it).
 const COLOR_FOLDER_ZONE_DRAG_FILL: Rgba = Rgba(243, 245, 243, 255);
@@ -51615,29 +51619,44 @@ fn upload_rect_json(rect: UploadRect) -> Value {
     json!({"x": rect.0, "y": rect.1, "width": rect.2, "height": rect.3})
 }
 
-/// A text node with React's explicit line height and weight.
+/// A text node laid out in React's line box: `(x, y)` is the box's
+/// top-left, `width` the box (a longer line truncates), `lines` the wrapped
+/// line count the box holds at `line_height`.
 #[allow(clippy::too_many_arguments)]
 fn upload_text(
     content: &str,
-    x: f64,
-    y: f64,
+    (x, y, width): (f64, f64, f64),
     size: f64,
     line_height: f64,
+    lines: f64,
     color: Rgba,
     z: i64,
     weight: i64,
+    align: AlignHorizontal,
 ) -> SceneNode {
-    let mut node = text_node(content, x, y, size, color, z, None);
-    if let SceneNode::Text {
-        line_height_px,
-        font_weight,
-        ..
-    } = &mut node
-    {
-        *line_height_px = Some(line_height);
-        *font_weight = weight;
+    SceneNode::Text {
+        text: content.to_string(),
+        x,
+        y,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: size,
+        color_rgba: color,
+        z_index: z,
+        max_width_px: (lines > 1.0).then_some(width),
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: Some(line_height),
+        letter_spacing_px: 0.0,
+        font_weight: weight,
+        align_horizontal: align,
+        align_vertical: AlignVertical::Center,
+        box_width_px: Some(width),
+        box_height_px: Some(line_height * lines.max(1.0)),
     }
-    node
+}
+
+fn rects_intersect(a: UploadRect, b: UploadRect) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 
 fn with_weight(mut node: SceneNode, weight: i64) -> SceneNode {
@@ -51662,6 +51681,7 @@ struct FolderUploadLayout {
     content_w: f64,
     title_y: f64,
     description_y: f64,
+    description_lines: f64,
     list: Option<UploadRect>,
     rows: Vec<FolderRowLayout>,
     zone: UploadRect,
@@ -52178,6 +52198,7 @@ impl AppInteractions {
             content_w,
             title_y,
             description_y,
+            description_lines,
             list,
             rows,
             zone,
@@ -52386,6 +52407,69 @@ impl AppInteractions {
         }
     }
 
+    /// The renderer draws every text node after the shapes, so the open
+    /// dropdown and dialog cards drop the lower text they cover, and the
+    /// dialog's bg-black/50 overlay halves the lower text beneath it the
+    /// way it halves the shapes (the clear-before-paint rule).
+    fn occlude_under_upload_overlays(&mut self, nodes: &mut Vec<SceneNode>) {
+        let menu = self.upload_menu_box();
+        let dialog = self.folder_upload_layout().map(|layout| layout.dialog);
+        if menu.is_none() && dialog.is_none() {
+            return;
+        }
+        let mut covered = vec![false; nodes.len()];
+        for (index, node) in nodes.iter().enumerate() {
+            let SceneNode::Text { z_index, .. } = node else {
+                continue;
+            };
+            let under_menu = menu.filter(|_| *z_index < Z_UPLOAD_MENU);
+            let under_dialog = dialog.filter(|_| *z_index < Z_FOLDER_DIALOG);
+            if under_menu.is_none() && under_dialog.is_none() {
+                continue;
+            }
+            let ink = self.text_ink_rect(node);
+            covered[index] = under_menu.is_some_and(|card| rects_intersect(ink, card))
+                || under_dialog.is_some_and(|card| rects_intersect(ink, card));
+        }
+        let mut index = 0;
+        nodes.retain(|_| {
+            let keep = !covered[index];
+            index += 1;
+            keep
+        });
+        if dialog.is_some() {
+            for node in nodes.iter_mut() {
+                if let SceneNode::Text {
+                    z_index,
+                    color_rgba,
+                    ..
+                } = node
+                {
+                    if *z_index < Z_FOLDER_DIALOG {
+                        *color_rgba = Rgba(
+                            color_rgba.0 / 2,
+                            color_rgba.1 / 2,
+                            color_rgba.2 / 2,
+                            color_rgba.3,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A text node's painted extent (its laid-out ink), else its anchor.
+    fn text_ink_rect(&mut self, node: &SceneNode) -> UploadRect {
+        if self.have_font {
+            if let Ok(Some(layout)) = layout_scene_node(node, (1.0, 1.0), &mut self.fonts) {
+                if let Some((x0, y0, x1, y1)) = layout.ink_box() {
+                    return (x0, y0, x1 - x0, y1 - y0);
+                }
+            }
+        }
+        node_bbox(node).unwrap_or((0.0, 0.0, 0.0, 0.0))
+    }
+
     fn upload_overlay_nodes(&mut self) -> Vec<SceneNode> {
         self.prune_upload_overlays();
         let mut nodes = Vec::new();
@@ -52429,16 +52513,21 @@ impl AppInteractions {
             1.0,
             z + 1,
         ));
-        for (label, (ox, oy, _, _)) in self.upload_menu_option_rects() {
+        for (label, (ox, oy, ow, _)) in self.upload_menu_option_rects() {
             nodes.push(upload_text(
                 &label,
-                ox + UPLOAD_MENU_LABEL_INSET,
-                oy + 5.0,
+                (
+                    ox + UPLOAD_MENU_LABEL_INSET,
+                    oy + 5.0,
+                    ow - UPLOAD_MENU_LABEL_INSET,
+                ),
                 14.0,
                 20.0,
+                1.0,
                 COLOR_TEXT,
                 z + 2,
                 400,
+                AlignHorizontal::Left,
             ));
         }
     }
@@ -52491,28 +52580,26 @@ impl AppInteractions {
         nodes.push(icon_node("icon-x", layout.close, z + 3));
         nodes.push(upload_text(
             FOLDER_DIALOG_TITLE,
-            layout.content_x,
-            layout.title_y,
+            (layout.content_x, layout.title_y, layout.content_w),
             18.0,
             18.0,
+            1.0,
             COLOR_TEXT,
             z + 3,
             600,
+            AlignHorizontal::Left,
         ));
-        let mut description = upload_text(
+        nodes.push(upload_text(
             FOLDER_DIALOG_DESCRIPTION,
-            layout.content_x,
-            layout.description_y,
+            (layout.content_x, layout.description_y, layout.content_w),
             14.0,
             20.0,
+            layout.description_lines,
             COLOR_MUTED_TEXT,
             z + 3,
             400,
-        );
-        if let SceneNode::Text { max_width_px, .. } = &mut description {
-            *max_width_px = Some(layout.content_w);
-        }
-        nodes.push(description);
+            AlignHorizontal::Left,
+        ));
 
         if let Some((lx, ly, lw, lh)) = layout.list {
             nodes.push(rounded(
@@ -52549,26 +52636,30 @@ impl AppInteractions {
                 let label_w = self.measure_width_at(&items_label, 14.0);
                 let (bx, by, bw, bh) = row.remove;
                 let label_x = bx - 12.0 - label_w;
+                // The label's box ends at the X button's gap-3; the slack
+                // keeps the right-aligned advance from truncating.
                 nodes.push(upload_text(
                     &items_label,
-                    label_x,
-                    ry + 12.0,
+                    (bx - 12.0 - (label_w + 24.0), ry + 12.0, label_w + 24.0),
                     14.0,
                     20.0,
+                    1.0,
                     COLOR_MUTED_TEXT,
                     z + 4,
                     400,
+                    AlignHorizontal::Right,
                 ));
                 let name_x = rx + 40.0;
-                nodes.push(left_text(
+                nodes.push(upload_text(
                     &group.name,
-                    name_x,
-                    ry + 12.0,
-                    (label_x - 12.0 - name_x).max(8.0),
-                    20.0,
+                    (name_x, ry + 12.0, (label_x - 12.0 - name_x).max(8.0)),
                     14.0,
+                    20.0,
+                    1.0,
                     COLOR_TEXT,
                     z + 4,
+                    400,
+                    AlignHorizontal::Left,
                 ));
                 nodes.push(SceneNode::Image {
                     image_id: "icon-x".to_string(),
