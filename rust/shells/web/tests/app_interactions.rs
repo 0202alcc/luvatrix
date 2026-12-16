@@ -26417,6 +26417,159 @@ fn the_model_codes_page_paints_reacts_sections() {
     );
 }
 
+// ── The home-pill destinations menu: one row per destination ────────────────
+// The menu is the shell's destinations entry (desktop and mobile). Every
+// destination appears exactly once, in the order the area slices
+// documented as they landed: React's own sidebar order (Home, Projects,
+// Notifications, Workflows, Tags), then the URL-only areas the shell
+// surfaces here (Codes, Developer, Admin, Parse).
+
+const HOME_PILL_DESTINATIONS: &[&str] = &[
+    "Home",
+    "Projects",
+    "Notifications",
+    "Workflows",
+    "Tags",
+    "Codes",
+    "Developer",
+    "Admin",
+    "Parse",
+];
+
+#[test]
+fn the_home_pill_menu_lists_each_destination_once_in_order() {
+    for frame in ["desktop", "mobile"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        tap(&mut ix, "home-pill");
+        let labels: Vec<String> = state(&mut ix)["menuOptions"]
+            .as_array()
+            .expect("the open menu publishes its rows")
+            .iter()
+            .map(|o| o["label"].as_str().unwrap_or("").to_string())
+            .collect();
+        for label in HOME_PILL_DESTINATIONS {
+            assert_eq!(
+                labels.iter().filter(|l| l == label).count(),
+                1,
+                "{frame}: the {label} destination appears exactly once: {labels:?}"
+            );
+        }
+        assert_eq!(
+            labels, HOME_PILL_DESTINATIONS,
+            "{frame}: the menu lists the destinations in the documented order"
+        );
+    }
+}
+
+// ── Codes parity: the proof driver ───────────────────────────────────────────
+
+/// The explorer's queried proof state: direct + inherited model-code hits
+/// and two legislative-document hits carrying React's document urls.
+fn codes_explorer_proof_data() -> String {
+    codes_explorer_page_data().replace(
+        "\"searchResult\": null,",
+        r#""searchResult": {
+            "fileVersionIds": ["fv-1", "fv-2"],
+            "relevantModelCodes": [
+                {"pubPrefix": "icc_ibc", "codeVersionYear": 2018, "state": "included",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"}},
+                {"pubPrefix": "icc_ifc", "codeVersionYear": 2021, "state": "missing",
+                 "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"}}
+            ],
+            "relevantLegislation": [
+                {"name": "Chicago 2019 ordinance", "state": "unprocessed",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"},
+                 "document": {"hash": "abc123def456789a", "type": "NEW_ADOPTION",
+                              "url": "https://example.org/ordinance.pdf"}},
+                {"name": "Illinois errata", "state": "included",
+                 "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"},
+                 "document": {"hash": "ffffffffffffffff", "type": "ERRATA",
+                              "url": "https://example.org/errata.pdf"}}
+            ]
+        },"#,
+    )
+}
+
+/// The model-codes link states: IBC's years cover React's four badge
+/// states (processed, unprocessed, empty folder, missing); IFC's folder
+/// status carries no fileId.
+fn codes_model_codes_link_data() -> String {
+    r#"{
+        "codes": [
+            {"shortTitle": "IBC", "publisher": "icc", "longTitle": "International Building Code",
+             "family": "Building Code", "pubPrefix": "icc_ibc", "years": [2024, 2021, 2018, 2015]},
+            {"shortTitle": "IFC", "publisher": "icc", "longTitle": null,
+             "family": "Fire Code", "pubPrefix": "icc_ifc", "years": [2021]}
+        ],
+        "codeAdoptions": [
+            {"codeVersionCodeShortTitle": "IBC", "codeVersionYear": 2018,
+             "jurisdictionSlug": "chicago", "jurisdictionCodeYear": 2019,
+             "adoptionYear": 2019, "effectiveStartDate": "2019-06-12T00:00:00.000Z",
+             "effectiveEndDate": null, "adoptionState": "ADOPTED_WITHOUT_AMENDMENTS"}
+        ],
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"}
+        ],
+        "availableYears": {
+            "icc_ibc": {"2024": {"processed": true, "hasPdfs": true, "fileId": "f-24"},
+                        "2021": {"processed": false, "hasPdfs": true, "fileId": "f-21"},
+                        "2018": {"processed": false, "hasPdfs": false, "fileId": "f-18"}},
+            "icc_ifc": {"2021": {"processed": true, "hasPdfs": true}}
+        }
+    }"#
+    .to_string()
+}
+
+fn adopt_codes_link_data(d: &mut AppInteractions) {
+    d.apply_codes_explorer_page_data_native(&codes_explorer_proof_data())
+        .expect("the explorer scan adopts");
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("the documents scan adopts");
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_link_data())
+        .expect("the model-codes scan adopts");
+}
+
+/// The codes area's proof driver (the misc/admin lanes' recipe, env-gated
+/// so CI stays a no-op): the three link-bearing pages compose into scene
+/// JSON under CODES_PROOF_DIR — the side-by-sides' render half. A real
+/// text face for the layout's measurements rides CODES_PROOF_FONT (a path
+/// outside the repo; font bytes are never committed), else the repo's
+/// test font measures.
+#[test]
+fn dump_codes_proof_scenes() {
+    let Ok(dir) = std::env::var("CODES_PROOF_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+    for page in ["explorer", "documents", "model-codes"] {
+        let mut d = desktop();
+        match std::env::var("CODES_PROOF_FONT") {
+            Ok(path) => {
+                let bytes = std::fs::read(path).expect("the proof font reads");
+                d.set_font_bytes("Switzer-Regular.ttf".to_string(), bytes)
+                    .expect("the proof font registers");
+            }
+            Err(_) => register_test_font(&mut d),
+        }
+        adopt_codes_link_data(&mut d);
+        tap_menu_option(&mut d, "home-pill", "Codes");
+        if page != "explorer" {
+            tap_codes_tab(&mut d, page);
+        }
+        let document = d
+            .compose(mapped_desktop_base())
+            .expect("the page's state composes");
+        std::fs::write(dir.join(format!("codes-{page}.json")), document)
+            .expect("the composed scene writes");
+    }
+}
+
 // ── Admin parity (LPM-15): the admin surface — the destinations entry, the
 // React-derived chrome (SurfaceSidebarHeader + the four nav groups), and the
 // Overview page's cards (banner, setup, usage limits, active users). Every
