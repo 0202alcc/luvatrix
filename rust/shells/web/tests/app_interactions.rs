@@ -27794,3 +27794,106 @@ fn the_share_files_back_is_reacts_caret_button() {
     d.tap(num(&back, "x") + 14.0, num(&back, "y") + 14.0);
     assert_eq!(state(&mut d)["shareDialog"]["view"], "main");
 }
+
+// The parse playground's file header (the documented "interim labeled
+// control"): React's ParsePageClient leads the file name with a muted
+// FileIcon (h-4 w-4, the name gap-2 after it) and clears through a ghost
+// h-7 w-7 button carrying the muted TrashIcon (16px computed).
+
+#[test]
+fn the_parse_header_paints_reacts_file_and_trash_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Remove document"),
+        "the labeled stand-in leaves"
+    );
+    let file = icon_node_of(&nodes, "icon-file-muted");
+    let name = text_node_of(&nodes, "Quarterly Report.pdf");
+    assert_eq!(num(name, "x"), num(file, "x") + 24.0, "the name follows gap-2");
+    let trash = icon_node_of(&nodes, "icon-trash-muted");
+    assert_eq!(num(trash, "width"), 16.0);
+    assert_eq!(
+        num(trash, "y"),
+        num(file, "y"),
+        "both glyphs ride the header row's line"
+    );
+    assert!(num(trash, "x") > num(name, "x"), "the clear button trails");
+    assert_icons_declared(&d, &nodes);
+}
+
+// The onboarding hub (the documented circle/bar interims): React's
+// checklist rows lead with CheckCircleIcon weight="fill" text-success
+// (complete) or the muted CircleIcon (h-5 w-5), and trail the muted
+// CaretRightIcon (h-4 w-4) on incomplete rows; LearnBasics' team cards
+// carry PlugsIcon / LightningIcon (h-4 w-4 text-primary) centered in their
+// h-8 w-8 primary/10 tiles.
+
+#[test]
+fn the_onboarding_rows_paint_reacts_status_and_caret_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(&["learn-basics", "explore-files"], Some("assistant-vs-workflow")),
+    );
+    open_hub(&mut d);
+    let rows = onboarding(&mut d)["rows"].as_array().unwrap().clone();
+    assert!(!rows.is_empty(), "the hub paints its rows");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let mut complete = 0;
+    for row in &rows {
+        let (x, y, w, h) = (num(row, "x"), num(row, "y"), num(row, "w"), num(row, "h"));
+        let status = if row["complete"] == Value::Bool(true) {
+            complete += 1;
+            "icon-check-circle-fill-success"
+        } else {
+            "icon-circle-muted"
+        };
+        let glyph = icon_nodes(&nodes, status)
+            .into_iter()
+            .find(|n| num(n, "y") == y + (h - 20.0) / 2.0)
+            .unwrap_or_else(|| panic!("{status} leads the row at y {y}"));
+        assert_eq!(num(glyph, "x"), x + 16.0);
+        assert_eq!(num(glyph, "width"), 20.0, "React's h-5 w-5");
+        let caret = icon_nodes(&nodes, "icon-caret-right-muted")
+            .into_iter()
+            .find(|n| num(n, "y") == y + (h - 16.0) / 2.0);
+        if row["complete"] == Value::Bool(true) {
+            assert!(caret.is_none(), "complete rows carry no caret");
+        } else {
+            let caret = caret.expect("incomplete rows trail the caret");
+            assert_eq!(num(caret, "x"), x + w - 32.0);
+        }
+    }
+    assert_eq!(
+        icon_nodes(&nodes, "icon-check-circle-fill-success").len(),
+        complete
+    );
+    assert_icons_declared(&d, &nodes);
+}
+
+#[test]
+fn the_learn_basics_team_cards_paint_reacts_tile_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for glyph in ["icon-plugs-primary", "icon-lightning-primary"] {
+        let found = icon_nodes(&nodes, glyph);
+        assert_eq!(found.len(), 1, "{glyph} paints once");
+        let icon = found[0];
+        let tile = nodes.iter().find(|n| {
+            n["type"] == "rounded_rect"
+                && num(n, "x") == num(icon, "x") - 8.0
+                && num(n, "y") == num(icon, "y") - 8.0
+                && num(n, "width") == 32.0
+        });
+        assert!(tile.is_some(), "{glyph} centers in its h-8 w-8 tile");
+    }
+    assert_icons_declared(&d, &nodes);
+}
