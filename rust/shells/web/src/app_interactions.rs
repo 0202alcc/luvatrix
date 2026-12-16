@@ -3251,6 +3251,11 @@ impl AppInteractions {
         modifiers: Option<TapModifiers>,
     ) -> TapOutcome {
         let outcome = self.tap_dispatch_inner(x, y, is_double, modifiers);
+        // React leaves /projects whenever another destination takes the
+        // frame (the screen chain ranks it above the projects surface).
+        if self.projects_screen && !matches!(self.screen_key(), "projects" | "project-detail") {
+            self.leave_projects_screen();
+        }
         // React's ProjectsFilterDrawer unmounts with the /projects page:
         // whichever tap navigated away, the drawer closes with it.
         if self.projects_filter_menu.is_some() && self.screen_key() != "projects" {
@@ -11208,6 +11213,23 @@ impl AppInteractions {
         self.projects_filter_menu = None;
         self.projects_type_menu_open = false;
         self.projects_date_capture = None;
+    }
+
+    /// Leave the projects surface the way the Home destination does
+    /// (React unmounts the /projects page): the screen, the detail, the
+    /// create capture, the list's search and filters, the drawer, and the
+    /// row menu.
+    fn leave_projects_screen(&mut self) {
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.project_create_files = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.projects_filter_type = None;
+        self.projects_filter_created_on = None;
+        self.close_projects_filters();
+        self.project_row_menu = None;
     }
 
     /// The compiled region's painted slot under `y` for the surfaces that
