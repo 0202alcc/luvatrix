@@ -11171,13 +11171,22 @@ impl AppInteractions {
         Some((donors.first_title_y, donors.pitch))
     }
 
-    /// The projects region's painted slot under `y` (the list's rows and
-    /// its trailing affordance, or the detail's sessions), on the same
-    /// painted grid the session rows answer. Negative above the first
-    /// painted row (the woven label band); None before any compose.
-    fn projects_painted_slot(&self, y: f64) -> Option<i64> {
+    /// The compiled region's painted slot under `y` for the surfaces that
+    /// own it (the projects list and detail, the drive list, its search
+    /// hits, file page, share panel, and move picker), on the same painted
+    /// grid the session rows answer. Negative above the first painted row
+    /// (the woven label band); None before any compose.
+    fn region_painted_slot(&self, y: f64) -> Option<i64> {
         let (origin, pitch) = self.painted_rows_grid()?;
         Some(((y - origin) / pitch).floor() as i64)
+    }
+
+    /// Whether a painted slot lies past the compiled capacity (nothing
+    /// paints there). Always false before any compose.
+    fn beyond_painted_capacity(&self, slot: i64) -> bool {
+        self.session_donors
+            .as_ref()
+            .is_some_and(|donors| slot >= donors.capacity as i64)
     }
 
     /// The painted project row's id under a point — the list owns the
@@ -11202,7 +11211,7 @@ impl AppInteractions {
         if !self.control_active(index) || !self.contains(control, x, y) {
             return None;
         }
-        let slot = usize::try_from(self.projects_painted_slot(y)?).ok()?;
+        let slot = usize::try_from(self.region_painted_slot(y)?).ok()?;
         if slot >= capacity {
             return None;
         }
@@ -16413,6 +16422,21 @@ impl AppInteractions {
                         // Drive slice 4: the search results' taps navigate to
                         // the hits while the capture is open (React's
                         // suggestion selection).
+                        // Every drive surface paints its rows one label band
+                        // below the rows control's grid; their taps follow
+                        // the paint.
+                        let drive_owns_region = self.drive_screen
+                            || self.drive_search.is_some()
+                            || self.share_panel.is_some()
+                            || self.move_picker.is_some();
+                        let row = if drive_owns_region {
+                            self.region_painted_slot(y).unwrap_or(row)
+                        } else {
+                            row
+                        };
+                        if drive_owns_region && (row < 0 || self.beyond_painted_capacity(row)) {
+                            return;
+                        }
                         if self.drive_search.is_some() {
                             let hit = self
                                 .drive_search
@@ -16534,11 +16558,11 @@ impl AppInteractions {
                         // The projects rows paint one label band below the
                         // rows control's grid; their taps follow the paint.
                         let row = if self.projects_screen {
-                            self.projects_painted_slot(y).unwrap_or(row)
+                            self.region_painted_slot(y).unwrap_or(row)
                         } else {
                             row
                         };
-                        if self.projects_screen && row < 0 {
+                        if self.projects_screen && (row < 0 || self.beyond_painted_capacity(row)) {
                             return;
                         }
                         if self.projects_screen && self.project_detail.is_some() {
@@ -17693,6 +17717,16 @@ impl AppInteractions {
             Kind::Rows(pitch) => pitch,
             _ => return None,
         };
+        // The list paints the trail's crumbs first, then the files, on the
+        // painted grid once compose captured the donors; a crumb is not a
+        // file row.
+        if let Some(slot) = self.region_painted_slot(y) {
+            if slot < 0 || self.beyond_painted_capacity(slot) {
+                return None;
+            }
+            let file = (slot as usize).checked_sub(self.drive_crumb_rows().len())?;
+            return (file < self.drive_rows.len()).then_some(file);
+        }
         let index = ((y - control.y) / pitch).floor() as usize;
         if index < self.drive_rows.len() {
             Some(index)
