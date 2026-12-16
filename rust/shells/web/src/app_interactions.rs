@@ -6212,12 +6212,14 @@ impl AppInteractions {
     }
 
     /// React's start-page sticky overlay (applyStickyComposerPreferences
-    /// onto defaultSessionSettings): `{capabilities, mcpServers}` as the
-    /// glue read them from React's storage keys. The pending settings
-    /// reset to the defaults (capabilities null, no MCPs); each stored
-    /// capability the org offers overlays; the MCP list replaces the
-    /// default when MCP tools are available. A malformed preference
-    /// adopts nothing. Returns whether the pending settings changed.
+    /// onto the pending settings): `{capabilities, mcpServers}` as the
+    /// glue read them from React's storage keys. Each stored capability
+    /// the org offers overlays the pending capabilities; the MCP list
+    /// replaces the pending one when MCP tools are available; an empty
+    /// preference changes nothing (hasStickyComposerPreferences). The
+    /// defaults come from the new-session reset, not from here. A
+    /// malformed preference adopts nothing. Returns whether the pending
+    /// settings changed.
     pub fn restore_sticky_composer(&mut self, prefs_json: String) -> bool {
         let Ok(Value::Object(prefs)) = serde_json::from_str::<Value>(&prefs_json) else {
             return false;
@@ -6248,23 +6250,21 @@ impl AppInteractions {
             self.composer_capabilities.clone(),
             self.composer_mcp_servers.clone(),
         );
-        let mut next_capabilities: Option<Map<String, Value>> = None;
         if let Some(stored) = capabilities {
             for (key, value) in stored {
                 if !available.offers(&key) {
                     continue;
                 }
-                next_capabilities
+                self.composer_capabilities
                     .get_or_insert_with(Map::new)
                     .insert(key, value);
             }
         }
-        let next_mcp = match mcp_servers {
-            Some(slugs) if available.mcp_tools => slugs,
-            _ => Vec::new(),
-        };
-        self.composer_capabilities = next_capabilities;
-        self.composer_mcp_servers = next_mcp;
+        if let Some(slugs) = mcp_servers {
+            if available.mcp_tools {
+                self.composer_mcp_servers = slugs;
+            }
+        }
         before
             != (
                 self.composer_capabilities.clone(),

@@ -27926,9 +27926,7 @@ fn the_sticky_overlay_lands_on_the_pending_settings() {
         state(&mut d)["composerSettings"]["capabilities"],
         json!({"codeSearch": true, "webSearch": true})
     );
-    assert!(!d.restore_sticky_composer(
-        r#"{"capabilities": null, "mcpServers": null}"#.to_string()
-    ));
+    assert!(!d.restore_sticky_composer(r#"{"capabilities": null, "mcpServers": null}"#.to_string()));
     assert_eq!(
         state(&mut d)["composerSettings"]["capabilities"],
         json!({"codeSearch": true, "webSearch": true})
