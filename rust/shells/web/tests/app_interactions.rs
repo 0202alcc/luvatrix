@@ -27580,3 +27580,207 @@ fn leaving_the_projects_list_drops_the_project_row_menu() {
     menu_tap(&mut d, "home-pill", "Home");
     assert_eq!(state(&mut d)["projectRowMenu"], Value::Null);
 }
+
+// ── Lane PG-02: the drive rows answer the paint ─────────────────────────────
+// The drive region — the list's crumbs and files, the search hits, the file
+// page, the share panel, the move picker — paints through the same compiled
+// row donors as the sessions rows (first title y 372, pitch 29 on the mapped
+// desktop frame), one label band BELOW the rows control's static grid
+// (y 333). Once compose has captured the donors, a tap or a long-press
+// targets the row that PAINTED under the pointer.
+
+fn painted_region_point(index: usize) -> (f64, f64) {
+    painted_projects_point(index)
+}
+fn drive_composed(page: &str) -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the directory page adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    d
+}
+/// A nested folder's page: the trail paints "Drive" and "My Uploads" as the
+/// region's first two rows, the folder's files below them.
+fn drive_folder_page() -> String {
+    r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [
+            {"id": "s-a", "name": "Site A.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 100,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/Sites/Site A.pdf", "parentId": "f-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "s-b", "name": "Site B.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 200,
+             "contentUpdatedAt": "2026-12-12T09:30:00.000Z",
+             "path": "/Sites/Site B.pdf", "parentId": "f-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null,
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ],
+        "driveSync": null
+    }"#
+    .to_string()
+}
+fn drive_menu_select(d: &mut AppInteractions, label: &str) {
+    let options = state(d)["driveRowMenu"]["options"]
+        .as_array()
+        .expect("the drive row menu is open")
+        .clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option"))
+        .clone();
+    d.drive_row_menu(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    );
+}
+#[test]
+fn a_painted_drive_row_answers_the_tap_that_lands_on_it() {
+    let mut d = drive_composed(&drive_page());
+    let (x, y) = painted_region_point(1);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:1");
+    assert_eq!(
+        state(&mut d)["driveSelectedIds"],
+        serde_json::json!(["f-2"]),
+        "the second painted row (Spec.pdf) selects, not the one below it"
+    );
+    let (x, y) = painted_region_point(0);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["driveSelectedIds"], serde_json::json!(["f-1"]));
+}
+#[test]
+fn the_drive_label_band_selects_no_row() {
+    let mut d = drive_composed(&drive_page());
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(120.0, 352.0);
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"], serde_json::json!([]));
+    assert_eq!(s["lastAction"], before, "the label band dispatches nothing");
+}
+#[test]
+fn the_drive_crumbs_and_the_files_below_them_answer_where_they_paint() {
+    let mut d = drive_composed(&drive_folder_page());
+    assert_eq!(state(&mut d)["driveAncestors"].as_array().unwrap().len(), 2);
+    // Two crumbs ("Drive", "My Uploads") paint on bands 0..1; the first
+    // file paints on band 2.
+    let (x, y) = painted_region_point(2);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:2");
+    assert_eq!(state(&mut d)["driveSelectedIds"], serde_json::json!(["s-a"]));
+
+    let mut d = drive_composed(&drive_folder_page());
+    let (x, y) = painted_region_point(0);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["selection"]["drive-crumb"],
+        0,
+        "the first painted crumb (Drive) navigates"
+    );
+}
+#[test]
+fn the_drive_row_menu_opens_on_the_row_that_painted_there() {
+    let mut d = drive_composed(&drive_page());
+    let (x, y) = painted_region_point(1);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 1);
+    assert_eq!(state(&mut d)["driveRowMenu"]["fileId"], "f-2");
+
+    // A crumb is not a file row; the first file sits below the trail.
+    let mut d = drive_composed(&drive_folder_page());
+    let (x, y) = painted_region_point(0);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 0);
+    assert!(state(&mut d)["driveRowMenu"].is_null());
+    let (x, y) = painted_region_point(2);
+    assert_eq!(d.drive_row_menu(x, y).executed(), 1);
+    assert_eq!(state(&mut d)["driveRowMenu"]["fileId"], "s-a");
+}
+#[test]
+fn a_painted_drive_search_hit_opens_where_it_paints() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let (x, y) = painted_region_point(0);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-search-open:f-9");
+}
+#[test]
+fn the_drive_file_page_viewer_entry_answers_where_it_paints() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf, before any compose
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    let rows = state(&mut d)["driveFilePage"].as_array().unwrap().clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry paints");
+    let (x, y) = painted_region_point(entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-viewer-entry:f-2");
+}
+#[test]
+fn the_drive_share_panel_rows_answer_where_they_paint() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    drive_menu_select(&mut d, "Permissions");
+    assert_eq!(state(&mut d)["screen"], "drive-share");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    // Before the read lands the panel paints "Add people" then the
+    // trailing "Copy link".
+    let (x, y) = painted_region_point(1);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-share-copy-link");
+}
+#[test]
+fn the_drive_move_picker_rows_answer_where_they_paint() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    drive_menu_select(&mut d, "Move");
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    // Band 0 is the picker's root row; band 1 is the Sites folder.
+    let (x, y) = painted_region_point(1);
+    d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["driveMove"]["selected"],
+        "d-1",
+        "the painted folder row selects the destination"
+    );
+}
