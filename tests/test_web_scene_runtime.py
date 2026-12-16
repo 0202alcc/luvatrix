@@ -2905,6 +2905,24 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"goal): {completed.stderr.strip()[:400]}"
         )
 
+def test_pointer_wiring_ships_the_drag_model_hooks():
+    """The drag-gestures PR: the shipped interaction glue wires the page's
+    pointer events to the drag model (begin on a source hit, move while
+    dragging, end on release) and suppresses the tap and long-press while
+    a drag runs (a drag is not a tap)."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "interactions.drag_begin(",
+        "interactions.drag_move(",
+        "interactions.drag_end(",
+        "shellDrag = true",
+        "shellDrag = false",
+    ):
+        assert marker in source, f"the shipped glue lacks {marker}"
+
+
 def _wasm_glue_exports() -> list[str]:
     """The generated wasm-bindgen glue's exported method names the data
     bridge dials — the seam between the two surfaces."""
@@ -3140,6 +3158,79 @@ def test_parse_bridge_dials_live_in_the_wasm_bindgen_impl():
     )
 
 
+# ── Workflows parity, slice 5a: the Nomic gallery's data lane ────────────────
+# The gallery's rows are the /workflows page's second server-rendered flight
+# prop (nomicWorkflows — the seeded Nomic templates, the same
+# WorkflowClientInfo row shape the browse list normalizes). The scan already
+# decodes the page; the lane adds the second prop's extraction, the invoker
+# action, and the bridge's fetch lane.
+
+
+def test_data_bridge_carries_the_nomic_gallery_lane():
+    """Workflows parity: the data bridge exposes the Nomic gallery's data
+    lane — extractNomicWorkflows decodes the /workflows page's
+    nomicWorkflows flight prop (the seeded templates, the same row shape
+    the browse list carries), getNomicWorkflows is the invoker action,
+    and the bridge's fetchNomicWorkflows lane calls it and feeds the wasm
+    state's apply_nomic_workflows_page_data when the shell's gallery tab
+    opens. Soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The extraction itself (extractNomicWorkflows) lives in the invoker on
+    # dev-alec — the shipped bridge only dials the action and feeds the
+    # wasm state, so the bridge-side asserts cover the call shape.
+    assert (
+        "getNomicWorkflows" in bridge
+    ), "the invoker action dials the same /workflows scan"
+    assert (
+        "export async function fetchNomicWorkflows" in bridge
+    ), "the lane is exported"
+    assert (
+        "apply_nomic_workflows_page_data" in bridge
+    ), "scanned gallery rows feed the wasm state's lane"
+    assert re.search(
+        r"actions\?\.getNomicWorkflows[\s\S]{0,160}?actions\.getNomicWorkflows\(\)",
+        bridge,
+    ), "the lane guards the optional actions, then dials the scan"
+
+
+def test_data_bridge_carries_the_gallery_image_lane():
+    """Workflows parity, slice 5b: the gallery's card images ride the boot's
+    asset seam — the bridge carries the static catalog's same-origin paths
+    (the id→url map with React's own default), the lane takes the
+    insertImageAsset param, fetches each card's image and registers the
+    bytes so the paint's image nodes resolve, and the wireCoreUse observer
+    fires the lane on the Nomic tab's activation (and resets the watch on
+    leaving) — grep gate over the shipped source; the fetch/decode
+    behavior itself rides the boot's seam tests."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "NOMIC_IMAGE_BY_ID" in bridge, "the catalog's id→url map ships"
+    assert (
+        "DEFAULT_NOMIC_IMAGE" in bridge
+    ), "React's default image is the fallback"
+    assert re.search(
+        r"fetchNomicWorkflows\(\s*\n?\s*interactions,\s*\n?\s*presentComposed,\s*\n?\s*insertImageAsset,?\s*\)?",
+        bridge,
+    ), "the lane takes the boot's asset seam"
+    assert re.search(
+        r"await insertImageAsset\(bytes, `nomic-\$\{row\.id\}`\)",
+        bridge,
+    ), "the fetched bytes register under the card's image id"
+    assert re.search(
+        r"seen\.workflowsGalleryTab = \"nomic\";",
+        bridge,
+    ), "the observer watches the Nomic tab's activation"
+    assert re.search(
+        r"fetchNomicWorkflows\(interactions, presentComposed, insertImageAsset\)",
+        bridge,
+    ), "the observer dials the lane with the asset seam"
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_data_bridge_carries_the_cad_drawing_lane():
     """CAD viewers parity: the data bridge drives the drawing pane — the
     cadRequest observer (the pdfRequest seq pattern: the dedup keys on

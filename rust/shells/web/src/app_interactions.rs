@@ -613,6 +613,7 @@ impl SharePanel {
         let Some((target, _, _)) = &self.row_menu else {
             return Vec::new();
         };
+
         if target == "org" {
             if self.pending_org.is_some() {
                 return vec!["Cancel".to_string(), "Continue".to_string()];
@@ -775,6 +776,35 @@ enum DeleteDialogAction {
     Cancel,
     Continue,
 }
+/// Round 23: one draggable source and one drop zone, registered in
+/// frame coordinates by the surface that owns them (the queue panel's
+/// rows are the first consumer; this PR ships the model and nothing on
+/// top).
+#[derive(Clone, PartialEq)]
+struct DragRegion {
+    id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Round 23: the active drag session — the captured source, the
+/// pointer's last position, and the zone currently under it.
+#[derive(Clone)]
+struct DragSession {
+    source_id: String,
+    x: f64,
+    y: f64,
+    over_id: Option<String>,
+}
+
+impl DragRegion {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
+    }
+}
+
 /// Round 17: the chat search dialog's state — React's SearchChatsDialog:
 /// the typed query, the adopted results (searchSessionsAction), and the
 /// loading flag the glue reports while a search is in flight.
@@ -1825,6 +1855,11 @@ pub struct AppInteractions {
     /// Round 17: the chat search surface — React's SearchChatsDialog (a
     /// centered command palette; the sidebar's search button opens it).
     search_dialog: Option<SearchDialog>,
+    /// Round 23: the drag-gestures model — the registered sources and
+    /// drop zones, and the active drag session.
+    drag_sources: Vec<DragRegion>,
+    drop_zones: Vec<DragRegion>,
+    drag: Option<DragSession>,
     /// Round 20: the active session's pending-message queue (React's
     /// QueuedListPanel data, server-owned state).
     queue: Vec<QueuedItem>,
@@ -1934,6 +1969,7 @@ pub struct AppInteractions {
     /// Workflows parity: the scanned /workflows page rows (the bridge's
     /// `getWorkflowsPageData()` output), last-used order as scanned.
     workflows: Vec<WorkflowRow>,
+    nomic_templates: Vec<WorkflowRow>,
     /// Workflows parity: the shell's screen — the sidebar's Workflows
     /// destination opens the workflows browse surface (the list; a
     /// workflow's run surface follows); Home and a new session return
@@ -3001,6 +3037,44 @@ impl AppInteractions {
         // menu's options, a tab chip, the search bar, the row's Run
         // pill, a table row; an outside tap keeps dispatching.
         if self.workflows_screen && self.spec.name == "desktop" {
+            // The gallery tab: the cards' rects own the main column —
+            // the image block and the Run button both name the run (the
+            // run view is the next slice), Clone & Edit names its own
+            // intent (the copy action is unbridged).
+            if self.workflows_visibility == Some(WorkflowsVisibility::Nomic) {
+                for section in self.workflows_gallery_sections() {
+                    for card in &section.cards {
+                        let (rx, ry, rw, rh) = card.run;
+                        if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                            self.set_selection(
+                                "gallery-card".to_string(),
+                                Value::from(card.row_id.clone()),
+                            );
+                            self.selected_workflow = Some(card.row_id.clone());
+                            self.last_action = format!("workflow-run-intent:{}", card.row_id);
+                            return self.outcome(1);
+                        }
+                        let (cx, cy, cw, ch) = card.clone;
+                        if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                            self.last_action = format!("workflow-clone-intent:{}", card.row_id);
+                            return self.outcome(1);
+                        }
+                        if x >= card.x
+                            && x <= card.x + card.w
+                            && y >= card.y
+                            && y <= card.y + NOMIC_CARD_IMAGE_H
+                        {
+                            self.set_selection(
+                                "gallery-card".to_string(),
+                                Value::from(card.row_id.clone()),
+                            );
+                            self.selected_workflow = Some(card.row_id.clone());
+                            self.last_action = format!("workflow-run-intent:{}", card.row_id);
+                            return self.outcome(1);
+                        }
+                    }
+                }
+            }
             if self.workflows_delete_confirm.is_some() {
                 if let Some(label) = self.workflows_confirm_button_at(x, y) {
                     self.execute_workflows_confirm_button(&label);
@@ -5761,6 +5835,7 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        let workflows_gallery_json = self.workflows_gallery_json_value();
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -5772,6 +5847,15 @@ impl AppInteractions {
             "menu": self.menu.map(|i| self.spec.controls[i].id),
             "menuOptions": self.menu_options_json(),
             "selection": selection,
+            "drag": match &self.drag {
+                Some(drag) => json!({
+                    "sourceId": drag.source_id,
+                    "x": drag.x,
+                    "y": drag.y,
+                    "overId": drag.over_id,
+                }),
+                None => Value::Null,
+            },
             "searchDialog": search_dialog_json,
             "queue": queue_json,
             "queueEdit": match &self.queue_edit {
@@ -5926,6 +6010,7 @@ impl AppInteractions {
             "workflowsArchivedLoading": self.workflows_archived_loading(),
             "workflowUnarchiveCommitted": self.workflow_unarchive_committed,
             "workflowsTabs": workflows_tabs_json,
+            "workflowsGallery": workflows_gallery_json,
             // Workflows parity: the page's search bar rect (the query
             // field's tap target), null while the page is closed.
             "workflowsSearch": if self.workflows_screen && self.spec.name == "desktop" {
@@ -7982,6 +8067,21 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Replace the Nomic gallery's templates from the scanned /workflows
+    /// page data's second flight prop (the bridge's `getNomicWorkflows()`
+    /// output — the seeded Nomic templates, the same bare JSON array shape
+    /// the browse list carries). Returns the number of rows adopted; an
+    /// empty array is a valid gallery and clears it. A malformed envelope
+    /// adopts nothing and errors.
+    pub fn apply_nomic_workflows_page_data(
+        &mut self,
+        workflows_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_nomic_workflows_page_data_core(&workflows_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Replace the archived list from the bridge's
     /// `listArchivedWorkflows()` output (the same bare array the page
     /// scan produces). Returns the number of rows adopted; an empty
@@ -8593,6 +8693,9 @@ impl AppInteractions {
             menu: None,
             selection: Vec::new(),
             search_dialog: None,
+            drag_sources: Vec::new(),
+            drop_zones: Vec::new(),
+            drag: None,
             queue: Vec::new(),
             queue_ready: false,
             queue_paused: false,
@@ -8632,6 +8735,7 @@ impl AppInteractions {
             codes_accordions_open: Vec::new(),
             codes_copy_seq: 0,
             workflows: Vec::new(),
+            nomic_templates: Vec::new(),
             workflows_screen: false,
             selected_workflow: None,
             workflows_visibility: None,
@@ -9227,6 +9331,16 @@ impl AppInteractions {
         self.apply_archived_workflows_page_data_core(workflows_json, now_ms)
     }
 
+    /// The Nomic gallery's parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_nomic_workflows_page_data_native(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_nomic_workflows_page_data_core(workflows_json, now_ms)
+    }
+
     /// The workflows-page parse with plain error text, for the native
     /// error-path tests.
     pub fn apply_workflows_page_data_native(
@@ -9238,6 +9352,255 @@ impl AppInteractions {
     }
 }
 // ── internal: state machine ─────────────────────────────────────────────────
+
+/// Workflows parity, slice 5b: the Nomic gallery's layout. React-derived
+/// (no Figma frame exists for the gallery in the compiled design file —
+/// the same verified call the browse page carries), following
+/// nomic-workflow-gallery.tsx's structure: three category sections, each
+/// card an image block with the class badge over it, the name, the
+/// description, Run and Clone & Edit, and a cost estimate.
+struct GalleryCard {
+    row_id: String,
+    name: String,
+    description: Option<String>,
+    badge: Option<String>,
+    image_id: String,
+    image_url: &'static str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    run: (f64, f64, f64, f64),
+    clone: (f64, f64, f64, f64),
+    cost_text: String,
+}
+struct GallerySection {
+    name: &'static str,
+    description: &'static str,
+    cards: Vec<GalleryCard>,
+}
+
+/// React's category order and copy (CATEGORY_ORDER in
+/// nomic-workflow-gallery.tsx, verbatim).
+const NOMIC_GALLERY_SECTIONS: [(&str, &str); 3] = [
+    (
+        "Design and Engineering",
+        "Build standards, review drawings, and coordinate submittals and RFIs.",
+    ),
+    (
+        "Preconstruction",
+        "Generate logs, surface RFIs, and analyze bids before build.",
+    ),
+    (
+        "Operations",
+        "Draft proposals and pull data out of long documents.",
+    ),
+];
+
+/// categorizeNomicWorkflow maps by display name; anything unlisted falls to
+/// Design and Engineering (the DEFAULT_NOMIC_WORKFLOW_CATEGORY). Keyed by
+/// name because the stable slug is not carried on the row.
+fn nomic_category_index(name: &str) -> usize {
+    match name {
+        "RFP response drafter" | "Invoice Processing Automation" => 2,
+        "RFI Anticipator"
+        | "Submittal Log Generator"
+        | "Drawing Revision Analysis"
+        | "Bid Leveling and Scope Gap Analyzer" => 1,
+        _ => 0,
+    }
+}
+
+/// The card image per Nomic workflow id, from the shell's copy of the
+/// static catalog (NOMIC_WORKFLOW_IMAGE_BY_SLUG + the id→slug pairs):
+/// same-origin paths under /nomic-workflows, with React's own default for
+/// anything unlisted.
+fn nomic_image_url(template_id: &str) -> &'static str {
+    match template_id {
+        "019e6b0e-fad9-77b5-a872-6ff377369cc3" => "/nomic-workflows/rfi-anticipator.png",
+        "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d" => "/nomic-workflows/submittal-log-generator.png",
+        "019ddaf1-23b4-760f-9252-e66aa29cfc4d" => "/nomic-workflows/drawing-revision-analysis.png",
+        "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e" => "/nomic-workflows/rfp-response-drafter.png",
+        "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d" => {
+            "/nomic-workflows/invoice-processing-automation.jpg"
+        }
+        "53ed1aca-f8d3-4e41-9e18-edd1fd5b73c7" => "/nomic-workflows/submittal-review.png",
+        "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f" => "/nomic-workflows/rfi-response.png",
+        "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f80" => "/nomic-workflows/drawing-standards-creation.png",
+        "ac91467a-0da4-4c1b-883f-d418fd9764b2" => "/nomic-workflows/drawing-standards-review.png",
+        "ada3a8ca-a75f-4fec-a77f-b619282c8072" => "/nomic-workflows/drawing-review.jpg",
+        "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8091" => "/nomic-workflows/document-extractor.jpg",
+        _ => "/onboarding/specsanddrawings.png",
+    }
+}
+
+/// The cost model's per-template priors (DEFAULT_WORKFLOW_COST_MODEL's
+/// authored overrides — the templates that differ from the default); a
+/// template not listed inherits the default prior.
+fn nomic_cost_prior(template_id: &str) -> ((f64, f64), (f64, f64)) {
+    match template_id {
+        // RFI Anticipator
+        "019e6b0e-fad9-77b5-a872-6ff377369cc3" => ((0.25, 1.0), (50.0, 150.0)),
+        // Invoice Processing Automation
+        "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d" => ((0.25, 1.0), (3.0, 15.0)),
+        // Submittal Review
+        "53ed1aca-f8d3-4e41-9e18-edd1fd5b73c7" => ((0.25, 1.0), (3.0, 15.0)),
+        // Drawing Standards Review
+        "ac91467a-0da4-4c1b-883f-d418fd9764b2" => ((0.25, 1.0), (50.0, 100.0)),
+        // Drawing Review
+        "ada3a8ca-a75f-4fec-a77f-b619282c8072" => ((0.3, 1.0), (50.0, 100.0)),
+        // Drawing Revision Analysis
+        "019ddaf1-23b4-760f-9252-e66aa29cfc4d" => ((0.5, 1.0), (50.0, 75.0)),
+        _ => ((0.25, 1.0), (3.0, 10.0)),
+    }
+}
+
+/// formatEstimateUsd: "<$0.01", "$0.05", "$1.5", "$30".
+fn nomic_format_usd(amount: f64) -> String {
+    if amount < 0.01 {
+        return "<$0.01".to_string();
+    }
+    if amount < 10.0 {
+        let s = format!("{:.2}", amount);
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        return format!("${s}");
+    }
+    format!("${}", amount.round() as i64)
+}
+
+/// The gallery card's cost text: the estimate's docs source — the prior's
+/// own band evaluated at the typical 20-page job (no history is consulted
+/// for the templates; the same math estimateWorkflowCost runs, prior-only).
+fn nomic_cost_text(template_id: &str) -> String {
+    let (small, large) = nomic_cost_prior(template_id);
+    let band = |lo: f64, hi: f64| {
+        let lo = lo.max(1e-4);
+        let hi = hi.max(lo);
+        ((lo.ln() + hi.ln()) / 2.0, (hi.ln() - lo.ln()) / 2.0)
+    };
+    let (small_mu, small_sigma) = band(small.0, small.1);
+    let (large_mu, large_sigma) = band(large.0, large.1);
+    let beta = (large_mu - small_mu) / 100f64.ln();
+    let alpha = small_mu;
+    let sigma = ((small_sigma + large_sigma) / 2.0).max(1e-4);
+    let eval_mu = alpha + beta * 20f64.ln();
+    let low = 0.05f64.max((eval_mu - sigma).exp());
+    let high = 0.05f64.max((eval_mu + sigma).exp());
+    let lo_label = nomic_format_usd(low);
+    let hi_label = nomic_format_usd(high);
+    let range = if lo_label == hi_label {
+        lo_label
+    } else {
+        format!("{lo_label}–{hi_label}")
+    };
+    format!("Est. {range}")
+}
+
+/// React's card grid: three columns across the main column with a 16px
+/// gap; the image block keeps the aspect-video block's height; the body
+/// stacks the name, the description (up to three lines' room), and the
+/// button row with the cost estimate right-aligned.
+const NOMIC_CARD_W: f64 = 529.0;
+const NOMIC_CARD_GAP: f64 = 16.0;
+const NOMIC_CARD_IMAGE_H: f64 = 152.0;
+const NOMIC_CARD_H: f64 = 312.0;
+
+impl AppInteractions {
+    /// The gallery's sections laid out for the desktop main column: the
+    /// non-empty categories in React's order, each card at its grid slot
+    /// with the published rects (the publish-the-rects contract the
+    /// menus and the tab strip ride).
+    fn workflows_gallery_sections(&self) -> Vec<GallerySection> {
+        let mut buckets: [Vec<WorkflowRow>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for row in &self.nomic_templates {
+            buckets[nomic_category_index(&row.name)].push(row.clone());
+        }
+        let cols = 3usize;
+        let mut sections = Vec::new();
+        let mut running_y = 160.0;
+        for (index, (name, description)) in NOMIC_GALLERY_SECTIONS.iter().enumerate() {
+            if buckets[index].is_empty() {
+                continue;
+            }
+            let mut cards = Vec::new();
+            for (slot, row) in buckets[index].iter().enumerate() {
+                let col = slot % cols;
+                let row_index = slot / cols;
+                let x = 276.0 + col as f64 * (NOMIC_CARD_W + NOMIC_CARD_GAP);
+                let y = running_y + 60.0 + row_index as f64 * (NOMIC_CARD_H + NOMIC_CARD_GAP);
+                let body_y = y + NOMIC_CARD_IMAGE_H + 14.0;
+                let buttons_y = body_y + 96.0;
+                cards.push(GalleryCard {
+                    row_id: row.id.clone(),
+                    name: row.name.clone(),
+                    description: row.description.clone(),
+                    badge: row.workflow_class.clone(),
+                    image_id: format!("nomic-{}", row.id),
+                    image_url: nomic_image_url(&row.id),
+                    x,
+                    y,
+                    w: NOMIC_CARD_W,
+                    h: NOMIC_CARD_H,
+                    run: (x + 16.0, buttons_y, 120.0, 32.0),
+                    clone: (x + 16.0 + 120.0 + 8.0, buttons_y, 118.0, 32.0),
+                    cost_text: nomic_cost_text(&row.id),
+                });
+            }
+            sections.push(GallerySection {
+                name,
+                description,
+                cards,
+            });
+            running_y += 60.0
+                + buckets[index].len().div_ceil(cols) as f64 * (NOMIC_CARD_H + NOMIC_CARD_GAP)
+                + 40.0;
+        }
+        sections
+    }
+}
+
+impl AppInteractions {
+    /// The gallery's ui_state value: the sections with their cards (the
+    /// rects contract) while the Nomic tab owns the main column, null
+    /// otherwise. Built outside the big literal — serde_json's macro
+    /// recursion budget stays shallow.
+    fn workflows_gallery_json_value(&self) -> Value {
+        let live = self.workflows_screen
+            && self.spec.name == "desktop"
+            && self.workflows_visibility == Some(WorkflowsVisibility::Nomic);
+        if !live {
+            return Value::Null;
+        }
+        let section_values: Vec<Value> = self
+            .workflows_gallery_sections()
+            .iter()
+            .map(|section| {
+                let cards: Vec<Value> = section
+                    .cards
+                    .iter()
+                    .map(|card| {
+                        json!({
+                            "id": card.row_id,
+                            "name": card.name,
+                            "badge": card.badge,
+                            "imageId": card.image_id,
+                            "imageUrl": card.image_url,
+                            "x": card.x,
+                            "y": card.y,
+                            "width": card.w,
+                            "height": card.h,
+                            "runRect": {"x": card.run.0, "y": card.run.1, "width": card.run.2, "height": card.run.3},
+                            "cloneRect": {"x": card.clone.0, "y": card.clone.1, "width": card.clone.2, "height": card.clone.3},
+                            "costText": card.cost_text,
+                        })
+                    })
+                    .collect();
+                json!({"name": section.name, "cards": cards})
+            })
+            .collect();
+        json!({"sections": section_values})
+    }
+}
 
 impl AppInteractions {
     /// Update a sidebar row's status (and subtitle when given) by session
@@ -9879,6 +10242,102 @@ impl AppInteractions {
         items
     }
 
+    // ── Round 23: the drag-gestures model — the registered sources and
+    // drop zones, and the press/move/release state machine. The surface
+    // that owns the regions publishes them (frame coordinates); the
+    // pointer PR ships the model and nothing on top.
+
+    /// Adopt the draggable sources (`[{id, x, y, width, height}]`, frame
+    /// coordinates). Returns the adopted count; fail-closed: garbage
+    /// adopts nothing and leaves the prior list intact.
+    pub fn set_drag_sources(&mut self, sources_json: String) -> u32 {
+        let Some(regions) = Self::parse_drag_regions(&sources_json) else {
+            return 0;
+        };
+        let count = regions.len() as u32;
+        self.drag_sources = regions;
+        count
+    }
+
+    /// Adopt the drop zones (the same shape). Returns the adopted
+    /// count; fail-closed like the sources.
+    pub fn set_drop_zones(&mut self, zones_json: String) -> u32 {
+        let Some(regions) = Self::parse_drag_regions(&zones_json) else {
+            return 0;
+        };
+        let count = regions.len() as u32;
+        self.drop_zones = regions;
+        count
+    }
+
+    fn parse_drag_regions(json: &str) -> Option<Vec<DragRegion>> {
+        let value = serde_json::from_str::<Value>(json).ok()?;
+        let items = value.as_array()?;
+        let regions = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                Some(DragRegion {
+                    id,
+                    x: item.get("x").and_then(Value::as_f64)?,
+                    y: item.get("y").and_then(Value::as_f64)?,
+                    width: item.get("width").and_then(Value::as_f64)?,
+                    height: item.get("height").and_then(Value::as_f64)?,
+                })
+            })
+            .collect();
+        Some(regions)
+    }
+
+    /// Pointer down: capture the source under the point (0 when none).
+    pub fn drag_begin(&mut self, x: f64, y: f64) -> u32 {
+        if self.drag.is_some() {
+            return 0;
+        }
+        let Some(source) = self.drag_sources.iter().find(|r| r.contains(x, y)) else {
+            return 0;
+        };
+        self.drag = Some(DragSession {
+            source_id: source.id.clone(),
+            x,
+            y,
+            over_id: None,
+        });
+        1
+    }
+
+    /// Pointer move: track the pointer; report the drop zone under it.
+    /// Returns 1 while over a zone, 0 otherwise (the hover clears).
+    pub fn drag_move(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.as_mut() else {
+            return 0;
+        };
+        drag.x = x;
+        drag.y = y;
+        drag.over_id = self
+            .drop_zones
+            .iter()
+            .find(|zone| zone.contains(x, y))
+            .map(|zone| zone.id.clone());
+        u32::from(drag.over_id.is_some())
+    }
+
+    /// Pointer up: drop onto the zone under the point — the
+    /// `drop:{source}:{target}` intent — and close the session; a
+    /// release nowhere cancels silently (0, no intent).
+    pub fn drag_end(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.take() else {
+            return 0;
+        };
+        let Some(zone) = self.drop_zones.iter().find(|zone| zone.contains(x, y)) else {
+            return 0;
+        };
+        self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
+        1
+    }
     /// The adopted results' painted rows (inside the dialog, below New
     /// chat; the group labels take their own bands between them).
     fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
@@ -14626,6 +15085,12 @@ impl AppInteractions {
                         return false;
                     }
                 }
+                Some(WorkflowsVisibility::Nomic) => {
+                    // The gallery tab owns the main column: the browse
+                    // table paints nothing (the templates are the
+                    // gallery's cards, never the table's rows).
+                    return false;
+                }
             }
         }
         // React's matchesGatedFilters: the Access filter (managed =
@@ -15070,6 +15535,46 @@ impl AppInteractions {
                 self.workflows_delete_confirm = None;
             }
         }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_nomic_workflows_page_data`
+    /// (String errors): the same parse the page scan rides; the seeded
+    /// templates are the gallery's content and never touch the browse
+    /// lists. A malformed envelope adopts nothing; an empty array clears.
+    fn apply_nomic_workflows_page_data_core(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        let parsed = parse_workflows_page_data(workflows_json)?;
+        let count = parsed.len() as u32;
+        self.nomic_templates = parsed
+            .into_iter()
+            .map(|workflow| WorkflowRow {
+                last_activity: workflow
+                    .last_activity_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .filter(|stamp| !stamp.is_empty()),
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                inputs: workflow.inputs,
+                outputs: workflow.outputs,
+                workflow_class: workflow.workflow_class,
+                is_archived: workflow.is_archived,
+                is_admin: workflow.is_admin,
+                is_owner: workflow.is_owner,
+                has_released_version: workflow.has_released_version,
+                is_nomic: workflow.is_nomic,
+                is_organization_wide: workflow.is_organization_wide,
+                placements: workflow.placements,
+                hidden_placement_count: workflow.hidden_placement_count,
+                last_activity_at: workflow.last_activity_at,
+                project_id: workflow.project_id,
+            })
+            .collect();
         Ok(count)
     }
 
@@ -20251,499 +20756,652 @@ impl AppInteractions {
                     Some(cw - 8.0),
                 ));
             }
-            let content_rows = if archived_mode {
-                // The archived mode: React's spinner-while-loading paints
-                // no content, and the loaded-empty state names the
-                // archive under the EmptyState's title.
-                if self.workflows_archived_loading() {
-                    None
-                } else {
-                    Some(active.is_empty())
-                }
-            } else {
-                Some(active.is_empty())
-            };
-            if content_rows.is_none() {
-                // React's spinner state: the content area stays blank
-                // while the lazy read is in flight.
-            } else if content_rows == Some(true) {
-                let fresh = !archived_mode
-                    && self
-                        .workflows_search
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .is_empty()
-                    && self.workflows_visibility.is_none();
-                if fresh {
-                    // React's gallery-first activation headline (the
-                    // gallery's cards land with the gallery slice).
+            if self.workflows_visibility == Some(WorkflowsVisibility::Nomic) {
+                // The gallery owns the main column (React's Nomic tab):
+                // category sections with template cards. The browse
+                // table's filters do not apply here — the trigger and
+                // the dropdown stay the browse tab's own chrome. The
+                // card geometry is React-derived (no Figma frame exists
+                // for the gallery; the same verified call the page
+                // carries). The card images ride the boot's asset seam:
+                // each card paints its image node by id
+                // (`nomic-{workflowId}`), the bridge fetches the
+                // same-origin catalog url and registers the bytes
+                // through insertImageAsset, and an image that has not
+                // landed yet just leaves the muted block.
+                for section in self.workflows_gallery_sections() {
+                    let header_y = section.cards[0].y - 60.0;
                     nodes.push(text_node(
-                        "Start with a workflow built for your industry",
-                        page_x,
-                        172.0,
-                        20.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 50,
-                        None,
-                    ));
-                    nodes.push(text_node(
-                        "Run a Nomic workflow as-is, or edit one to make it your own.",
-                        page_x,
-                        200.0,
-                        14.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        Some(640.0),
-                    ));
-                    nodes.push(text_node(
-                        "Anything you create stays private to you until you share it.",
-                        page_x,
-                        220.0,
-                        14.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        Some(640.0),
-                    ));
-                } else {
-                    // React's EmptyState: the title, then the state's
-                    // own copy (getEmptyWorkflowsMessage).
-                    nodes.push(text_node(
-                        "No results found",
-                        page_x,
-                        280.0,
-                        16.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 50,
-                        None,
-                    ));
-                    nodes.push(text_node(
-                        &self.workflows_empty_message(),
-                        page_x,
-                        306.0,
-                        14.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        Some(700.0),
-                    ));
-                }
-            } else {
-                // ── the section header (React's WorkflowSectionHeader) ──
-                // The archived mode paints the table alone (React's
-                // archived view carries no section chrome).
-                if !archived_mode {
-                    let (title, description) = workflows_section_copy(self.workflows_visibility);
-                    nodes.push(text_node(
-                        title,
-                        page_x,
-                        168.0,
+                        section.name,
+                        276.0,
+                        header_y + 4.0,
                         18.0,
                         COLOR_TEXT,
-                        Z_OVERLAY + 50,
+                        Z_OVERLAY + 60,
                         None,
                     ));
                     nodes.push(text_node(
-                        description,
-                        page_x,
-                        194.0,
+                        section.description,
+                        276.0,
+                        header_y + 30.0,
                         14.0,
                         COLOR_MUTED,
-                        Z_OVERLAY + 50,
+                        Z_OVERLAY + 60,
                         None,
                     ));
-                }
-                // ── the table's column headers ──
-                for (column, cx) in [
-                    ("Name", page_x),
-                    ("Inputs", 980.0),
-                    ("Outputs", 1250.0),
-                    ("Visibility", 1500.0),
-                    ("Last activity", 1660.0),
-                ] {
-                    nodes.push(text_node(
-                        column,
-                        cx,
-                        240.0,
-                        12.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 50,
-                        None,
-                    ));
-                }
-                // ── the table's rows under the current view state ──
-                for (index, workflow) in active.iter().enumerate().take(WORKFLOWS_TABLE_CAPACITY) {
-                    let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
-                    nodes.push(text_node(
-                        &workflow.name,
-                        page_x,
-                        row_y + 6.0,
-                        14.0,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 51,
-                        Some(640.0),
-                    ));
-                    if let Some(description) = &workflow.description {
-                        nodes.push(text_node(
-                            description,
-                            page_x,
-                            row_y + 24.0,
-                            12.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
-                            Some(640.0),
+                    for card in &section.cards {
+                        nodes.push(rounded(
+                            card.x,
+                            card.y,
+                            card.w,
+                            NOMIC_CARD_IMAGE_H,
+                            16.0,
+                            COLOR_TRACK,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 60,
                         ));
-                    }
-                    if let Some(inputs) = &workflow.inputs {
+                        nodes.push(SceneNode::Image {
+                            image_id: card.image_id.clone(),
+                            x: card.x,
+                            y: card.y,
+                            width: card.w,
+                            height: NOMIC_CARD_IMAGE_H,
+                            z_index: Z_OVERLAY + 61,
+                        });
+                        if let Some(badge) = &card.badge {
+                            let bw = (self.measure_width(badge) * 10.0 / 13.0).max(24.0) + 16.0;
+                            nodes.push(rounded(
+                                card.x + 16.0,
+                                card.y + 16.0,
+                                bw,
+                                22.0,
+                                11.0,
+                                COLOR_WHITE,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                Z_OVERLAY + 62,
+                            ));
+                            nodes.push(text_node(
+                                badge,
+                                card.x + 24.0,
+                                card.y + 21.0,
+                                10.0,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 63,
+                                Some(bw - 16.0),
+                            ));
+                        }
                         nodes.push(text_node(
-                            inputs,
-                            980.0,
-                            row_y + 8.0,
-                            13.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
-                            Some(240.0),
+                            &card.name,
+                            card.x + 16.0,
+                            card.y + NOMIC_CARD_IMAGE_H + 14.0,
+                            16.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 62,
+                            Some(card.w - 32.0),
                         ));
-                    }
-                    if let Some(outputs) = &workflow.outputs {
-                        nodes.push(text_node(
-                            outputs,
-                            1250.0,
-                            row_y + 8.0,
-                            13.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
-                            Some(220.0),
+                        if let Some(description) = &card.description {
+                            nodes.push(text_node(
+                                description,
+                                card.x + 16.0,
+                                card.y + NOMIC_CARD_IMAGE_H + 38.0,
+                                14.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 62,
+                                Some(card.w - 32.0),
+                            ));
+                        }
+                        nodes.push(rounded(
+                            card.run.0,
+                            card.run.1,
+                            card.run.2,
+                            card.run.3,
+                            8.0,
+                            COLOR_PRIMARY,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 62,
                         ));
-                    }
-                    nodes.push(text_node(
-                        if workflow.is_organization_wide {
-                            "Organization"
-                        } else {
-                            "Private"
-                        },
-                        1500.0,
-                        row_y + 8.0,
-                        13.0,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 51,
-                        Some(140.0),
-                    ));
-                    if let Some(stamp) = &workflow.last_activity {
-                        let stamp_width = self.measure_width(stamp).max(1.0);
                         nodes.push(text_node(
-                            stamp,
-                            1750.0 - stamp_width,
-                            row_y + 8.0,
+                            "Run Workflow",
+                            card.run.0 + 16.0,
+                            card.run.1 + 9.0,
                             13.0,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 51,
+                            COLOR_WHITE,
+                            Z_OVERLAY + 63,
+                            Some(card.run.2 - 24.0),
+                        ));
+                        nodes.push(rounded(
+                            card.clone.0,
+                            card.clone.1,
+                            card.clone.2,
+                            card.clone.3,
+                            8.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 62,
+                        ));
+                        nodes.push(text_node(
+                            "Clone & Edit",
+                            card.clone.0 + 14.0,
+                            card.clone.1 + 9.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 63,
+                            Some(card.clone.2 - 20.0),
+                        ));
+                        let cost_w = self.measure_width(&card.cost_text) * 13.0 / 14.0;
+                        nodes.push(text_node(
+                            &card.cost_text,
+                            card.x + card.w - 16.0 - cost_w,
+                            card.run.1 + 9.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 63,
                             None,
                         ));
                     }
-                    // The row's primary Run pill (React's Play
-                    // affordance; the label is React's own Run-button
-                    // copy from the gallery cards). The archived mode's
-                    // pill paints dimmed — archived workflows can't be
-                    // run (React's disabled button + tooltip copy).
-                    let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
-                    let (fill, ink) = if archived_mode {
-                        (COLOR_TRACK, COLOR_MUTED)
-                    } else {
-                        (COLOR_PRIMARY, COLOR_WHITE)
-                    };
-                    nodes.push(rounded(
-                        rx,
-                        ry,
-                        rw,
-                        rh,
-                        8.0,
-                        fill,
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Z_OVERLAY + 52,
-                    ));
-                    nodes.push(text_node(
-                        "Run",
-                        rx + 18.0,
-                        ry + 7.0,
-                        13.0,
-                        ink,
-                        Z_OVERLAY + 53,
-                        Some(rw - 24.0),
-                    ));
                 }
-            }
-            // The row menu card (the sessions menu's own idiom): the
-            // options in React's order, the disabled ones dimmed.
-            if self.workflows_row_menu.is_some() {
-                let (bx, by, bw, bh) = self.workflows_menu_box();
-                nodes.push(SceneNode::Shadow {
-                    x: bx,
-                    y: by,
-                    width: bw,
-                    height: bh,
-                    radius: 10.0,
-                    color_rgba: COLOR_SHADOW,
-                    offset_x: 0.0,
-                    offset_y: 6.0,
-                    blur_radius: 24.0,
-                    spread: 0.0,
-                    z_index: Z_OVERLAY + 55,
-                });
-                nodes.push(rounded(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    10.0,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Z_OVERLAY + 56,
-                ));
-                for (label, enabled, ox, oy, ow, _) in self.workflows_menu_option_rects() {
-                    nodes.push(text_node(
-                        &label,
-                        ox + 16.0,
-                        oy + 7.0,
-                        BUBBLE_FONT,
-                        if enabled { COLOR_TEXT } else { COLOR_MUTED },
-                        Z_OVERLAY + 57,
-                        Some(ow - 32.0),
-                    ));
-                }
-            }
-            // The delete confirmation card (React's ConfirmationDialog,
-            // modal-centered): the title, the description naming the
-            // workflow and the irreversibility, Cancel and Delete.
-            if let Some(id) = self.workflows_delete_confirm.clone() {
-                let (bx, by, bw, bh) = self.workflows_confirm_box();
-                nodes.push(rounded(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    12.0,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Z_OVERLAY + 58,
-                ));
-                nodes.push(text_node(
-                    "Delete Workflow",
-                    bx + 20.0,
-                    by + 18.0,
-                    16.0,
-                    COLOR_TEXT,
-                    Z_OVERLAY + 59,
-                    None,
-                ));
-                let name = self
-                    .workflows_active_rows()
-                    .iter()
-                    .find(|row| row.id == id)
-                    .map(|row| row.name.clone())
-                    .unwrap_or_default();
-                nodes.push(text_node(
-                    &format!(
-                        "Are you sure you want to delete \"{name}\"? This action cannot \
-                         be undone. The workflow will no longer be available to other users."
-                    ),
-                    bx + 20.0,
-                    by + 44.0,
-                    13.0,
-                    COLOR_MUTED,
-                    Z_OVERLAY + 59,
-                    Some(bw - 40.0),
-                ));
-                for (label, lx, ly, lw, lh) in self.workflows_confirm_buttons() {
-                    let (fill, ink) = if label == "Delete" {
-                        (COLOR_DESTRUCTIVE, COLOR_WHITE)
+            } else {
+                let content_rows = if archived_mode {
+                    // The archived mode: React's spinner-while-loading paints
+                    // no content, and the loaded-empty state names the
+                    // archive under the EmptyState's title.
+                    if self.workflows_archived_loading() {
+                        None
                     } else {
-                        (COLOR_WHITE, COLOR_TEXT)
-                    };
-                    nodes.push(rounded(
-                        lx,
-                        ly,
-                        lw,
-                        lh,
-                        8.0,
-                        fill,
-                        if label == "Delete" {
-                            Rgba::TRANSPARENT
+                        Some(active.is_empty())
+                    }
+                } else {
+                    Some(active.is_empty())
+                };
+                if content_rows.is_none() {
+                    // React's spinner state: the content area stays blank
+                    // while the lazy read is in flight.
+                } else if content_rows == Some(true) {
+                    let fresh = !archived_mode
+                        && self
+                            .workflows_search
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
+                        && self.workflows_visibility.is_none();
+                    if fresh {
+                        // React's gallery-first activation headline (the
+                        // gallery's cards land with the gallery slice).
+                        nodes.push(text_node(
+                            "Start with a workflow built for your industry",
+                            page_x,
+                            172.0,
+                            20.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                        nodes.push(text_node(
+                            "Run a Nomic workflow as-is, or edit one to make it your own.",
+                            page_x,
+                            200.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            Some(640.0),
+                        ));
+                        nodes.push(text_node(
+                            "Anything you create stays private to you until you share it.",
+                            page_x,
+                            220.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            Some(640.0),
+                        ));
+                    } else {
+                        // React's EmptyState: the title, then the state's
+                        // own copy (getEmptyWorkflowsMessage).
+                        nodes.push(text_node(
+                            "No results found",
+                            page_x,
+                            280.0,
+                            16.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                        nodes.push(text_node(
+                            &self.workflows_empty_message(),
+                            page_x,
+                            306.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            Some(700.0),
+                        ));
+                    }
+                } else {
+                    // ── the section header (React's WorkflowSectionHeader) ──
+                    // The archived mode paints the table alone (React's
+                    // archived view carries no section chrome).
+                    if !archived_mode {
+                        let (title, description) =
+                            workflows_section_copy(self.workflows_visibility);
+                        nodes.push(text_node(
+                            title,
+                            page_x,
+                            168.0,
+                            18.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                        nodes.push(text_node(
+                            description,
+                            page_x,
+                            194.0,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                    }
+                    // ── the table's column headers ──
+                    for (column, cx) in [
+                        ("Name", page_x),
+                        ("Inputs", 980.0),
+                        ("Outputs", 1250.0),
+                        ("Visibility", 1500.0),
+                        ("Last activity", 1660.0),
+                    ] {
+                        nodes.push(text_node(
+                            column,
+                            cx,
+                            240.0,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 50,
+                            None,
+                        ));
+                    }
+                    // ── the table's rows under the current view state ──
+                    for (index, workflow) in
+                        active.iter().enumerate().take(WORKFLOWS_TABLE_CAPACITY)
+                    {
+                        let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
+                        nodes.push(text_node(
+                            &workflow.name,
+                            page_x,
+                            row_y + 6.0,
+                            14.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 51,
+                            Some(640.0),
+                        ));
+                        if let Some(description) = &workflow.description {
+                            nodes.push(text_node(
+                                description,
+                                page_x,
+                                row_y + 24.0,
+                                12.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                Some(640.0),
+                            ));
+                        }
+                        if let Some(inputs) = &workflow.inputs {
+                            nodes.push(text_node(
+                                inputs,
+                                980.0,
+                                row_y + 8.0,
+                                13.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                Some(240.0),
+                            ));
+                        }
+                        if let Some(outputs) = &workflow.outputs {
+                            nodes.push(text_node(
+                                outputs,
+                                1250.0,
+                                row_y + 8.0,
+                                13.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                Some(220.0),
+                            ));
+                        }
+                        nodes.push(text_node(
+                            if workflow.is_organization_wide {
+                                "Organization"
+                            } else {
+                                "Private"
+                            },
+                            1500.0,
+                            row_y + 8.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 51,
+                            Some(140.0),
+                        ));
+                        if let Some(stamp) = &workflow.last_activity {
+                            let stamp_width = self.measure_width(stamp).max(1.0);
+                            nodes.push(text_node(
+                                stamp,
+                                1750.0 - stamp_width,
+                                row_y + 8.0,
+                                13.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 51,
+                                None,
+                            ));
+                        }
+                        // The row's primary Run pill (React's Play
+                        // affordance; the label is React's own Run-button
+                        // copy from the gallery cards). The archived mode's
+                        // pill paints dimmed — archived workflows can't be
+                        // run (React's disabled button + tooltip copy).
+                        let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
+                        let (fill, ink) = if archived_mode {
+                            (COLOR_TRACK, COLOR_MUTED)
                         } else {
-                            COLOR_BORDER
-                        },
-                        1.0,
-                        Z_OVERLAY + 60,
-                    ));
-                    nodes.push(text_node(
-                        &label,
-                        lx + 16.0,
-                        ly + 8.0,
-                        13.0,
-                        ink,
-                        Z_OVERLAY + 61,
-                        Some(lw - 24.0),
-                    ));
-                }
-            }
-            // The filter dropdown (React's SearchBar menu): the group
-            // rows, the open group's checkbox submenu to its right, and
-            // the Clear filters row while filters are active. Selection
-            // keeps the menu open (React's own behavior).
-            if self.workflows_filters_open {
-                let groups = self.workflows_filter_group_rects();
-                if let Some((_, _, _, gx, gy, gw, _)) = groups.first() {
-                    let rows = groups.len() as f64;
-                    let clear = self.workflows_filter_clear_rect();
-                    let height = 12.0
-                        + rows * MENU_ROW_HEIGHT
-                        + clear.as_ref().map_or(0.0, |_| MENU_ROW_HEIGHT + 7.0);
-                    nodes.push(SceneNode::Shadow {
-                        x: *gx,
-                        y: *gy,
-                        width: *gw,
-                        height,
-                        radius: 10.0,
-                        color_rgba: COLOR_SHADOW,
-                        offset_x: 0.0,
-                        offset_y: 6.0,
-                        blur_radius: 24.0,
-                        spread: 0.0,
-                        z_index: Z_OVERLAY + 65,
-                    });
-                    nodes.push(rounded(
-                        *gx,
-                        *gy,
-                        *gw,
-                        height,
-                        10.0,
-                        COLOR_WHITE,
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Z_OVERLAY + 66,
-                    ));
-                }
-                for (id, label, count, gx, gy, gw, gh) in groups {
-                    let open = self.workflows_filters_group == Some(id);
-                    if open {
+                            (COLOR_PRIMARY, COLOR_WHITE)
+                        };
                         nodes.push(rounded(
-                            gx + 4.0,
-                            gy,
-                            gw - 8.0,
-                            gh,
-                            6.0,
-                            COLOR_ROW_FILL,
+                            rx,
+                            ry,
+                            rw,
+                            rh,
+                            8.0,
+                            fill,
                             Rgba::TRANSPARENT,
                             0.0,
-                            Z_OVERLAY + 67,
+                            Z_OVERLAY + 52,
                         ));
-                    }
-                    nodes.push(text_node(
-                        &label,
-                        gx + 16.0,
-                        gy + 7.0,
-                        BUBBLE_FONT,
-                        COLOR_TEXT,
-                        Z_OVERLAY + 67,
-                        Some(gw - 60.0),
-                    ));
-                    if count > 0 {
-                        let count_text = count.to_string();
-                        let count_width = self.measure_width(&count_text).max(1.0);
                         nodes.push(text_node(
-                            &count_text,
-                            gx + gw - 20.0 - count_width,
-                            gy + 7.0,
-                            BUBBLE_FONT,
-                            COLOR_MUTED,
-                            Z_OVERLAY + 67,
-                            Some(40.0),
+                            "Run",
+                            rx + 18.0,
+                            ry + 7.0,
+                            13.0,
+                            ink,
+                            Z_OVERLAY + 53,
+                            Some(rw - 24.0),
                         ));
                     }
                 }
-                let options = self.workflows_filter_option_rects();
-                if !options.is_empty() {
-                    let (_, _, _, sx, sy, sw, _) = options[0];
-                    let height = 12.0 + options.len() as f64 * MENU_ROW_HEIGHT;
+                // The row menu card (the sessions menu's own idiom): the
+                // options in React's order, the disabled ones dimmed.
+                if self.workflows_row_menu.is_some() {
+                    let (bx, by, bw, bh) = self.workflows_menu_box();
                     nodes.push(SceneNode::Shadow {
-                        x: sx,
-                        y: sy,
-                        width: sw,
-                        height,
+                        x: bx,
+                        y: by,
+                        width: bw,
+                        height: bh,
                         radius: 10.0,
                         color_rgba: COLOR_SHADOW,
                         offset_x: 0.0,
                         offset_y: 6.0,
                         blur_radius: 24.0,
                         spread: 0.0,
-                        z_index: Z_OVERLAY + 68,
+                        z_index: Z_OVERLAY + 55,
                     });
                     nodes.push(rounded(
-                        sx,
-                        sy,
-                        sw,
-                        height,
+                        bx,
+                        by,
+                        bw,
+                        bh,
                         10.0,
                         COLOR_WHITE,
                         Rgba::TRANSPARENT,
                         0.0,
-                        Z_OVERLAY + 69,
+                        Z_OVERLAY + 56,
                     ));
-                    for (value, label, checked, ox, oy, ow, oh) in options {
-                        // React's Checkbox: a filled primary square with
-                        // the white check glyph when checked, a bordered
-                        // square when not.
-                        nodes.push(rounded(
-                            ox + 12.0,
+                    for (label, enabled, ox, oy, ow, _) in self.workflows_menu_option_rects() {
+                        nodes.push(text_node(
+                            &label,
+                            ox + 16.0,
                             oy + 7.0,
-                            14.0,
-                            14.0,
-                            3.0,
-                            if checked { COLOR_PRIMARY } else { COLOR_WHITE },
-                            if checked {
+                            BUBBLE_FONT,
+                            if enabled { COLOR_TEXT } else { COLOR_MUTED },
+                            Z_OVERLAY + 57,
+                            Some(ow - 32.0),
+                        ));
+                    }
+                }
+                // The delete confirmation card (React's ConfirmationDialog,
+                // modal-centered): the title, the description naming the
+                // workflow and the irreversibility, Cancel and Delete.
+                if let Some(id) = self.workflows_delete_confirm.clone() {
+                    let (bx, by, bw, bh) = self.workflows_confirm_box();
+                    nodes.push(rounded(
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        12.0,
+                        COLOR_WHITE,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Z_OVERLAY + 58,
+                    ));
+                    nodes.push(text_node(
+                        "Delete Workflow",
+                        bx + 20.0,
+                        by + 18.0,
+                        16.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 59,
+                        None,
+                    ));
+                    let name = self
+                        .workflows_active_rows()
+                        .iter()
+                        .find(|row| row.id == id)
+                        .map(|row| row.name.clone())
+                        .unwrap_or_default();
+                    nodes.push(text_node(
+                        &format!(
+                            "Are you sure you want to delete \"{name}\"? This action cannot \
+                         be undone. The workflow will no longer be available to other users."
+                        ),
+                        bx + 20.0,
+                        by + 44.0,
+                        13.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 59,
+                        Some(bw - 40.0),
+                    ));
+                    for (label, lx, ly, lw, lh) in self.workflows_confirm_buttons() {
+                        let (fill, ink) = if label == "Delete" {
+                            (COLOR_DESTRUCTIVE, COLOR_WHITE)
+                        } else {
+                            (COLOR_WHITE, COLOR_TEXT)
+                        };
+                        nodes.push(rounded(
+                            lx,
+                            ly,
+                            lw,
+                            lh,
+                            8.0,
+                            fill,
+                            if label == "Delete" {
                                 Rgba::TRANSPARENT
                             } else {
                                 COLOR_BORDER
                             },
                             1.0,
-                            Z_OVERLAY + 70,
+                            Z_OVERLAY + 60,
                         ));
-                        if checked {
-                            nodes.push(SceneNode::Image {
-                                image_id: "icon-check".to_string(),
-                                x: ox + 14.0,
-                                y: oy + 9.0,
-                                width: 10.0,
-                                height: 10.0,
-                                z_index: Z_OVERLAY + 71,
-                            });
+                        nodes.push(text_node(
+                            &label,
+                            lx + 16.0,
+                            ly + 8.0,
+                            13.0,
+                            ink,
+                            Z_OVERLAY + 61,
+                            Some(lw - 24.0),
+                        ));
+                    }
+                }
+                // The filter dropdown (React's SearchBar menu): the group
+                // rows, the open group's checkbox submenu to its right, and
+                // the Clear filters row while filters are active. Selection
+                // keeps the menu open (React's own behavior).
+                if self.workflows_filters_open {
+                    let groups = self.workflows_filter_group_rects();
+                    if let Some((_, _, _, gx, gy, gw, _)) = groups.first() {
+                        let rows = groups.len() as f64;
+                        let clear = self.workflows_filter_clear_rect();
+                        let height = 12.0
+                            + rows * MENU_ROW_HEIGHT
+                            + clear.as_ref().map_or(0.0, |_| MENU_ROW_HEIGHT + 7.0);
+                        nodes.push(SceneNode::Shadow {
+                            x: *gx,
+                            y: *gy,
+                            width: *gw,
+                            height,
+                            radius: 10.0,
+                            color_rgba: COLOR_SHADOW,
+                            offset_x: 0.0,
+                            offset_y: 6.0,
+                            blur_radius: 24.0,
+                            spread: 0.0,
+                            z_index: Z_OVERLAY + 65,
+                        });
+                        nodes.push(rounded(
+                            *gx,
+                            *gy,
+                            *gw,
+                            height,
+                            10.0,
+                            COLOR_WHITE,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 66,
+                        ));
+                    }
+                    for (id, label, count, gx, gy, gw, gh) in groups {
+                        let open = self.workflows_filters_group == Some(id);
+                        if open {
+                            nodes.push(rounded(
+                                gx + 4.0,
+                                gy,
+                                gw - 8.0,
+                                gh,
+                                6.0,
+                                COLOR_ROW_FILL,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                Z_OVERLAY + 67,
+                            ));
                         }
                         nodes.push(text_node(
                             &label,
-                            ox + 34.0,
-                            oy + 7.0,
+                            gx + 16.0,
+                            gy + 7.0,
                             BUBBLE_FONT,
                             COLOR_TEXT,
-                            Z_OVERLAY + 70,
-                            Some(ow - 46.0),
+                            Z_OVERLAY + 67,
+                            Some(gw - 60.0),
                         ));
-                        let _ = oh;
-                        let _ = value;
+                        if count > 0 {
+                            let count_text = count.to_string();
+                            let count_width = self.measure_width(&count_text).max(1.0);
+                            nodes.push(text_node(
+                                &count_text,
+                                gx + gw - 20.0 - count_width,
+                                gy + 7.0,
+                                BUBBLE_FONT,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 67,
+                                Some(40.0),
+                            ));
+                        }
                     }
-                }
-                if let Some((cx, cy, cw, ch)) = self.workflows_filter_clear_rect() {
-                    nodes.push(text_node(
-                        "Clear filters",
-                        cx + 16.0,
-                        cy + 7.0,
-                        BUBBLE_FONT,
-                        COLOR_MUTED,
-                        Z_OVERLAY + 70,
-                        Some(cw - 32.0),
-                    ));
-                    let _ = ch;
+                    let options = self.workflows_filter_option_rects();
+                    if !options.is_empty() {
+                        let (_, _, _, sx, sy, sw, _) = options[0];
+                        let height = 12.0 + options.len() as f64 * MENU_ROW_HEIGHT;
+                        nodes.push(SceneNode::Shadow {
+                            x: sx,
+                            y: sy,
+                            width: sw,
+                            height,
+                            radius: 10.0,
+                            color_rgba: COLOR_SHADOW,
+                            offset_x: 0.0,
+                            offset_y: 6.0,
+                            blur_radius: 24.0,
+                            spread: 0.0,
+                            z_index: Z_OVERLAY + 68,
+                        });
+                        nodes.push(rounded(
+                            sx,
+                            sy,
+                            sw,
+                            height,
+                            10.0,
+                            COLOR_WHITE,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 69,
+                        ));
+                        for (value, label, checked, ox, oy, ow, oh) in options {
+                            // React's Checkbox: a filled primary square with
+                            // the white check glyph when checked, a bordered
+                            // square when not.
+                            nodes.push(rounded(
+                                ox + 12.0,
+                                oy + 7.0,
+                                14.0,
+                                14.0,
+                                3.0,
+                                if checked { COLOR_PRIMARY } else { COLOR_WHITE },
+                                if checked {
+                                    Rgba::TRANSPARENT
+                                } else {
+                                    COLOR_BORDER
+                                },
+                                1.0,
+                                Z_OVERLAY + 70,
+                            ));
+                            if checked {
+                                nodes.push(SceneNode::Image {
+                                    image_id: "icon-check".to_string(),
+                                    x: ox + 14.0,
+                                    y: oy + 9.0,
+                                    width: 10.0,
+                                    height: 10.0,
+                                    z_index: Z_OVERLAY + 71,
+                                });
+                            }
+                            nodes.push(text_node(
+                                &label,
+                                ox + 34.0,
+                                oy + 7.0,
+                                BUBBLE_FONT,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 70,
+                                Some(ow - 46.0),
+                            ));
+                            let _ = oh;
+                            let _ = value;
+                        }
+                    }
+                    if let Some((cx, cy, cw, ch)) = self.workflows_filter_clear_rect() {
+                        nodes.push(text_node(
+                            "Clear filters",
+                            cx + 16.0,
+                            cy + 7.0,
+                            BUBBLE_FONT,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 70,
+                            Some(cw - 32.0),
+                        ));
+                        let _ = ch;
+                    }
                 }
             }
         }
@@ -28907,11 +29565,13 @@ const WORKFLOWS_SEARCH_RECT: (f64, f64, f64, f64) = (276.0, 112.0, 448.0, 36.0);
 #[derive(Clone, Copy, PartialEq)]
 enum WorkflowsVisibility {
     Private,
+    Nomic,
 }
 impl WorkflowsVisibility {
     fn as_str(self) -> &'static str {
         match self {
             Self::Private => "private",
+            Self::Nomic => "nomic",
         }
     }
 
@@ -28920,7 +29580,11 @@ impl WorkflowsVisibility {
     /// with the gallery slice, the Organization chip with the org
     /// context).
     fn chips() -> &'static [(&'static str, Option<Self>)] {
-        &[("All", None), ("Private", Some(Self::Private))]
+        &[
+            ("All", None),
+            ("Private", Some(Self::Private)),
+            ("Nomic", Some(Self::Nomic)),
+        ]
     }
 }
 /// One tab chip's layout: (label, visibility, x, y, width, height).
@@ -28941,6 +29605,7 @@ fn workflows_section_copy(visibility: Option<WorkflowsVisibility>) -> (&'static 
             "Private workflows",
             "Workflows only you and invited collaborators can see and run.",
         ),
+        Some(WorkflowsVisibility::Nomic) => ("", ""),
         _ => (
             "All workflows",
             "Private and organization workflows you can see and run.",
